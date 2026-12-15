@@ -243,23 +243,11 @@ class AIStudioHost(QWidget):
         if controller is None or not hasattr(controller, "render_button"):
             return
         project_root = Path(root) if root else self.project_context.root
-        missing = []
         if project_root is None:
-            missing.append("Open a HyperFame project")
+            ready, missing = False, ["active HyperFame project"]
         else:
-            for relative in (Path("Narration") / "narration.mp3", Path("Analysis") / "transcript.json"):
-                if not (project_root / relative).is_file():
-                    missing.append(relative.as_posix())
-            media_dirs = ("Ratio_Studio_Images", "Scanned_Images", "media_clips")
-            media_extensions = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".mp4", ".mov", ".mkv", ".webm"}
-            has_media = any(
-                candidate.is_file() and candidate.suffix.lower() in media_extensions
-                for name in media_dirs
-                if (project_root / name).is_dir()
-                for candidate in (project_root / name).rglob("*")
-            )
-            if not has_media:
-                missing.append("pipeline images or extracted media clips")
+            from .engines.video_renderer import check_render_capability
+            ready, missing = check_render_capability(project_root)
         ready = not missing
         controller.render_button.setEnabled(ready)
         if hasattr(controller, "render_status"):
