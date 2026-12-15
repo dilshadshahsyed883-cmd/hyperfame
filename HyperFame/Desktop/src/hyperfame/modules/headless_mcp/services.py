@@ -324,6 +324,8 @@ class WorkspaceService:
             raise HeadlessMCPError("refused", "confirm:true is required.")
         source = self._file(raw_path)
         destination = self.resolve(raw_destination, allow_missing=True, parent=True)
+        if source.name.lower() == project_store.PROJECT_FILENAME.lower() or destination.name.lower() == project_store.PROJECT_FILENAME.lower():
+            raise HeadlessMCPError("refused", "Project manifests cannot be copied as ordinary workspace files.")
         if destination.exists():
             raise HeadlessMCPError("conflict", "Destination already exists; overwrite is refused.")
         source_hash = _sha256_file(source)
@@ -347,6 +349,8 @@ class WorkspaceService:
         if not isinstance(content, str) or len(content.encode("utf-8")) > MAX_TEXT_BYTES:
             raise HeadlessMCPError("invalid_arguments", f"content must be UTF-8 text no larger than {MAX_TEXT_BYTES} bytes.")
         destination = self.resolve(raw_path, allow_missing=True, parent=True)
+        if destination.name.lower() == project_store.PROJECT_FILENAME.lower():
+            raise HeadlessMCPError("refused", "Project manifests cannot be created through filesystem_write.")
         if destination.exists():
             raise HeadlessMCPError("conflict", "Destination already exists; overwrite is refused.")
         payload = content.encode("utf-8")
@@ -364,6 +368,8 @@ class WorkspaceService:
         if source.name.lower() == project_store.PROJECT_FILENAME.lower():
             raise HeadlessMCPError("refused", "Project manifests cannot be moved or renamed independently.")
         destination = self.resolve(raw_destination, allow_missing=True, parent=True)
+        if destination.name.lower() == project_store.PROJECT_FILENAME.lower():
+            raise HeadlessMCPError("refused", "Project manifests cannot be moved or renamed as ordinary workspace files.")
         if destination.exists():
             raise HeadlessMCPError("conflict", "Destination already exists; overwrite is refused.")
         try:
@@ -959,7 +965,10 @@ class MediaService:
                 raise HeadlessMCPError("refused", "Project media folder is not an ordinary directory.")
             safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", source.stem).strip("-.")[:64] or "media"
             stored_path = media_dir / f"{safe_name}_{digest[:12]}{source.suffix.lower()}"
-            if not stored_path.exists():
+            if stored_path.exists():
+                if not hmac.compare_digest(_sha256_file(stored_path), digest):
+                    raise HeadlessMCPError("conflict", "A project media file already occupies the expected content-addressed path.")
+            else:
                 temporary = media_dir / f".{uuid.uuid4().hex}.tmp"
                 try:
                     with source.open("rb") as src, temporary.open("xb") as dst:
