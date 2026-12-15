@@ -867,8 +867,12 @@ class ProjectService:
         for clip in clips if isinstance(clips, list) else []:
             if isinstance(clip, dict):
                 grouped.setdefault(str(clip.get("track_id") or clip.get("trackId") or "unassigned"), []).append(clip)
-        group_rows = [{"groupId": key, "clipCount": len(items), "clipIds": [item.get("clip_id") or item.get("clipId") or item.get("id") for item in items]} for key, items in grouped.items()]
-        page = group_rows[group_offset:group_offset + group_limit]
+        track_rows = [
+            {"trackId": key, "clipCount": len(items),
+             "clipIds": [item.get("clip_id") or item.get("clipId") or item.get("id") for item in items]}
+            for key, items in grouped.items()
+        ]
+        page = track_rows[group_offset:group_offset + group_limit]
         revision = self.revisions.read(session.path, document)
         return {
             "project": {"id": document.get("project_id"), "name": document.get("title"), "path": str(session.path),
@@ -877,8 +881,9 @@ class ProjectService:
             "trackCount": len(tracks) if isinstance(tracks, list) else 0,
             "clipCount": len(clips) if isinstance(clips, list) else 0,
             "duration": float(timeline.get("duration", 0) or 0) if isinstance(timeline, dict) else 0,
-            "clipGroups": page, "groupOffset": group_offset,
-            "nextGroupOffset": group_offset + len(page) if group_offset + len(page) < len(group_rows) else None,
+            "trackGroups": page, "groupOffset": group_offset,
+            "nextGroupOffset": group_offset + len(page) if group_offset + len(page) < len(track_rows) else None,
+            "clipGroups": [], "clipGroupsSupported": False,
             "overlayGroups": [], "overlayGroupsSupported": False,
         }
 
