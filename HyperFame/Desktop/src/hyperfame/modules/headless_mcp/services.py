@@ -477,7 +477,10 @@ class WorkspaceService:
                     break
                 visited += 1
                 if visited > scan_offset and len(rows) < limit:
-                    rows.append(self.metadata(str(child)))
+                    try:
+                        rows.append(self.metadata(str(child)))
+                    except HeadlessMCPError:
+                        continue
                 if len(rows) >= limit:
                     # A page is complete; a continuation resumes after the last returned entry.
                     more = visited < len(children)
@@ -549,6 +552,7 @@ class WorkspaceService:
             "path": str(root), "folders": folders, "files": files, "totalBytes": total_bytes,
             "entries": entries, "processedEntries": processed, "partial": not complete,
             "skipped": skipped, "countsOnly": counts_only,
+            "nextOffset": None if resume or counts_only or not more else offset + len(entries),
             "nextScanCursor": cursor,
         }
 
