@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QTimer, Signal
@@ -194,6 +195,7 @@ class HyperFramesWorkspace(QWidget):
         self._preview_stopping = False
         self.preview_process.setWorkingDirectory(str(project_dir))
         self.preview_process.start(command[0], command[1:])
+        QTimer.singleShot(20000, self._preview_start_timeout)
         return True
 
     def _read_preview_stdout(self) -> None:
@@ -227,6 +229,9 @@ class HyperFramesWorkspace(QWidget):
         if text:
             self.hf_output.appendPlainText(text)
 
+    def _preview_start_timeout(self) -> None:
+        if self.preview_process.state() != QProcess.ProcessState.NotRunning and not self._preview_url:
+            self.previewError.emit("Official HyperFrames preview did not become ready within 20 seconds.")
     def _preview_process_finished(self, exit_code: int, _exit_status: QProcess.ExitStatus) -> None:
         was_stopping = self._preview_stopping
         self._preview_stopping = False
