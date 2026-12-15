@@ -187,7 +187,7 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
    clock.textContent=fmt(current)+' / '+fmt(duration);
    for(const item of media){
      const s=item.scene,e=item.el,active=s.visible&&current>=s.start&&current<s.start+s.duration;
-     const localTime=Math.max(0,(current-s.start)*s.rate);
+     const localTime=Math.max(0,current-s.start);
      if(s.kind==='audio'){
        if(active){
          const target=s.source_in+(current-s.start)*s.rate;
