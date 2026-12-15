@@ -46,6 +46,7 @@ class RenderJobsPanel(QWidget):
         self.refresh()
 
     def refresh(self) -> None:
+        selected_job_id = self._selected_job_id()
         jobs = self.job_store.all()
         self.table.setRowCount(len(jobs))
         counts = {"queued": 0, "running": 0, "completed": 0, "failed": 0, "cancelled": 0, "cancelling": 0, "unknown": 0}
@@ -59,6 +60,8 @@ class RenderJobsPanel(QWidget):
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, job.job_id)
                 self.table.setItem(row, column, item)
+            if job.job_id == selected_job_id:
+                self.table.selectRow(row)
         self.summary.setText(
             f"{len(jobs)} jobs · {counts['running']} running · "
             f"{counts['queued']} queued · {counts['completed']} completed · "
