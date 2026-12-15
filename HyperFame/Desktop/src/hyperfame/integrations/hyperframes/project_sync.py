@@ -45,6 +45,15 @@ def _project_fingerprint(project: dict[str, Any]) -> str:
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
+def is_current_sync(workspace: str | Path, project_document: dict[str, Any]) -> bool:
+    """Return true only when the generated official workspace matches this native project."""
+    manifest_path = Path(workspace).expanduser().resolve() / "hyperfame-sync.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return manifest.get("native_project_sha256") == _project_fingerprint(project_document)
+
 def _safe_filename(value: str) -> str:
     name = re.sub(r"[^A-Za-z0-9._-]+", "_", value).strip("._")
     return name or "media"
