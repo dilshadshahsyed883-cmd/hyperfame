@@ -1,0 +1,1414 @@
+"""PySide6 C Builder workspace host."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QThread, Signal, Qt, QSignalBlocker
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
+    QPlainTextEdit, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget, QInputDialog,
+)
+
+from hyperfame.core.media_library import MediaAsset
+from hyperfame.core.project import PROJECT_FILENAME, create_project, load_project, save_project
+from hyperfame.core.settings import SettingsStore
+from hyperfame.core.timeline import TimelineClip, TimelineDocument
+from hyperfame.core.transcript import TranscriptCue
+from hyperfame.core.timeline_ops import add_clip, add_track, move_clip, trim_clip, split_clip, remove_clip
+
+from .catalog import scan_library, merge_catalogs, keyword_for_asset
+from .concat_bridge import import_concat_document, export_concat_document
+from .engine import build_timeline
+from .models import CBuilderPreferences
+from .manifest import load_project_manifest
+from .narration import (
+    duration_cues, export_srt, parse_transcript_file, probe_audio_duration, script_to_cues,
+)
+
+
+class _ScanWorker(QThread):
+    finished_assets = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, folders: list[Path], parent=None) -> None:
+        super().__init__(parent)
+        self.folders = folders
+
+    def run(self) -> None:
+        try:
+            catalogs = []
+            for folder in self.folders:
+                if folder.is_dir():
+                    catalogs.append(scan_library(folder))
+            self.finished_assets.emit(merge_catalogs(*catalogs))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class CBuilderHost(QWidget):
+    """Isolated C Builder module; shares HyperFame's project and timeline contracts."""
+
+    def __init__(self, settings: SettingsStore | None = None, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.settings = settings or SettingsStore()
+        self.project_root: Path | None = None
+        self.project: dict | None = None
+        self.assets: list[MediaAsset] = []
+        self.cues = []
+        self.narration_sections: list[dict] = []
+        self.manifest_path: str | None = None
+        self.scan_worker: _ScanWorker | None = None
+        self.preferences = CBuilderPreferences()
+
+        layout = QVBoxLayout(self)
+        heading = QLabel("C Builder")
+        heading.setStyleSheet("font-size: 22px; font-weight: 600;")
+        layout.addWidget(heading)
+        layout.addWidget(QLabel(
+            "Narration-led media selection, timeline generation, captions and scene metadata. "
+            "Source media remains untouched."
+        ))
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._project_tab(), "Project")
+        self.tabs.addTab(self._media_tab(), "Media Library")
+        self.tabs.addTab(self._narration_tab(), "Narration & Script")
+        self.tabs.addTab(self._planning_tab(), "Timeline Builder")
+        self.timeline_tab = self._timeline_tab()
+        self.tabs.addTab(self.timeline_tab, "Timeline Editing")
+        self.tabs.addTab(self._style_tab(), "Typography & Scenes")
+        layout.addWidget(self.tabs, 1)
+
+    def _project_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        form = QFormLayout()
+        self.project_path = QLineEdit()
+        self.project_path.setPlaceholderText("Choose a project folder")
+        browse = QPushButton("Browse…")
+        browse.clicked.connect(self._browse_project)
+        path_row = QHBoxLayout()
+        path_row.addWidget(self.project_path, 1)
+        path_row.addWidget(browse)
+        form.addRow("Project folder", path_row)
+        layout.addLayout(form)
+
+        actions = QHBoxLayout()
+        open_button = QPushButton("Open / Create Project")
+        open_button.clicked.connect(self._open_project)
+        scan_button = QPushButton("Scan Project Libraries")
+        scan_button.clicked.connect(self._scan_media)
+        actions.addWidget(open_button)
+        actions.addWidget(scan_button)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+        native_actions = QHBoxLayout()
+        import_native = QPushButton("Import Native Concat JSON…")
+        import_native.clicked.connect(self._import_concat_json)
+        export_native = QPushButton("Export Native Concat JSON…")
+        export_native.clicked.connect(self._export_concat_json)
+        native_actions.addWidget(import_native)
+        native_actions.addWidget(export_native)
+        native_actions.addStretch(1)
+        layout.addLayout(native_actions)
+        self.project_status = QLabel("No C Builder project open.")
+        self.project_status.setWordWrap(True)
+        layout.addWidget(self.project_status)
+        layout.addWidget(QLabel(
+            "Recognized folders: Clips, Supporting clips, Narration, Music and intro/<project-name>. "
+            "If a folder is absent, choose its location in the Media Library tab."
+        ))
+        layout.addStretch(1)
+        return page
+
+    def _media_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        form = QFormLayout()
+        self.media_folder = QLineEdit()
+        self.support_folder = QLineEdit()
+        self.narration_folder = QLineEdit()
+        self.music_folder = QLineEdit()
+        self.intro_folder = QLineEdit()
+        for label, field in (
+            ("Main Clips", self.media_folder),
+            ("Supporting clips", self.support_folder),
+            ("Narration", self.narration_folder),
+            ("Music", self.music_folder),
+            ("Project intro", self.intro_folder),
+        ):
+            browse = QPushButton("Browse…")
+            browse.clicked.connect(lambda _checked=False, target=field, title=label: self._browse_library(target, title))
+            row = QHBoxLayout()
+            row.addWidget(field, 1)
+            row.addWidget(browse)
+            form.addRow(label, row)
+        layout.addLayout(form)
+        actions = QHBoxLayout()
+        self.scan_button = QPushButton("Scan Libraries")
+        self.scan_button.clicked.connect(self._scan_media)
+        actions.addWidget(self.scan_button)
+        add_selected = QPushButton("Add Selected Asset to Timeline")
+        add_selected.clicked.connect(self._add_selected_media)
+        actions.addWidget(add_selected)
+        self.media_status = QLabel("No media scanned.")
+        actions.addWidget(self.media_status, 1)
+        layout.addLayout(actions)
+        self.media_table = QTableWidget(0, 7)
+        self.media_table.setHorizontalHeaderLabels(
+            ["Use", "Filename", "Type", "Duration", "Dimensions", "Size", "Keyword group"]
+        )
+        self.media_table.horizontalHeader().setStretchLastSection(True)
+        self.media_table.setSortingEnabled(False)
+        layout.addWidget(self.media_table, 1)
+        layout.addWidget(QLabel("Keyword groups — enable/disable groups and adjust planning weight (0–100)."))
+        self.keyword_table = QTableWidget(0, 5)
+        self.keyword_table.setHorizontalHeaderLabels(["Use", "Keyword", "Type", "Assets", "Weight"])
+        self.keyword_table.horizontalHeader().setStretchLastSection(True)
+        self.keyword_table.setMaximumHeight(190)
+        layout.addWidget(self.keyword_table)
+        layout.addWidget(QLabel(
+            "Supporting clips — select optional inserts and set their narration-clock anchor and source range."
+        ))
+        self.support_table = QTableWidget(0, 6)
+        self.support_table.setHorizontalHeaderLabels(
+            ["Use", "Filename", "Type", "Anchor (s)", "Source in (s)", "Source out (s)"]
+        )
+        self.support_table.horizontalHeader().setStretchLastSection(True)
+        self.support_table.setMaximumHeight(210)
+        layout.addWidget(self.support_table)
+        return page
+
+    def _narration_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        form = QFormLayout()
+        self.narration_combo = QComboBox()
+        self.narration_combo.addItem("No narration audio", "")
+        form.addRow("Narration audio", self.narration_combo)
+        layout.addLayout(form)
+        actions = QHBoxLayout()
+        import_button = QPushButton("Import SRT / WebVTT / JSON…")
+        import_button.clicked.connect(self._import_transcript)
+        script_button = QPushButton("Build cues from script")
+        script_button.clicked.connect(self._script_to_cues)
+        actions.addWidget(import_button)
+        actions.addWidget(script_button)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+        manifest_actions = QHBoxLayout()
+        load_manifest_button = QPushButton("Load Ordered Section Manifest…")
+        load_manifest_button.clicked.connect(self._load_project_manifest_dialog)
+        clear_manifest_button = QPushButton("Clear Sections")
+        clear_manifest_button.clicked.connect(self._clear_project_manifest)
+        manifest_actions.addWidget(load_manifest_button)
+        manifest_actions.addWidget(clear_manifest_button)
+        manifest_actions.addStretch(1)
+        layout.addLayout(manifest_actions)
+        self.manifest_status = QLabel("No ordered narration manifest loaded.")
+        self.manifest_status.setWordWrap(True)
+        layout.addWidget(self.manifest_status)
+        self.section_table = QTableWidget(0, 4)
+        self.section_table.setHorizontalHeaderLabels(["Section", "Narration audio", "Duration (s)", "Offset (s)"])
+        self.section_table.horizontalHeader().setStretchLastSection(True)
+        self.section_table.setMaximumHeight(135)
+        layout.addWidget(self.section_table)
+        layout.addWidget(QLabel("Editable narration script (paragraphs become approximate timed sections):"))
+        self.script_edit = QPlainTextEdit()
+        self.script_edit.setPlaceholderText("Paste narration text here, or import a timestamped transcript.")
+        self.script_edit.setMaximumHeight(140)
+        layout.addWidget(self.script_edit)
+        self.cue_status = QLabel("No transcript cues loaded.")
+        layout.addWidget(self.cue_status)
+        self.cue_table = QTableWidget(0, 4)
+        self.cue_table.setHorizontalHeaderLabels(["#", "Start", "End", "Narration text"])
+        self.cue_table.horizontalHeader().setStretchLastSection(True)
+        layout.addWidget(self.cue_table, 1)
+        export_row = QHBoxLayout()
+        export_srt_button = QPushButton("Export Edited Captions as SRT…")
+        export_srt_button.clicked.connect(self._export_srt)
+        export_row.addWidget(export_srt_button)
+        export_row.addStretch(1)
+        layout.addLayout(export_row)
+        return page
+
+    def _planning_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        form = QFormLayout()
+        self.video_percent = QDoubleSpinBox()
+        self.video_percent.setRange(0, 100)
+        self.video_percent.setDecimals(1)
+        self.video_percent.setValue(70)
+        self.image_percent = QDoubleSpinBox()
+        self.image_percent.setRange(0, 100)
+        self.image_percent.setDecimals(1)
+        self.image_percent.setValue(30)
+        self.video_percent.valueChanged.connect(lambda value: self._sync_mix("video", value))
+        self.image_percent.valueChanged.connect(lambda value: self._sync_mix("image", value))
+        mix_row = QHBoxLayout()
+        mix_row.addWidget(QLabel("Video"))
+        mix_row.addWidget(self.video_percent)
+        mix_row.addWidget(QLabel("Image"))
+        mix_row.addWidget(self.image_percent)
+        form.addRow("Visual allocation", mix_row)
+        self.scene_seconds = QDoubleSpinBox()
+        self.scene_seconds.setRange(0.25, 300)
+        self.scene_seconds.setValue(4.0)
+        form.addRow("Fallback scene duration (seconds)", self.scene_seconds)
+        self.intro_combo = QComboBox()
+        self.intro_combo.addItem("No intro", "")
+        form.addRow("Opening video", self.intro_combo)
+        self.intro_duration = QDoubleSpinBox()
+        self.intro_duration.setRange(0, 3600)
+        self.intro_duration.setValue(0)
+        form.addRow("Intro duration (seconds)", self.intro_duration)
+        self.intro_narration_combo = QComboBox()
+        self.intro_narration_combo.addItem("No intro narration", "")
+        form.addRow("Intro narration audio", self.intro_narration_combo)
+        self.intro_music_combo = QComboBox()
+        self.intro_music_combo.addItem("No intro music", "")
+        form.addRow("Intro music audio", self.intro_music_combo)
+        self.intro_music_volume = QDoubleSpinBox()
+        self.intro_music_volume.setRange(0, 1)
+        self.intro_music_volume.setSingleStep(0.05)
+        self.intro_music_volume.setValue(0.15)
+        form.addRow("Intro music volume", self.intro_music_volume)
+        self.captions_enabled = QCheckBox("Create caption clips from transcript text")
+        self.captions_enabled.setChecked(True)
+        form.addRow("Captions", self.captions_enabled)
+        layout.addLayout(form)
+        generate = QPushButton("Generate / Refresh C Builder Timeline")
+        generate.clicked.connect(self._generate_timeline)
+        layout.addWidget(generate)
+        self.plan_status = QLabel("The local planner matches transcript keywords to media filenames. It is deterministic, not an AI editorial model.")
+        self.plan_status.setWordWrap(True)
+        layout.addWidget(self.plan_status)
+        layout.addStretch(1)
+        return page
+
+    def _style_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        form = QFormLayout()
+        self.font_family = QComboBox()
+        self.font_family.setEditable(True)
+        self.font_family.addItems(["Arial", "Aptos", "Calibri", "Georgia", "Montserrat"])
+        self.font_size = QSpinBox()
+        self.font_size.setRange(8, 240)
+        self.font_size.setValue(48)
+        self.caption_color = QLineEdit("#FFFFFF")
+        self.caption_outline = QLineEdit("#000000")
+        self.caption_position = QComboBox()
+        self.caption_position.addItems(["bottom", "center", "top"])
+        self.fit_mode = QComboBox()
+        self.fit_mode.addItems(["cover", "contain", "stretch"])
+        self.background_color = QLineEdit("#000000")
+        self.transition = QComboBox()
+        self.transition.addItem("Cut", "cut")
+        self.transition.addItem("Cross-fade", "cross-fade")
+        self.transition.addItem("Fade to black", "fade-black")
+        self.transition.addItem("Push", "push")
+        self.transition.addItem("Wipe", "wipe")
+        self.opacity = QDoubleSpinBox()
+        self.opacity.setRange(0, 1)
+        self.opacity.setSingleStep(0.05)
+        self.opacity.setValue(1.0)
+        self.music_combo = QComboBox()
+        self.music_combo.addItem("No background music", "")
+        self.music_enabled = QCheckBox("Add selected background music")
+        self.music_volume = QDoubleSpinBox()
+        self.music_volume.setRange(0, 1)
+        self.music_volume.setSingleStep(0.05)
+        self.music_volume.setValue(0.15)
+        form.addRow("Font family", self.font_family)
+        form.addRow("Font size", self.font_size)
+        form.addRow("Text color (#RRGGBB)", self.caption_color)
+        form.addRow("Outline color (#RRGGBB)", self.caption_outline)
+        form.addRow("Caption position", self.caption_position)
+        form.addRow("Image/video fit", self.fit_mode)
+        form.addRow("Canvas background (#RRGGBB)", self.background_color)
+        form.addRow("Transition metadata", self.transition)
+        form.addRow("Visual opacity", self.opacity)
+        form.addRow("Music source", self.music_combo)
+        form.addRow("Music", self.music_enabled)
+        form.addRow("Music volume", self.music_volume)
+        layout.addLayout(form)
+        apply_button = QPushButton("Apply Style to C Builder Clips")
+        apply_button.clicked.connect(self._apply_style)
+        layout.addWidget(apply_button)
+        note = QLabel(
+            "Typography, fit, transition, opacity and background settings are stored as native timeline metadata. "
+            "A rendering adapter is still required to produce a rendered preview or final video."
+        )
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        layout.addStretch(1)
+        return page
+
+    def _timeline_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        self.timeline_status = QLabel("Generate a timeline to begin editing.")
+        layout.addWidget(self.timeline_status)
+        self.timeline_table = QTableWidget(0, 6)
+        self.timeline_table.setHorizontalHeaderLabels(["Clip ID", "Track", "Type", "Start", "Duration", "Label"])
+        self.timeline_table.setColumnHidden(0, True)
+        self.timeline_table.horizontalHeader().setStretchLastSection(True)
+        layout.addWidget(self.timeline_table, 1)
+        self.timeline_table.itemSelectionChanged.connect(self._load_clip_inspector)
+        inspector = QFormLayout()
+        self.clip_track = QComboBox()
+        self.clip_source_in = QDoubleSpinBox()
+        self.clip_source_in.setRange(0, 86400)
+        self.clip_source_in.setDecimals(3)
+        self.clip_speed = QDoubleSpinBox()
+        self.clip_speed.setRange(0.1, 8.0)
+        self.clip_speed.setDecimals(2)
+        self.clip_speed.setValue(1.0)
+        self.clip_volume = QDoubleSpinBox()
+        self.clip_volume.setRange(0, 4.0)
+        self.clip_volume.setDecimals(2)
+        self.clip_volume.setValue(1.0)
+        self.clip_opacity = QDoubleSpinBox()
+        self.clip_opacity.setRange(0, 1.0)
+        self.clip_opacity.setSingleStep(0.05)
+        self.clip_opacity.setValue(1.0)
+        inspector.addRow("Track", self.clip_track)
+        inspector.addRow("Source in (seconds)", self.clip_source_in)
+        inspector.addRow("Playback speed", self.clip_speed)
+        inspector.addRow("Audio gain", self.clip_volume)
+        inspector.addRow("Opacity", self.clip_opacity)
+        layout.addLayout(inspector)
+        apply_clip = QPushButton("Apply Selected Clip Properties")
+        apply_clip.clicked.connect(self._apply_clip_properties)
+        layout.addWidget(apply_clip)
+        actions = QHBoxLayout()
+        for label, callback in (
+            ("Add Track", self._add_track),
+            ("Move", self._move_clip),
+            ("Trim", self._trim_clip),
+            ("Split", self._split_clip),
+            ("Remove", self._remove_clip),
+            ("Save", self._save_project),
+        ):
+            button = QPushButton(label)
+            button.clicked.connect(callback)
+            actions.addWidget(button)
+        layout.addLayout(actions)
+        return page
+
+    def _browse_project(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Choose C Builder project folder")
+        if folder:
+            self.project_path.setText(folder)
+
+    def _browse_library(self, field: QLineEdit, title: str) -> None:
+        folder = QFileDialog.getExistingDirectory(self, f"Choose {title} folder")
+        if folder:
+            field.setText(folder)
+
+    def _open_project(self) -> None:
+        raw = self.project_path.text().strip()
+        if not raw:
+            QMessageBox.information(self, "C Builder", "Choose a project folder first.")
+            return
+        root = Path(raw).expanduser().resolve()
+        try:
+            if (root / PROJECT_FILENAME).is_file():
+                loaded_root, document = load_project(root)
+                root = loaded_root
+            else:
+                document = create_project(root, root.name)
+            self.project_root, self.project = root, document
+            self.narration_sections = []
+            self.manifest_path = None
+            self.cues = []
+            self.cue_table.setRowCount(0)
+            self.section_table.setRowCount(0)
+            self.narration_combo.setEnabled(True)
+            self.manifest_status.setText("No ordered narration manifest loaded.")
+            self.project_path.setText(str(root))
+            self.project_status.setText(f"Open project: {document.get('title', root.name)}\n{root}")
+            self._set_default_folders(root)
+            self._restore_preferences()
+            self.settings.set("c_builder.last_project", str(root))
+            self._scan_media()
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "C Builder", str(exc))
+
+    def _set_default_folders(self, root: Path) -> None:
+        def choose(*names: str) -> Path:
+            for name in names:
+                candidate = root / name
+                if candidate.is_dir():
+                    return candidate
+            return root
+        self.media_folder.setText(str(choose("Clips", "media")))
+        support_candidates = (root / "Supporting clips", root / "Clips" / "Supporting clips")
+        support = next((path for path in support_candidates if path.is_dir()), None)
+        self.support_folder.setText(str(support) if support else "")
+        self.narration_folder.setText(str(choose("Narration", "audio")))
+        self.music_folder.setText(str(root / "Music") if (root / "Music").is_dir() else "")
+        intro_candidates = (
+            root / "intro" / root.name,
+            root / "Intro" / root.name,
+            root.parent.parent / "intro" / root.name,
+            root.parent.parent / "Intro" / root.name,
+            root / "intro",
+            root / "Intro",
+        )
+        intro = next((path for path in intro_candidates if path.is_dir()), None)
+        self.intro_folder.setText(str(intro) if intro else "")
+
+    def _restore_preferences(self) -> None:
+        state = self.project.get("metadata", {}).get("c_builder", {}) if self.project else {}
+        self.preferences = CBuilderPreferences.from_dict(state.get("preferences", {}))
+        p = self.preferences
+        self.video_percent.setValue(p.video_percent)
+        self.image_percent.setValue(p.image_percent)
+        self.scene_seconds.setValue(p.scene_seconds)
+        self.intro_duration.setValue(p.intro_duration)
+        self.intro_music_volume.setValue(p.intro_music_volume)
+        self.captions_enabled.setChecked(p.captions_enabled)
+        self.font_family.setCurrentText(p.caption_font)
+        self.font_size.setValue(p.caption_size)
+        self.caption_color.setText(p.caption_color)
+        self.caption_outline.setText(p.caption_outline)
+        self.caption_position.setCurrentText(p.caption_position)
+        self.fit_mode.setCurrentText(p.fit_mode)
+        self.background_color.setText(p.background_color)
+        self.opacity.setValue(p.opacity)
+        index = self.transition.findData(p.transition)
+        if index >= 0:
+            self.transition.setCurrentIndex(index)
+        self.music_enabled.setChecked(p.music_enabled)
+        self.music_volume.setValue(p.music_volume)
+
+    def _import_concat_json(self) -> None:
+        if not self.project_root or not self.project:
+            QMessageBox.information(
+                self, "Native Concat Import",
+                "Open or create a HyperFame project first. The active project will receive the imported timeline."
+            )
+            return
+        answer = QMessageBox.question(
+            self, "Replace Active Project Timeline",
+            "Importing will replace this project's title, media inventory and active timeline. "
+            "Referenced media files will not be copied. Continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Import native Concat project", str(self.project_root),
+            "Native Concat project (concat.json *.json)"
+        )
+        if not filename:
+            return
+        try:
+            updated, assets = import_concat_document(filename, self.project_root, self.project)
+            state = updated.setdefault("metadata", {}).setdefault("c_builder", {})
+            for key in (
+                "manifest_path", "narration_sections", "supporting_placements",
+                "supporting_placements_configured", "narration_cues",
+                "narration_cues_configured",
+            ):
+                state.pop(key, None)
+            self.project = updated
+            self.narration_sections = []
+            self.manifest_path = None
+            self.cues = []
+            self.cue_table.setRowCount(0)
+            self.section_table.setRowCount(0)
+            self.narration_combo.setEnabled(True)
+            self.manifest_status.setText("Native Concat timeline imported.")
+            save_project(self.project_root, self.project)
+            self._scan_finished(assets)
+            self._refresh_timeline()
+            self.project_status.setText(
+                f"Imported active native Concat timeline with {len(assets)} media items. "
+                "Referenced media files were not copied."
+            )
+        except (OSError, ValueError, TypeError) as exc:
+            QMessageBox.warning(self, "Native Concat Import", str(exc))
+
+    def _export_concat_json(self) -> None:
+        if not self.project_root or not self.project:
+            QMessageBox.information(self, "Native Concat Export", "Open a HyperFame project first.")
+            return
+        bridge = self.project.get("metadata", {}).get("concat_bridge", {})
+        suggested = self.project_root / "concat-export.json"
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "Export native Concat project", str(suggested),
+            "Native Concat project (concat.json *.json)"
+        )
+        if not filename:
+            return
+        try:
+            path = export_concat_document(self.project, filename)
+            self.project_status.setText(
+                f"Exported native Concat JSON to {path.name}. Media files were not copied."
+            )
+        except (OSError, ValueError, TypeError) as exc:
+            QMessageBox.warning(self, "Native Concat Export", str(exc))
+
+    def _scan_media(self) -> None:
+        if self.scan_worker and self.scan_worker.isRunning():
+            return
+        folders = [
+            Path(value).expanduser() for value in (
+                self.media_folder.text().strip(),
+                self.support_folder.text().strip(),
+                self.narration_folder.text().strip(),
+                self.music_folder.text().strip(),
+                self.intro_folder.text().strip(),
+            ) if value
+        ]
+        folders = list(dict.fromkeys(folder.resolve() for folder in folders if folder.is_dir()))
+        if not folders:
+            QMessageBox.information(self, "Media Library", "Choose at least one existing media folder.")
+            return
+        self.scan_button.setEnabled(False)
+        self.media_status.setText("Scanning media in the background…")
+        self.scan_worker = _ScanWorker(folders, self)
+        self.scan_worker.finished_assets.connect(self._scan_finished)
+        self.scan_worker.failed.connect(self._scan_failed)
+        self.scan_worker.finished.connect(lambda: self.scan_button.setEnabled(True))
+        self.scan_worker.start()
+
+    def _scan_finished(self, assets: list[MediaAsset]) -> None:
+        if self.project:
+            existing_by_path = {}
+            for row in self.project.get("assets", []):
+                if not isinstance(row, dict) or not row.get("asset_id") or not row.get("path"):
+                    continue
+                try:
+                    existing_by_path[str(Path(row["path"]).expanduser().resolve()).casefold()] = str(row["asset_id"])
+                except OSError:
+                    continue
+            for asset in assets:
+                try:
+                    existing_id = existing_by_path.get(str(Path(asset.path).expanduser().resolve()).casefold())
+                except OSError:
+                    existing_id = None
+                if existing_id:
+                    asset.asset_id = existing_id
+        self.assets = assets
+        saved_ids = set()
+        saved_rules = {}
+        saved_supporting = []
+        saved_cues = []
+        saved_supporting_configured = False
+        saved_cues_configured = False
+        if self.project:
+            state = self.project.get("metadata", {}).get("c_builder", {})
+            saved_ids = set(state.get("selected_asset_ids", []))
+            saved_rules = state.get("keyword_rules", {})
+            saved_supporting = state.get("supporting_placements", [])
+            saved_cues = state.get("narration_cues", [])
+            saved_supporting_configured = bool(state.get("supporting_placements_configured", False))
+            saved_cues_configured = bool(state.get("narration_cues_configured", False))
+            saved_manifest = state.get("manifest_path")
+        else:
+            saved_manifest = None
+        intro_root = Path(self.intro_folder.text()).expanduser().resolve() if self.intro_folder.text().strip() else None
+        support_root = Path(self.support_folder.text()).expanduser().resolve() if self.support_folder.text().strip() else None
+        available_ids = {
+            asset.asset_id for asset in assets
+            if asset.media_type in {"video", "image"}
+            and not (intro_root and self._path_is_within(Path(asset.path), intro_root))
+            and not (support_root and self._path_is_within(Path(asset.path), support_root))
+        }
+        saved_ids.intersection_update(available_ids)
+        use_saved_selection = bool(saved_ids)
+        self.media_table.setRowCount(len(assets))
+        for row, asset in enumerate(assets):
+            is_main_visual = (
+                asset.media_type in {"video", "image"}
+                and not (intro_root and self._path_is_within(Path(asset.path), intro_root))
+                and not (support_root and self._path_is_within(Path(asset.path), support_root))
+            )
+            use_item = QTableWidgetItem()
+            use_item.setFlags(use_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            use_item.setCheckState(
+                Qt.CheckState.Checked
+                if is_main_visual and (
+                    not use_saved_selection or asset.asset_id in saved_ids
+                )
+                else Qt.CheckState.Unchecked
+            )
+            use_item.setData(Qt.ItemDataRole.UserRole, asset.asset_id)
+            self.media_table.setItem(row, 0, use_item)
+            values = [
+                asset.filename, asset.media_type,
+                f"{asset.duration:.2f}s" if asset.duration is not None else "—",
+                f"{asset.width} × {asset.height}" if asset.width and asset.height else "—",
+                self._format_size(asset.size_bytes), keyword_for_asset(asset),
+            ]
+            for column, value in enumerate(values, 1):
+                self.media_table.setItem(row, column, QTableWidgetItem(value))
+        self._populate_asset_combos()
+        self._refresh_keyword_groups(saved_rules)
+        self._refresh_supporting_table(saved_supporting)
+        if saved_manifest and self.project_root:
+            self.narration_sections = []
+            self.manifest_path = None
+            self.cues = []
+            self.cue_table.setRowCount(0)
+            self.section_table.setRowCount(0)
+            self.narration_combo.setEnabled(True)
+            raw_candidate = self.project_root / str(saved_manifest)
+            candidate = raw_candidate.resolve()
+            try:
+                if raw_candidate.is_symlink():
+                    raise ValueError("Saved project manifest cannot be a symbolic link.")
+                candidate.relative_to(self.project_root.resolve())
+                if candidate.is_file():
+                    self._load_project_manifest(raw_candidate, persist=False, show_errors=False)
+                    if saved_supporting_configured:
+                        self._refresh_supporting_table(saved_supporting)
+                    if saved_cues_configured:
+                        self._restore_saved_cues(saved_cues)
+                else:
+                    self.narration_sections = []
+                    self.manifest_path = None
+                    self.narration_combo.setEnabled(True)
+                    self.section_table.setRowCount(0)
+                    self.manifest_status.setText("Saved narration manifest was not found. Load it again.")
+            except (OSError, ValueError):
+                self.narration_sections = []
+                self.manifest_path = None
+                self.narration_combo.setEnabled(True)
+                self.section_table.setRowCount(0)
+                self.manifest_status.setText("Saved narration manifest path is invalid. Load it again.")
+        counts = {kind: sum(1 for asset in assets if asset.media_type == kind) for kind in ("video", "image", "audio")}
+        self.media_status.setText(
+            f"{len(assets)} files — {counts['video']} video, {counts['image']} image, {counts['audio']} audio."
+        )
+        if self.project:
+            self.project_status.setText(
+                f"Project: {self.project.get('title', self.project_root.name)} — {len(assets)} library assets found."
+            )
+
+    def _scan_failed(self, message: str) -> None:
+        self.media_status.setText("Media scan failed.")
+        QMessageBox.warning(self, "Media Library", message)
+
+    def _refresh_keyword_groups(self, saved_rules: dict | None = None) -> None:
+        from collections import Counter
+
+        intro_root = Path(self.intro_folder.text()).expanduser().resolve() if self.intro_folder.text().strip() else None
+        support_root = Path(self.support_folder.text()).expanduser().resolve() if self.support_folder.text().strip() else None
+        visual_assets = [
+            asset for asset in self.assets
+            if asset.media_type in {"video", "image"}
+            and not (intro_root and self._path_is_within(Path(asset.path), intro_root))
+            and not (support_root and self._path_is_within(Path(asset.path), support_root))
+        ]
+        counts = Counter((asset.media_type, keyword_for_asset(asset)) for asset in visual_assets)
+        saved_rules = saved_rules or {}
+        rows = sorted(counts.items(), key=lambda pair: (pair[0][0], pair[0][1].casefold()))
+        self.keyword_table.setRowCount(len(rows))
+        for row, ((kind, keyword), count) in enumerate(rows):
+            key = f"{kind}:{keyword}"
+            rule = saved_rules.get(key, {}) if isinstance(saved_rules, dict) else {}
+            enabled = bool(rule.get("enabled", True))
+            try:
+                weight = max(0, min(100, int(rule.get("weight", 50))))
+            except (TypeError, ValueError):
+                weight = 50
+            check = QTableWidgetItem()
+            check.setFlags(check.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            check.setCheckState(Qt.CheckState.Checked if enabled else Qt.CheckState.Unchecked)
+            check.setData(Qt.ItemDataRole.UserRole, key)
+            self.keyword_table.setItem(row, 0, check)
+            for column, value in ((1, keyword), (2, kind), (3, count), (4, weight)):
+                item = QTableWidgetItem(str(value))
+                if column != 4:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.keyword_table.setItem(row, column, item)
+
+    def _selected_keyword_rules(self) -> dict:
+        rules = {}
+        for row in range(self.keyword_table.rowCount()):
+            check = self.keyword_table.item(row, 0)
+            weight_item = self.keyword_table.item(row, 4)
+            if check is None:
+                continue
+            key = check.data(Qt.ItemDataRole.UserRole)
+            if not key:
+                continue
+            try:
+                weight = int(weight_item.text()) if weight_item else 50
+            except ValueError:
+                raise ValueError(f"Keyword group {key!r} has an invalid weight.")
+            if not 0 <= weight <= 100:
+                raise ValueError(f"Keyword group {key!r} weight must be between 0 and 100.")
+            rules[str(key)] = {
+                "enabled": check.checkState() == Qt.CheckState.Checked,
+                "weight": weight,
+            }
+        return rules
+
+    def _populate_asset_combos(self) -> None:
+        selected = {
+            "narration": self.narration_combo.currentData() or self.preferences.narration_asset_id,
+            "intro": self.intro_combo.currentData() or self.preferences.intro_asset_id,
+            "music": self.music_combo.currentData() or self.preferences.music_asset_id,
+            "intro_narration": self.intro_narration_combo.currentData() or self.preferences.intro_narration_asset_id,
+            "intro_music": self.intro_music_combo.currentData() or self.preferences.intro_music_asset_id,
+        }
+        intro_root = Path(self.intro_folder.text()).expanduser().resolve() if self.intro_folder.text().strip() else None
+        narration_root = Path(self.narration_folder.text()).expanduser().resolve() if self.narration_folder.text().strip() else None
+        music_root = Path(self.music_folder.text()).expanduser().resolve() if self.music_folder.text().strip() else None
+        definitions = (
+            (self.narration_combo, "No narration audio", "audio", narration_root, False),
+            (self.intro_combo, "No intro", "video", intro_root, True),
+            (self.music_combo, "No background music", "audio", music_root, False),
+            (self.intro_narration_combo, "No intro narration", "audio", intro_root, True),
+            (self.intro_music_combo, "No intro music", "audio", intro_root, True),
+        )
+        for combo, label, kind, folder, require_folder in definitions:
+            combo.clear()
+            combo.addItem(label, "")
+            if require_folder and folder is None:
+                continue
+            for asset in self.assets:
+                if asset.media_type != kind:
+                    continue
+                if folder and not self._path_is_within(Path(asset.path), folder):
+                    continue
+                if combo in (self.intro_combo, self.intro_narration_combo, self.intro_music_combo) and folder is None:
+                    continue
+                if combo in (self.narration_combo, self.music_combo) and intro_root and self._path_is_within(Path(asset.path), intro_root):
+                    continue
+                combo.addItem(asset.filename, asset.asset_id)
+            key = (
+                "narration" if combo is self.narration_combo else
+                "intro" if combo is self.intro_combo else
+                "music" if combo is self.music_combo else
+                "intro_narration" if combo is self.intro_narration_combo else
+                "intro_music"
+            )
+            index = combo.findData(selected[key])
+            combo.setCurrentIndex(max(0, index))
+            if index <= 0 and combo in (self.intro_narration_combo, self.intro_music_combo):
+                preferred_stem = "intro narration" if combo is self.intro_narration_combo else "intro music"
+                for candidate_index in range(1, combo.count()):
+                    asset_id = combo.itemData(candidate_index)
+                    asset = next((item for item in self.assets if item.asset_id == asset_id), None)
+                    if asset and Path(asset.filename).stem.casefold() == preferred_stem:
+                        combo.setCurrentIndex(candidate_index)
+                        break
+
+    def _refresh_supporting_table(self, saved_placements: list[dict] | None = None) -> None:
+        root = Path(self.support_folder.text()).expanduser().resolve() if self.support_folder.text().strip() else None
+        assets = [
+            asset for asset in self.assets
+            if root and asset.media_type in {"video", "image"}
+            and self._path_is_within(Path(asset.path), root)
+        ]
+        saved = {
+            str(row.get("asset_id")): row
+            for row in (saved_placements or [])
+            if isinstance(row, dict) and row.get("asset_id")
+        }
+        saved_order = {}
+        for index, row in enumerate(saved_placements or []):
+            if not isinstance(row, dict) or not row.get("asset_id"):
+                continue
+            try:
+                saved_order[str(row["asset_id"])] = int(row.get("order", index))
+            except (TypeError, ValueError):
+                saved_order[str(row["asset_id"])] = index
+        assets.sort(key=lambda asset: (saved_order.get(asset.asset_id, 1_000_000), asset.filename.casefold()))
+        self.support_table.setRowCount(len(assets))
+        for row, asset in enumerate(assets):
+            state = saved.get(asset.asset_id, {})
+            use = QTableWidgetItem()
+            use.setFlags(use.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            use.setCheckState(
+                Qt.CheckState.Checked if state.get("enabled", True) and asset.asset_id in saved
+                else Qt.CheckState.Unchecked
+            )
+            use.setData(Qt.ItemDataRole.UserRole, asset.asset_id)
+            self.support_table.setItem(row, 0, use)
+            for column, value in ((1, asset.filename), (2, asset.media_type)):
+                item = QTableWidgetItem(str(value))
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.support_table.setItem(row, column, item)
+            values = (
+                state.get("anchor_seconds", 0.0),
+                state.get("source_start", 0.0),
+                state.get("source_end", asset.duration if asset.duration and asset.duration > 0 else self.scene_seconds.value()),
+            )
+            for column, value in enumerate(values, 3):
+                self.support_table.setItem(row, column, QTableWidgetItem(f"{float(value):.3f}"))
+
+    def _selected_supporting_placements(self, narration_duration: float) -> list[dict]:
+        selected = []
+        assets = {asset.asset_id: asset for asset in self.assets}
+        for row in range(self.support_table.rowCount()):
+            use = self.support_table.item(row, 0)
+            if not use or use.checkState() != Qt.CheckState.Checked:
+                continue
+            asset_id = str(use.data(Qt.ItemDataRole.UserRole) or "")
+            asset = assets.get(asset_id)
+            if asset is None:
+                raise ValueError("A selected supporting clip is no longer in the media inventory. Rescan libraries.")
+            try:
+                anchor = float(self.support_table.item(row, 3).text())
+                source_start = float(self.support_table.item(row, 4).text())
+                source_end = float(self.support_table.item(row, 5).text())
+            except (AttributeError, TypeError, ValueError) as exc:
+                raise ValueError(f"Supporting clip {asset.filename} has invalid timing values.") from exc
+            if anchor < 0 or anchor > narration_duration + 0.001:
+                raise ValueError(f"Supporting clip {asset.filename}: anchor must be within narration duration.")
+            if source_start < 0 or source_end <= source_start:
+                raise ValueError(f"Supporting clip {asset.filename}: source out must be greater than source in.")
+            if asset.media_type == "image" and source_start != 0:
+                raise ValueError(f"Supporting image {asset.filename}: source in must be zero.")
+            if asset.media_type == "video" and not asset.duration:
+                asset.duration = probe_audio_duration(asset.path)
+            if asset.media_type == "video" and (asset.duration is None or source_end > asset.duration + 0.001):
+                raise ValueError(f"Supporting video {asset.filename}: source range exceeds its known duration.")
+            saved_rows = self.project.get("metadata", {}).get("c_builder", {}).get("supporting_placements", []) if self.project else []
+            saved = next((item for item in saved_rows if isinstance(item, dict) and item.get("asset_id") == asset_id), {})
+            selected.append({
+                "asset_id": asset_id,
+                "anchor_seconds": anchor,
+                "source_start": source_start,
+                "source_end": source_end,
+                "enabled": True,
+                "order": int(saved.get("order", row)),
+                "section_id": saved.get("section_id", ""),
+            })
+        return selected
+
+    def _add_selected_media(self) -> None:
+        if not self.project or not self.project_root:
+            QMessageBox.information(self, "Timeline", "Open a project first.")
+            return
+        row = self.media_table.currentRow()
+        item = self.media_table.item(row, 0) if row >= 0 else None
+        asset_id = item.data(Qt.ItemDataRole.UserRole) if item else None
+        asset = next((candidate for candidate in self.assets if candidate.asset_id == asset_id), None)
+        if asset is None:
+            QMessageBox.information(self, "Media Library", "Select a scanned media asset first.")
+            return
+        try:
+            timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
+            track = next((candidate for candidate in timeline.tracks if candidate.kind == asset.media_type), None)
+            if track is None:
+                track = add_track(timeline, f"{asset.media_type.title()} 1", kind=asset.media_type)
+            duration = asset.duration if asset.duration and asset.duration > 0 else self.scene_seconds.value()
+            clip = TimelineClip(
+                asset_id=asset.asset_id, track_id=track.track_id,
+                start=timeline.duration, duration=duration, kind=asset.media_type,
+                label=asset.filename, properties={"c_builder_manual": True},
+            )
+            add_clip(timeline, clip)
+            self.project["timeline"] = timeline.to_dict()
+            project_assets = self.project.setdefault("assets", [])
+            known = {entry.get("asset_id") for entry in project_assets if isinstance(entry, dict)}
+            if asset.asset_id not in known:
+                project_assets.append(asset.to_dict())
+            save_project(self.project_root, self.project)
+            self._refresh_timeline()
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Timeline", str(exc))
+
+    @staticmethod
+    def _path_is_within(path: Path, folder: Path) -> bool:
+        try:
+            path.resolve().relative_to(folder.resolve())
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def _selected_visual_assets(self) -> list[MediaAsset]:
+        selected_ids = set()
+        for row in range(self.media_table.rowCount()):
+            item = self.media_table.item(row, 0)
+            if item and item.checkState() == Qt.CheckState.Checked:
+                selected_ids.add(item.data(Qt.ItemDataRole.UserRole))
+        intro_root = Path(self.intro_folder.text()).expanduser().resolve() if self.intro_folder.text().strip() else None
+        support_root = Path(self.support_folder.text()).expanduser().resolve() if self.support_folder.text().strip() else None
+        return [
+            asset for asset in self.assets
+            if asset.asset_id in selected_ids
+            and asset.media_type in {"video", "image"}
+            and not (intro_root and self._path_is_within(Path(asset.path), intro_root))
+            and not (support_root and self._path_is_within(Path(asset.path), support_root))
+        ]
+
+    def _load_project_manifest_dialog(self) -> None:
+        if not self.project_root:
+            QMessageBox.information(self, "C Builder", "Open a project before loading its section manifest.")
+            return
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Load ordered narration manifest", str(self.project_root),
+            "C Builder project manifest (*.json)"
+        )
+        if filename:
+            self._load_project_manifest(Path(filename), persist=True, show_errors=True)
+
+    def _load_project_manifest(
+        self,
+        path: Path,
+        *,
+        persist: bool,
+        show_errors: bool,
+    ) -> None:
+        if not self.project_root or not self.project:
+            return
+        try:
+            result = load_project_manifest(
+                path, self.project_root, self.assets,
+                scene_seconds=self.scene_seconds.value(),
+            )
+            self.narration_sections = result["sections"]
+            self.manifest_path = result["manifest_path"]
+            self.cues = result["cues"]
+            self.cue_table.setRowCount(0)
+            self._refresh_cues()
+            section_text = [
+                str(section.get("text", "")).strip()
+                for section in self.narration_sections if section.get("text")
+            ]
+            self.script_edit.setPlainText(
+                "\n\n".join(section_text)
+                if section_text else "\n\n".join(cue.text for cue in self.cues if cue.text)
+            )
+            self.section_table.setRowCount(len(self.narration_sections))
+            for row, section in enumerate(self.narration_sections):
+                values = (
+                    section["section_id"], section["filename"],
+                    f"{section['duration_seconds']:.3f}",
+                    f"{section['offset_seconds']:.3f}",
+                )
+                for column, value in enumerate(values):
+                    item = QTableWidgetItem(str(value))
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                    self.section_table.setItem(row, column, item)
+            self.narration_combo.setCurrentIndex(0)
+            self.narration_combo.setEnabled(False)
+            self._refresh_supporting_table(result["supporting_placements"])
+            self.manifest_status.setText(
+                f"Loaded {len(self.narration_sections)} ordered narration sections "
+                f"({result['narration_duration']:.2f}s) and "
+                f"{len(result['supporting_placements'])} supporting placements."
+            )
+            if persist:
+                state = self.project.setdefault("metadata", {}).setdefault("c_builder", {})
+                state["manifest_path"] = result["manifest_path"]
+                state["narration_sections"] = self.narration_sections
+                state["supporting_placements"] = result["supporting_placements"]
+                state["supporting_placements_configured"] = False
+                state["narration_cues"] = [
+                    {"index": cue.index, "start": cue.start, "end": cue.end, "text": cue.text}
+                    for cue in self.cues
+                ]
+                state["narration_cues_configured"] = False
+                save_project(self.project_root, self.project)
+        except (OSError, ValueError) as exc:
+            self.manifest_status.setText(f"Manifest load failed: {exc}")
+            if show_errors:
+                QMessageBox.warning(self, "C Builder Manifest", str(exc))
+
+    def _restore_saved_cues(self, rows: list[dict]) -> None:
+        cues = []
+        for index, row in enumerate(rows or [], 1):
+            if not isinstance(row, dict):
+                continue
+            try:
+                cue = TranscriptCue(
+                    int(row.get("index", index)),
+                    float(row.get("start", 0.0)),
+                    float(row.get("end", 0.0)),
+                    str(row.get("text", "")),
+                )
+            except (TypeError, ValueError):
+                continue
+            if cue.start < 0 or cue.end <= cue.start:
+                continue
+            cues.append(cue)
+        self.cues = cues
+        self._refresh_cues()
+        cue_text = "\n\n".join(cue.text for cue in cues if cue.text)
+        if not cue_text:
+            cue_text = "\n\n".join(
+                str(section.get("text", "")).strip()
+                for section in self.narration_sections if section.get("text")
+            )
+        self.script_edit.setPlainText(cue_text)
+
+    def _clear_project_manifest(self) -> None:
+        self.narration_sections = []
+        self.manifest_path = None
+        self.cues = []
+        self.cue_table.setRowCount(0)
+        self.section_table.setRowCount(0)
+        self.script_edit.clear()
+        self.narration_combo.setEnabled(True)
+        self.manifest_status.setText("Ordered narration sections cleared.")
+        self._refresh_supporting_table([])
+        if self.project and self.project_root:
+            state = self.project.setdefault("metadata", {}).setdefault("c_builder", {})
+            for key in (
+                "manifest_path", "narration_sections", "supporting_placements",
+                "supporting_placements_configured", "narration_cues",
+                "narration_cues_configured",
+            ):
+                state.pop(key, None)
+            save_project(self.project_root, self.project)
+
+    def _import_transcript(self) -> None:
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Import narration transcript", "", "Transcript (*.srt *.vtt *.webvtt *.json)"
+        )
+        if not filename:
+            return
+        try:
+            self.cues = parse_transcript_file(filename)
+            self.script_edit.setPlainText("\n\n".join(cue.text for cue in self.cues))
+            self._refresh_cues()
+            self.cue_status.setText(f"Imported {len(self.cues)} timestamped cues from {Path(filename).name}.")
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Narration", str(exc))
+
+    def _script_to_cues(self) -> None:
+        try:
+            self.cues = script_to_cues(self.script_edit.toPlainText())
+            if not self.cues:
+                raise ValueError("Enter narration text first.")
+            self._refresh_cues()
+            self.cue_status.setText(f"Created {len(self.cues)} approximate script cues (14 characters/second).")
+        except ValueError as exc:
+            QMessageBox.information(self, "Narration", str(exc))
+
+    def _refresh_cues(self) -> None:
+        self.cue_table.setRowCount(len(self.cues))
+        for row, cue in enumerate(self.cues):
+            for column, value in enumerate((cue.index, f"{cue.start:.3f}", f"{cue.end:.3f}", cue.text)):
+                self.cue_table.setItem(row, column, QTableWidgetItem(str(value)))
+
+    def _read_cues_from_table(self):
+        from hyperfame.core.transcript import TranscriptCue
+
+        cues = []
+        for row in range(self.cue_table.rowCount()):
+            try:
+                start = float(self.cue_table.item(row, 1).text())
+                end = float(self.cue_table.item(row, 2).text())
+                text = self.cue_table.item(row, 3).text()
+            except (AttributeError, TypeError, ValueError) as exc:
+                raise ValueError(f"Caption row {row + 1} has invalid start/end values.") from exc
+            if start < 0 or end <= start:
+                raise ValueError(f"Caption row {row + 1} must have a positive time range.")
+            if cues and start < cues[-1].start:
+                raise ValueError("Caption rows must be ordered by start time.")
+            cues.append(TranscriptCue(row + 1, start, end, text))
+        self.cues = cues
+        return cues
+
+    def _export_srt(self) -> None:
+        try:
+            cues = self._read_cues_from_table()
+            filename, _ = QFileDialog.getSaveFileName(
+                self, "Export SRT captions", "captions.srt", "SubRip subtitles (*.srt)"
+            )
+            if not filename:
+                return
+            path = export_srt(cues, filename)
+            self.cue_status.setText(f"Exported {len(cues)} editable cues to {path.name}.")
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Narration", str(exc))
+
+    def _sync_mix(self, source: str, value: float) -> None:
+        target = self.image_percent if source == "video" else self.video_percent
+        blocker = QSignalBlocker(target)
+        target.setValue(round(100.0 - value, 1))
+        del blocker
+
+    def _preferences(self) -> CBuilderPreferences:
+        return CBuilderPreferences(
+            video_percent=self.video_percent.value(),
+            image_percent=self.image_percent.value(),
+            scene_seconds=self.scene_seconds.value(),
+            intro_duration=self.intro_duration.value(),
+            intro_asset_id=str(self.intro_combo.currentData() or ""),
+            intro_narration_asset_id=str(self.intro_narration_combo.currentData() or ""),
+            intro_music_asset_id=str(self.intro_music_combo.currentData() or ""),
+            intro_music_volume=self.intro_music_volume.value(),
+            narration_asset_id="" if self.narration_sections else str(self.narration_combo.currentData() or ""),
+            music_asset_id=str(self.music_combo.currentData() or ""),
+            music_enabled=self.music_enabled.isChecked(),
+            music_volume=self.music_volume.value(),
+            captions_enabled=self.captions_enabled.isChecked(),
+            caption_font=self.font_family.currentText().strip() or "Arial",
+            caption_size=self.font_size.value(),
+            caption_color=self.caption_color.text().strip(),
+            caption_outline=self.caption_outline.text().strip(),
+            caption_position=self.caption_position.currentText(),
+            fit_mode=self.fit_mode.currentText(),
+            background_color=self.background_color.text().strip(),
+            transition=str(self.transition.currentData() or "cut"),
+            opacity=self.opacity.value(),
+        ).validate()
+
+    def _generate_timeline(self) -> None:
+        if not self.project or not self.project_root:
+            QMessageBox.information(self, "C Builder", "Open or create a project first.")
+            return
+        selected = self._selected_visual_assets()
+        if not selected:
+            QMessageBox.information(self, "C Builder", "Select at least one image or video in Media Library.")
+            return
+        try:
+            preferences = self._preferences()
+            duration_ids = (
+                preferences.narration_asset_id,
+                preferences.intro_asset_id,
+                preferences.intro_narration_asset_id,
+                preferences.intro_music_asset_id,
+            )
+            for asset_id in duration_ids:
+                asset = next((item for item in self.assets if item.asset_id == asset_id), None)
+                if asset is not None and not asset.duration:
+                    asset.duration = probe_audio_duration(asset.path)
+            narration = next(
+                (asset for asset in self.assets if asset.asset_id == preferences.narration_asset_id),
+                None,
+            )
+            cues = self._read_cues_from_table() if self.cue_table.rowCount() else list(self.cues)
+            if not cues and narration:
+                duration = narration.duration or probe_audio_duration(narration.path)
+                if duration:
+                    narration.duration = duration
+                    cues = duration_cues(duration, preferences.scene_seconds)
+            if not cues:
+                raise ValueError("Import a transcript, create cues from a script, or select narration audio with FFprobe duration.")
+            narration_duration = (
+                max((section["offset_seconds"] + section["duration_seconds"] for section in self.narration_sections), default=0.0)
+                if self.narration_sections
+                else narration.duration if narration and narration.duration
+                else max((cue.end for cue in cues), default=0.0)
+            )
+            supporting_placements = self._selected_supporting_placements(narration_duration)
+            metadata = self.project.setdefault("metadata", {})
+            builder_state = metadata.setdefault("c_builder", {})
+            builder_state["selected_asset_ids"] = [asset.asset_id for asset in selected]
+            keyword_rules = self._selected_keyword_rules()
+            if not any(rule["enabled"] and rule["weight"] > 0 for rule in keyword_rules.values()):
+                raise ValueError("Enable at least one keyword group with a weight above zero.")
+            builder_state["keyword_rules"] = keyword_rules
+            builder_state["supporting_placements"] = supporting_placements
+            builder_state["supporting_placements_configured"] = True
+            builder_state["narration_cues"] = [
+                {"index": cue.index, "start": cue.start, "end": cue.end, "text": cue.text}
+                for cue in cues
+            ]
+            builder_state["narration_cues_configured"] = True
+            builder_state["narration_sections"] = self.narration_sections
+            self.preferences = preferences
+            plan, timeline = build_timeline(
+                self.project_root, self.project, self.assets, cues, preferences,
+                keyword_rules=keyword_rules,
+                supporting_placements=supporting_placements,
+                narration_sections=self.narration_sections or None,
+            )
+            self.cues = cues
+            self._refresh_cues()
+            self._refresh_timeline()
+            filled = sum(1 for item in plan if item.get("asset_id"))
+            self.plan_status.setText(
+                f"Timeline saved: {filled}/{len(plan)} visual slots filled, "
+                f"{len(supporting_placements)} supporting inserts, "
+                f"{len(timeline.clips)} total clips, {timeline.duration:.2f}s duration."
+            )
+            self.tabs.setCurrentWidget(self.timeline_tab)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "C Builder", str(exc))
+
+    def _apply_style(self) -> None:
+        if not self.project or not self.project_root:
+            QMessageBox.information(self, "C Builder", "Open a project first.")
+            return
+        try:
+            preferences = self._preferences()
+            timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
+            style = {
+                "font": preferences.caption_font, "size": preferences.caption_size,
+                "color": preferences.caption_color, "outline": preferences.caption_outline,
+                "position": preferences.caption_position,
+            }
+            for clip in timeline.clips:
+                if not clip.properties.get("c_builder_generated"):
+                    continue
+                if clip.properties.get("role") == "caption":
+                    clip.properties["style"] = style
+                elif clip.properties.get("role") == "visual":
+                    clip.properties.update({
+                        "fit_mode": preferences.fit_mode,
+                        "background_color": preferences.background_color,
+                        "opacity": preferences.opacity,
+                        "transition": preferences.transition,
+                    })
+                    clip.opacity = preferences.opacity
+            self.project["timeline"] = timeline.to_dict()
+            state = self.project.setdefault("metadata", {}).setdefault("c_builder", {})
+            state["preferences"] = preferences.to_dict()
+            save_project(self.project_root, self.project)
+            self.preferences = preferences
+            self._refresh_timeline()
+            self.plan_status.setText("C Builder style settings saved to the project timeline metadata.")
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Typography & Scenes", str(exc))
+
+    def _refresh_timeline(self) -> None:
+        if not self.project:
+            return
+        timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
+        track_names = {track.track_id: track.name for track in timeline.tracks}
+        self.timeline_table.setRowCount(len(timeline.clips))
+        for row, clip in enumerate(sorted(timeline.clips, key=lambda item: (item.start, item.track_id))):
+            values = [clip.clip_id, track_names.get(clip.track_id, clip.track_id), clip.kind,
+                      f"{clip.start:.3f}", f"{clip.duration:.3f}", clip.label]
+            for column, value in enumerate(values):
+                cell = QTableWidgetItem(str(value))
+                if column == 0:
+                    cell.setData(Qt.ItemDataRole.UserRole, clip.clip_id)
+                self.timeline_table.setItem(row, column, cell)
+        self.clip_track.clear()
+        for track in timeline.tracks:
+            self.clip_track.addItem(track.name, track.track_id)
+        self.timeline_status.setText(
+            f"{len(timeline.tracks)} tracks · {len(timeline.clips)} clips · {timeline.duration:.2f}s"
+        )
+        self._load_clip_inspector()
+
+    def _load_clip_inspector(self) -> None:
+        if not self.project:
+            return
+        clip_id = self._selected_clip_id()
+        if not clip_id:
+            return
+        try:
+            timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
+            clip = next(item for item in timeline.clips if item.clip_id == clip_id)
+        except (ValueError, StopIteration):
+            return
+        index = self.clip_track.findData(clip.track_id)
+        if index >= 0:
+            self.clip_track.setCurrentIndex(index)
+        self.clip_source_in.setValue(clip.source_in)
+        self.clip_speed.setValue(clip.playback_rate)
+        self.clip_volume.setValue(clip.volume)
+        self.clip_opacity.setValue(clip.opacity)
+
+    def _apply_clip_properties(self) -> None:
+        track_id = self.clip_track.currentData()
+        source_in = self.clip_source_in.value()
+        speed = self.clip_speed.value()
+        volume = self.clip_volume.value()
+        opacity = self.clip_opacity.value()
+
+        def apply(timeline, ident):
+            clip = next(item for item in timeline.clips if item.clip_id == ident)
+            if track_id:
+                clip.track_id = str(track_id)
+            clip.source_in = source_in
+            clip.playback_rate = speed
+            clip.volume = volume
+            clip.opacity = opacity
+            timeline.validate()
+
+        self._edit_clip(apply)
+
+    def _add_track(self) -> None:
+        if not self.project or not self.project_root:
+            QMessageBox.information(self, "Timeline", "Open a project first.")
+            return
+        name, accepted = QInputDialog.getText(self, "Add Track", "Track name:")
+        if not accepted or not name.strip():
+            return
+        try:
+            timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
+            kind, kind_ok = QInputDialog.getItem(
+                self, "Track Type", "Choose track type:",
+                ["video", "image", "audio", "text", "overlay"], 0, False
+            )
+            if not kind_ok:
+                return
+            add_track(timeline, name.strip(), kind=kind)
+            self.project["timeline"] = timeline.to_dict()
+            save_project(self.project_root, self.project)
+            self._refresh_timeline()
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Timeline", str(exc))
+
+    def _selected_clip_id(self) -> str | None:
+        row = self.timeline_table.currentRow()
+        item = self.timeline_table.item(row, 0) if row >= 0 else None
+        value = item.data(Qt.ItemDataRole.UserRole) if item else None
+        return str(value) if value else None
+
+    def _edit_clip(self, operation) -> None:
+        if not self.project or not self.project_root:
+            return
+        clip_id = self._selected_clip_id()
+        if not clip_id:
+            QMessageBox.information(self, "Timeline", "Select a clip first.")
+            return
+        try:
+            timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
+            operation(timeline, clip_id)
+            self.project["timeline"] = timeline.to_dict()
+            save_project(self.project_root, self.project)
+            self._refresh_timeline()
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Timeline", str(exc))
+
+    def _move_clip(self) -> None:
+        value, ok = QInputDialog.getDouble(self, "Move Clip", "New start time (seconds):", 0, 0, 86400, 3)
+        if ok:
+            self._edit_clip(lambda timeline, ident: move_clip(timeline, ident, start=value))
+
+    def _trim_clip(self) -> None:
+        value, ok = QInputDialog.getDouble(self, "Trim Clip", "New duration (seconds):", 4, 0.001, 86400, 3)
+        if ok:
+            self._edit_clip(lambda timeline, ident: trim_clip(timeline, ident, duration=value))
+
+    def _split_clip(self) -> None:
+        value, ok = QInputDialog.getDouble(self, "Split Clip", "Absolute timeline time (seconds):", 2, 0, 86400, 3)
+        if ok:
+            self._edit_clip(lambda timeline, ident: split_clip(timeline, ident, value))
+
+    def _remove_clip(self) -> None:
+        self._edit_clip(lambda timeline, ident: remove_clip(timeline, ident))
+
+    def _save_project(self) -> None:
+        if not self.project or not self.project_root:
+            QMessageBox.information(self, "C Builder", "Open a project first.")
+            return
+        try:
+            preferences = self._preferences()
+            self.project.setdefault("metadata", {}).setdefault("c_builder", {})["preferences"] = preferences.to_dict()
+            save_project(self.project_root, self.project)
+            self.plan_status.setText("Project saved.")
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "C Builder", str(exc))
+
+    @staticmethod
+    def _format_size(value: int) -> str:
+        if value < 1024:
+            return f"{value} B"
+        if value < 1024 * 1024:
+            return f"{value / 1024:.1f} KB"
+        return f"{value / (1024 * 1024):.1f} MB"
