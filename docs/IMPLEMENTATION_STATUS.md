@@ -20,6 +20,8 @@ This status reflects committed source files, not a test or build report.
 - Renderer-neutral timeline track and clip models with structural validation.
 - Timeline operations for track/clip creation, frame snapping, move, trim, split and ripple delete.
 - Initial PySide6 Projects, Media Library, Narration, Visual Plan and Timeline workspaces.
+- Add scanned assets to projects and place selected assets onto native timeline tracks.
+- Apply a generated visual plan to the timeline, replacing only prior plan-generated clips.
 - Official HyperFrames repository declared as an optional Git submodule pinned to `3a8ff7f672d9ccc7424709f274f2520235af7ee9`.
 
 ### Not yet ported
