@@ -151,9 +151,9 @@ class AIStudioHost(QWidget):
             worker.failed.connect(lambda error, ident=job_id: self._record_worker_failure(ident, error))
 
         original_render = controller.start_render
-        def start_render(*args, **kwargs):
+        def start_render(*_args, **kwargs):
             previous = getattr(controller, "render_thread", None)
-            result = original_render(*args, **kwargs)
+            result = original_render(**kwargs)
             connect_worker("render", "render", previous)
             return result
         controller.start_render = start_render
@@ -165,9 +165,9 @@ class AIStudioHost(QWidget):
             controller.render_button.clicked.connect(start_render)
 
         original_pipeline = controller.start_pipeline
-        def start_pipeline(*args, **kwargs):
+        def start_pipeline(*_args, **kwargs):
             previous = getattr(controller, "pipeline_thread", None)
-            result = original_pipeline(*args, **kwargs)
+            result = original_pipeline(**kwargs)
             connect_worker("pipeline", "production pipeline", previous)
             return result
         controller.start_pipeline = start_pipeline
@@ -179,11 +179,11 @@ class AIStudioHost(QWidget):
             controller.pipeline_start_button.clicked.connect(start_pipeline)
 
         original_cancel = controller.cancel_pipeline
-        def cancel_pipeline(*args, **kwargs):
+        def cancel_pipeline(*_args, **kwargs):
             job_id = self._active_render_jobs.get("pipeline")
             if job_id:
                 self.render_jobs.update(job_id, status="cancelling", message="Cancellation requested")
-            return original_cancel(*args, **kwargs)
+            return original_cancel(**kwargs)
         controller.cancel_pipeline = cancel_pipeline
         if hasattr(controller, "pipeline_cancel_button"):
             try:
