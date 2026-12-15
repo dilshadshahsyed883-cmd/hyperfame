@@ -15,6 +15,14 @@ Run `AI_Video_Studio/install-advanced.bat` for optional UI Automation, managed C
 - A unified PySide6 Windows MCP page for server registration, authenticated tunnel start/stop, Doctor, dashboard, and DPAPI key storage.
 - Manual-only startup: the MCP server and tunnel do not auto-start.
 
+## Scene Builder MCP reference
+
+The repository now includes a catalogue of all 137 Scene Builder MCP tools, grouped by capability with their declared purposes and integration notes:
+
+- [Scene Builder MCP Tools Reference](docs/SCENE_BUILDER_MCP_TOOLS.md)
+
+This is a reference for the migration/integration work; it does not claim that the Scene Builder engine has already been ported into the Python application.
+
 ## Important boundary
 
 The two supplied archives do not contain the complete Scene Builder source tree or the HyperFrames upstream source. This is the first merged Python desktop foundation, not a completed native HyperFrames timeline rewrite. The next phase is to port the Scene Builder editor modules and connect the HyperFrames preview/render adapter.
