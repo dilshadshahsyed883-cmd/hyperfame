@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from hyperfame.core.project import ProjectError
 from hyperfame.core.settings import application_data_dir
 from hyperfame.core.timeline import TimelineDocument
 
@@ -211,7 +210,6 @@ class PreviewServer:
         self._server: _LoopbackHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._token = ""
-        self._project_root: Path | None = None
         self._html_path: Path | None = None
         self._assets: dict[str, Path] = {}
         self._cache_dir: Path | None = None
