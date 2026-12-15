@@ -26,7 +26,7 @@ This status reflects committed source files, not a test or build report.
 - Original PowerShell MCP implementation.
 - Scene Builder C Builder engine and media-selection workflow.
 - Full native HyperFame timeline/editor.
-- AI narration analysis and editorial planning.
+- AI narration analysis and AI-assisted editorial planning (the current keyword planner is heuristic-only).
 
 The original source archives are required to port AI Video Studio and PowerShell MCP faithfully. The complete Scene Builder source is required for a faithful C Builder migration. Their navigation pages remain placeholders and must not be mistaken for completed features.
 
