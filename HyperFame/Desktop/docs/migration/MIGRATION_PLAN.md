@@ -2,7 +2,7 @@
 
 ## Stage 1 — merged Python foundation
 
-Status: Python application shell and shared project/media/narration/timeline foundations are committed. The uploaded AI Video Studio source snapshot is present under `source_import/AI_Video_Studio/` and integrated as a native package under `src/hyperfame/modules/ai_video_studio/`. The original PowerShell MCP server and its manual controls are retained.
+Status: Python application shell and shared project/media/narration/timeline foundations are committed. The uploaded AI Video Studio source snapshot is present under `Source/AI-Video-Studio/` and integrated as a native package under `src/hyperfame/modules/ai_video_studio/`. The original PowerShell MCP server and its manual controls are retained.
 
 - Keep the existing AI Video Studio PySide6 desktop shell and production pipeline.
 - Bring the PowerShell MCP server into the same Python application environment.
@@ -36,15 +36,15 @@ Status: Python application shell and shared project/media/narration/timeline fou
 
 ## Repository organization
 
-The canonical repository layout and compatibility rules are documented in [the repository README](../../README.md) and [the documentation index](../README.md).
+The canonical repository layout and compatibility rules are documented in [the repository README](../../../../README.md) and [the documentation index](../README.md).
 
-- Desktop Python dependencies live under `requirements/`; root `requirements*.txt` files remain compatibility wrappers.
-- Desktop application code remains under `src/hyperfame/`.
-- The independent FastAPI website remains isolated under `hyperfame-web/`.
-- Imported source snapshots remain under `source_import/`.
-- Optional pinned upstream projects remain under `vendor/`.
+- Desktop Python dependencies and compatibility requirement files live under `HyperFame/Desktop/requirements/` and `HyperFame/Desktop/`.
+- Desktop application code remains under `HyperFame/Desktop/src/hyperfame/`.
+- The independent FastAPI website remains isolated under `HyperFame/Website/`.
+- Imported source snapshots remain under `Source/`.
+- The optional HyperFrames submodule remains under `HyperFame/Desktop/vendor/HyperFrames`; the original Scene Builder source submodule remains under `Source/Scene-Builder`.
 - GPU Worker protocols and accepted ZIP format are not changed by repository organization.
 
 ## Scope boundary
 
-The original AI Video Studio and PowerShell MCP source snapshot is already committed and integrated. The full Scene Builder source tree is separately required for C Builder parity. The official HyperFrames repository is an optional, pinned Git submodule at `vendor/hyperframes`; it is not a prerequisite for the base app.
+The original AI Video Studio and PowerShell MCP source snapshot is already committed and integrated. The full Scene Builder source tree is separately required for C Builder parity. The official HyperFrames repository is an optional, pinned Git submodule at `HyperFame/Desktop/vendor/HyperFrames`; it is not a prerequisite for the base app.

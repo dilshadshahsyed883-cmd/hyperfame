@@ -7,7 +7,7 @@ authoring source of truth. The optional integration converts that timeline into
 an editable HTML composition understood by the official HyperFrames runtime.
 
 - Upstream repository: https://github.com/heygen-com/hyperframes
-- Submodule: `vendor/hyperframes`
+- Submodule: `vendor/HyperFrames`
 - Pinned upstream revision: `3a8ff7f672d9ccc7424709f274f2520235af7ee9`
 - Native bridge: `src/hyperfame/integrations/hyperframes/`
 - Generated workspace: `.hyperfame/hyperframes/`

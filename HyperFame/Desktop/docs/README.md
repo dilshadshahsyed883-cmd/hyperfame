@@ -1,6 +1,6 @@
 # HyperFame Documentation
 
-Use this index to find the canonical documentation. The independent website keeps its own documentation under `hyperfame-web/docs/`.
+This index covers the Desktop product. Website documentation is maintained separately under `../../Website/docs/`.
 
 ## Architecture
 - [HyperFrames integration specification](architecture/HYPERFRAMES_INTEGRATION_SPEC.md)
@@ -12,7 +12,7 @@ Use this index to find the canonical documentation. The independent website keep
 - [Scene Builder MCP tools reference](modules/SCENE_BUILDER_MCP_TOOLS.md)
 
 ## Integrations
-- [GPU Worker integration](integrations/GPU_WORKER_INTEGRATION.md)
+- [GPU Worker integration and deployment guide](../../GPU-Worker/README.md)
 - [HyperFrames engine integration](integrations/HYPERFRAMES_ENGINE.md)
 
 ## Migration
@@ -24,10 +24,11 @@ Use this index to find the canonical documentation. The independent website keep
 
 ## Repository boundaries
 
-- Desktop code: `src/hyperfame/`
-- Website: `hyperfame-web/`
-- Canonical desktop dependencies: `requirements/`
-- Imported source snapshots: `source_import/`
-- Optional upstream submodules: `vendor/`
+- Desktop application code: `src/hyperfame/` (relative to `HyperFame/Desktop/`).
+- Website: `../Website/` (relative to `HyperFame/`).
+- Canonical desktop dependencies: `requirements/`.
+- Imported original source: `../../Source/`.
+- Optional HyperFrames submodule: `vendor/HyperFrames`.
+- Original Scene Builder source submodule: `../../Source/Scene-Builder`.
 
-The website's deployment, security, and operational documents remain in `hyperfame-web/docs/` and are not duplicated here.
+The website's deployment, security and operational documents remain in `../../Website/docs/` and are not duplicated here.

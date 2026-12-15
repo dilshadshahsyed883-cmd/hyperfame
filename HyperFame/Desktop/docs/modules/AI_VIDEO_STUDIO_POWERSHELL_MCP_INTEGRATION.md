@@ -2,7 +2,7 @@
 
 ## Integration layout
 
-The original source is retained under `source_import/AI_Video_Studio/Core/` as the reference snapshot and is integrated as native package code under:
+The original source is retained under `Source/AI-Video-Studio/Core/` as the reference snapshot and is integrated as native package code under:
 
 `src/hyperfame/modules/ai_video_studio/`
 

@@ -12,20 +12,22 @@ Use:
 
 ```text
 %LOCALAPPDATA%\HyperFame\
-├── app\                 # Git clone of dilshadshahsyed883-cmd/hyperfame
+├── app\                         # Git clone of dilshadshahsyed883-cmd/hyperfame
 │   ├── .git\
-│   ├── src\
-│   ├── hyperfame-web\
-│   ├── docs\
-│   └── ...
+│   ├── HyperFame\
+│   │   ├── Desktop\             # PySide6 desktop application
+│   │   ├── Website\             # Independent FastAPI website
+│   │   └── GPU-Worker\          # Remote GPU Worker integration guide
+│   ├── Source\                  # Original imported source and pinned Scene Builder source
+│   └── README.md
 ├── runtime\
-│   └── .venv\           # Dedicated Python virtual environment
+│   └── .venv\                  # Dedicated Python virtual environment
 ├── data\
-│   ├── settings\        # User/application settings
-│   ├── logs\            # Startup, application and updater logs
-│   ├── cache\           # Re-creatable cache
-│   └── temp\            # Temporary processing files
-└── projects\            # Default user projects; never overwritten by code updates
+│   ├── settings\               # User/application settings
+│   ├── logs\                   # Startup, application and updater logs
+│   ├── cache\                  # Re-creatable cache
+│   └── temp\                   # Temporary processing files
+└── projects\                   # Default user projects; never overwritten by code updates
 ```
 
 The installer must expand `%LOCALAPPDATA%` for the signed-in Windows user. Do not hard-code a Windows username or assume the Desktop is at a fixed path.
@@ -34,7 +36,7 @@ The installer must expand `%LOCALAPPDATA%` for the signed-in Windows user. Do no
 
 Create a shortcut named **HyperFame Studio** on the current user's Desktop. An optional Start Menu shortcut may also be created.
 
-The shortcut should launch a dedicated `.pyw` bootstrap/launcher using the virtual environment's `pythonw.exe`, with the repository's `src\` directory added to the Python import path. The working directory must be the repository root.
+The shortcut should launch a dedicated `.pyw` bootstrap/launcher using the virtual environment's `pythonw.exe`, with `app\HyperFame\Desktop\src\` added to the Python import path. The working directory must be `app\HyperFame\Desktop\`.
 
 Expected behavior:
 
@@ -54,13 +56,13 @@ A future PowerShell installer (for example, `install.ps1`) should:
 2. Create the Local AppData directory layout.
 3. Clone the repository's `main` branch into `app\` (or update an existing clean checkout).
 4. Create the dedicated virtual environment under `runtime\.venv\`.
-5. Install the selected dependency set from the canonical `requirements\` directory.
+5. Install the selected dependency set from `HyperFame\Desktop\requirements\`.
 6. Create the `HyperFame Studio` Desktop shortcut.
 7. Optionally create a Start Menu shortcut.
 8. Run a lightweight import/startup preflight and report success or the exact failure.
 9. Never require administrator privileges for a per-user installation.
 
-The default install should not download every optional upstream repository unnecessarily. HyperFrames and the Scene Builder source submodule should be initialized when the corresponding feature is selected or when the user explicitly chooses the optional component. The Scene Builder submodule is needed by the original-format GPU ZIP packager; the HyperFrames submodule is optional for the base desktop launch.
+The default install should not download every optional upstream repository unnecessarily. Initialize the Scene Builder source submodule at `Source\Scene-Builder` only when GPU ZIP preparation is selected. Initialize the official HyperFrames submodule at `HyperFame\Desktop\vendor\HyperFrames` only when that optional engine is selected. Neither optional component is required for the base desktop launch.
 
 ## Updates and data protection
 
@@ -78,7 +80,7 @@ If an update fails, preserve the previous user data and provide a clear recovery
 
 ## Dependency policy
 
-Use the canonical files under `requirements\`:
+Use the canonical files under `HyperFame\Desktop\requirements\`:
 
 - `requirements/base.txt` for the desktop shell.
 - `requirements/ai-video-studio.txt` for AI Video Studio.
@@ -112,4 +114,4 @@ A future uninstaller should remove the application checkout, virtual environment
 
 ## Current status
 
-**Planned, not yet implemented.** The repository currently has a development `run.bat` launcher. This plan does not imply that a per-user installer, desktop shortcut, silent launcher, updater or uninstaller has already been committed.
+**Planned, not yet implemented.** The repository currently has a development launcher at `HyperFame\Desktop\run.bat`. This plan does not imply that a per-user installer, desktop shortcut, silent launcher, updater or uninstaller has already been committed.

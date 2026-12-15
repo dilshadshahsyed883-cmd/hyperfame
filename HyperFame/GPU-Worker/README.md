@@ -1,16 +1,20 @@
 # Scene Builder GPU Worker integration
 
+## HyperFame GPU Worker
+
+This folder documents the separately deployed GPU Worker product and its compatibility contract with HyperFame Desktop. The desktop-side client and ZIP preparation adapter remain inside `HyperFame/Desktop/src/hyperfame/integrations/gpu_worker/`.
+
 ## Preservation boundary
 
 The original Scene Builder repository is pinned as the Git submodule
-vendor/scenebuilder at commit 75dda862fbb490ea945f6264af8227dd78b88f62.
+Source/Scene-Builder at commit 75dda862fbb490ea945f6264af8227dd78b88f62.
 The worker, project bundle packager, hybrid renderer, Dockerfile, dependency
 pins, CUDA/CuPy, FFmpeg and NVENC implementation are not copied, patched,
 renamed or replaced by HyperFame. The worker remains independently deployable.
 
 Initialize the source after cloning HyperFame:
 
-    git submodule update --init vendor/scenebuilder
+    git submodule update --init Source/Scene-Builder
 
 The original GPU deployment remains the Scene Builder deployment. Build and
 run it using its own cloud_render/scenebuilder/gpu/Dockerfile and deployment

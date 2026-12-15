@@ -12,12 +12,12 @@ from .adapter import build_concat_manifest
 
 
 def _original_source_root() -> Path:
-    repository_root = Path(__file__).resolve().parents[4]
-    source_root = repository_root / "vendor" / "scenebuilder"
+    repository_root = Path(__file__).resolve().parents[6]
+    source_root = repository_root / "Source" / "Scene-Builder"
     if not (source_root / "cloud_render" / "scenebuilder" / "project_bundle.py").is_file():
         raise RuntimeError(
             "Original Scene Builder source submodule is missing. Run: "
-            "git submodule update --init vendor/scenebuilder"
+            "git submodule update --init Source/Scene-Builder"
         )
     value = str(source_root)
     if value not in sys.path:
