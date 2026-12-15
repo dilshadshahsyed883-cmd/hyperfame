@@ -466,6 +466,9 @@ class CBuilderHost(QWidget):
         self.clip_track = QComboBox()
         self.clip_track.hide()
         inspector = QFormLayout()
+        self.clip_duration = QDoubleSpinBox()
+        self.clip_duration.setRange(0.1, 86400)
+        self.clip_duration.setDecimals(3)
         self.clip_source_in = QDoubleSpinBox()
         self.clip_source_in.setRange(0, 86400)
         self.clip_source_in.setDecimals(3)
@@ -481,6 +484,7 @@ class CBuilderHost(QWidget):
         self.clip_opacity.setRange(0, 1.0)
         self.clip_opacity.setSingleStep(0.05)
         self.clip_opacity.setValue(1.0)
+        inspector.addRow("Scene duration (seconds)", self.clip_duration)
         inspector.addRow("Source in (seconds)", self.clip_source_in)
         inspector.addRow("Playback speed", self.clip_speed)
         inspector.addRow("Audio gain", self.clip_volume)
@@ -1416,6 +1420,7 @@ class CBuilderHost(QWidget):
         index = self.clip_track.findData(clip.track_id)
         if index >= 0:
             self.clip_track.setCurrentIndex(index)
+        self.clip_duration.setValue(max(0.1, clip.duration))
         self.clip_source_in.setValue(clip.source_in)
         self.clip_speed.setValue(clip.playback_rate)
         self.clip_volume.setValue(clip.volume)
@@ -1427,11 +1432,13 @@ class CBuilderHost(QWidget):
         speed = self.clip_speed.value()
         volume = self.clip_volume.value()
         opacity = self.clip_opacity.value()
+        duration = self.clip_duration.value()
 
         def apply(timeline, ident):
             clip = next(item for item in timeline.clips if item.clip_id == ident)
             if track_id:
                 clip.track_id = str(track_id)
+            clip.duration = duration
             clip.source_in = source_in
             clip.playback_rate = speed
             clip.volume = volume
@@ -1591,6 +1598,7 @@ class CBuilderHost(QWidget):
         try:
             timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
             operation(timeline, clip_id)
+            timeline.duration = max((clip.end for clip in timeline.clips), default=0.0)
             self.project["timeline"] = timeline.to_dict()
             self._save_active_project()
             self._refresh_timeline()
