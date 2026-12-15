@@ -455,7 +455,7 @@ class WorkspaceService:
             raise HeadlessMCPError("invalid_arguments", "offset, limit or maxEntries exceeds the supported bounds.")
         if resume and offset:
             raise HeadlessMCPError("invalid_arguments", "Use either offset pagination or continuation scanning, not both.")
-        options = {"maxEntries": max_entries}
+        options = {"maxEntries": max_entries, "limit": limit}
         scan_offset = 0
         if scan_cursor:
             if not resume:
@@ -568,7 +568,9 @@ class WorkspaceService:
             raise HeadlessMCPError("invalid_arguments", "keyword exceeds the supported text limit.")
         if not 0 <= offset <= MAX_ENTRIES or not 1 <= limit <= MAX_PAGE or not 1 <= max_entries <= MAX_ENTRIES:
             raise HeadlessMCPError("invalid_arguments", "Search bounds are invalid.")
-        options = {"filename": filename, "extension": extension, "keyword": keyword, "maxEntries": max_entries}
+        if resume and offset:
+            raise HeadlessMCPError("invalid_arguments", "Use either offset pagination or continuation scanning, not both.")
+        options = {"filename": filename, "extension": extension, "keyword": keyword, "maxEntries": max_entries, "limit": limit}
         scan_offset = 0
         if scan_cursor:
             if not resume:
@@ -595,18 +597,13 @@ class WorkspaceService:
                         continue
                     if extension and item.suffix.lower() != extension.lower().lstrip(".") and item.suffix.lower() != "." + extension.lower().lstrip("."):
                         continue
-                    if needle:
-                        if item.suffix.lower() not in TEXT_EXTENSIONS:
-                            skipped += 1
-                            continue
-                        with item.open("rb") as stream:
-                            data = stream.read(MAX_TEXT_BYTES + 1)
-                        if len(data) > MAX_TEXT_BYTES:
+                    if needle and needle not in item.name.lower():
+                        if item.suffix.lower() not in TEXT_EXTENSIONS or info.st_size > MAX_TEXT_BYTES:
                             skipped += 1
                             continue
                         try:
-                            text = data.decode("utf-8-sig" if data.startswith(b"\xef\xbb\xbf") else "utf-8")
-                        except UnicodeDecodeError:
+                            text = self.read(str(item), MAX_TEXT_BYTES)["content"]
+                        except HeadlessMCPError:
                             skipped += 1
                             continue
                         if needle not in text.lower():
@@ -879,6 +876,12 @@ class ProjectService:
             raise HeadlessMCPError("refused", "confirm:true is required after explicit approval.")
         path = self.workspace.resolve(raw_path)
         key = self._key(path)
+        recent = next((row for row in self._read_recents()
+                       if isinstance(row.get("path"), str) and self._key(Path(row["path"])) == key), None)
+        if recent is None:
+            raise HeadlessMCPError("not_found", "Project is no longer in Recent Projects.")
+        if recent.get("name") != expected_name:
+            raise HeadlessMCPError("conflict", "Project name changed in Recent Projects; review it again.")
         with self._lock:
             if key in self._sessions:
                 raise HeadlessMCPError("refused", "Close the project before moving it to recoverable Trash.")
