@@ -322,10 +322,15 @@ def _handler(name: str, services: HeadlessServices, registry: ToolRegistry) -> C
             if name == "filesystem_roots":
                 return services.workspace.roots()
             if name == "filesystem_list":
-                return services.workspace.list(args["path"], offset=args.get("offset", 0), limit=args.get("limit", 50))
+                return services.workspace.list(
+                    args["path"], offset=args.get("offset", 0), limit=args.get("limit", 50),
+                    max_entries=args.get("maxEntries", 5000), resume=args.get("resume", False),
+                    scan_cursor=args.get("scanCursor"),
+                )
             if name == "filesystem_inspect":
                 return services.workspace.inspect(
                     args["path"], max_depth=args.get("maxDepth"), max_entries=args.get("maxEntries", 5000),
+                    offset=args.get("offset", 0), limit=args.get("limit", 50),
                     resume=args.get("resume", False), scan_cursor=args.get("scanCursor"),
                     counts_only=args.get("countsOnly", False),
                 )
