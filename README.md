@@ -43,14 +43,18 @@ $env:PYTHONPATH = "src"
 python -m hyperfame
 ```
 
+## Desktop UI shell
+
+The modular PySide6 interface provides twelve destinations: Home, Projects, AI Video Studio, C Builder, HyperFrames, PowerShell MCP, Media Library, Narration & Script, Timeline Editor, Render & Export, Settings and Logs. It uses a centralized dark theme, reusable components, and a shared local preview/timeline workspace. New shell pages are frontend-first and use sample/local-only interactions where backend wiring is not yet implemented.
+
+The AI Video Studio and PowerShell MCP destinations embed the already-integrated original production workspace and Windows MCP controls. The MCP server and authenticated tunnel retain manual start/stop behavior; the UI does not auto-start them.
+
 ## Application modules
 
-- **AI Video Studio:** existing video-production workflow to be imported from its source archive.
-- **C Builder:** Scene Builder media selection and timeline workflow to be ported.
-- **PowerShell MCP:** Windows automation server and its desktop controls to be integrated.
+- **AI Video Studio:** original PySide6 production workflow, engines, pipeline and settings, embedded in the new shell.
+- **PowerShell MCP:** original Windows automation MCP server and manual control panel, embedded in the AI Video Studio workspace.
+- **C Builder:** Scene Builder migration target; the new UI page is currently a frontend workspace, not a completed engine port.
 - **HyperFrames:** optional feature module. It is not required to launch HyperFame or use the base application workflow.
-
-The AI Video Studio, C Builder and PowerShell MCP navigation pages remain placeholders until their original source code is added. They are not represented as completed ports.
 
 ## HyperFrames integration
 
