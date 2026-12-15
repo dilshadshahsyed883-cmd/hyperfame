@@ -1,0 +1,2 @@
+# Optional stdio transport for the native GUI-free Headless MCP server.
+mcp>=1.0,<2
