@@ -252,7 +252,14 @@ class AIStudioHost(QWidget):
                 if not (project_root / relative).is_file():
                     missing.append(relative.as_posix())
             media_dirs = ("Ratio_Studio_Images", "Scanned_Images", "media_clips")
-            if not any((project_root / name).is_dir() and any((project_root / name).rglob("*")) for name in media_dirs):
+            media_extensions = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".mp4", ".mov", ".mkv", ".webm"}
+            has_media = any(
+                candidate.is_file() and candidate.suffix.lower() in media_extensions
+                for name in media_dirs
+                if (project_root / name).is_dir()
+                for candidate in (project_root / name).rglob("*")
+            )
+            if not has_media:
                 missing.append("pipeline images or extracted media clips")
         ready = not missing
         controller.render_button.setEnabled(ready)
