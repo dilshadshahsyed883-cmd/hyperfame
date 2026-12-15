@@ -207,4 +207,28 @@ The source catalogue and Headless implementation are in Scene Builder's `upstrea
 
 ## 9. Current implementation status
 
-This file establishes the shared contract only. It does not claim that the 29 tools, Python registry, service implementations, or test suite are already complete. Update this section as code is committed and tests are executed.
+**Implemented on `agent/headless-core`:**
+
+- Transport-neutral `ToolRegistry` with duplicate-name rejection, discovery and JSON-schema argument validation.
+- Shared `HeadlessServices`, `ProjectService`, `WorkspaceService`, `MediaService`, and `RevisionService`.
+- All 29 Agent-1 tool names registered with implemented handlers and JSON object input schemas.
+- Optional stdio MCP transport in `hyperfame.modules.headless_mcp.server`.
+- Headless execution imports no PySide6 modules.
+- Workspace roots are explicit and narrow; filesystem operations reject traversal, symlinks/reparse points, multiple hard links, overwrites and independent project-manifest changes.
+- Project deletion and filesystem deletion use recoverable workspace Trash, not permanent deletion.
+- Media import preserves original sources, supports project-local copies, verifies SHA-256 and records supplied provenance separately.
+- Agent 2 and Agent 3 integration uses the same `register_tools(registry, services)` contract.
+
+**Verification:**
+
+- GitHub Actions workflow: `.github/workflows/headless-mcp.yml`.
+- Python compile check: passed.
+- Acceptance tests: 14 tests passed on Ubuntu/Python 3.11.
+- The tests cover exact 29-tool discovery, schema rejection, project lifecycle and revisions, recent history, recoverable deletion, filesystem operations and authorization, continuation cursors, media probing/import, and GUI-free imports.
+
+**Known limitations:**
+
+- The current HyperFame project model does not contain Scene Builder's compound overlay-group model; `project_summary` explicitly reports overlay groups as unsupported.
+- GUI editor readiness fields are unsupported in Headless mode and are reported as such.
+- `media_probe` returns basic metadata and a warning when `ffprobe` is unavailable.
+- Agents 2 and 3 must add their own domain tools through this registry; this foundation does not claim to implement timeline editing or rendering.
