@@ -76,8 +76,8 @@ class StudioWorkspace(QWidget):
         return self.ai_video_studio.settings_widget
 
     def closeEvent(self, event) -> None:
-        self.browser_preview.close()
         if not self.ai_video_studio.close():
             event.ignore()
             return
+        self.browser_preview.close()
         super().closeEvent(event)
