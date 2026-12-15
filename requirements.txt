@@ -1,0 +1,2 @@
+# Base desktop dependency. HyperFrames itself is an optional external module.
+PySide6>=6.7
