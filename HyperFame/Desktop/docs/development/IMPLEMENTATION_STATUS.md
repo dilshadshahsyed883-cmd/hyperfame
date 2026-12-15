@@ -55,7 +55,7 @@ These are approved requirements, not claims that the UI refactor or browser prev
 - A dedicated CI job now initializes only the original Scene Builder source submodule and tests the original Concat pack/restore ZIP round-trip. A live remote GPU Worker upload/render/download cycle remains to be verified without changing the worker implementation.
 - Add granular MCP capability permission controls beyond the existing approval policy and allowlisted workflows.
 - Test base application startup with HyperFrames and the remote GPU Worker unavailable.
-- Capture screenshots from the actual Windows application after GUI validation.
+- Retrieve and inspect the actual Windows application screenshot artifact after the Windows job passes.
 - AI narration analysis and AI-assisted editorial planning remain future work; the current keyword planner is heuristic-only.
 
 The original AI Video Studio and PowerShell MCP source snapshot is retained under Source/AI-Video-Studio/ and integrated under src/hyperfame/modules/ai_video_studio/. The pinned Scene Builder source remains the reference for completing the remaining C Builder parity work.
@@ -102,29 +102,29 @@ This implementation status is based on committed source inspection. It is not a 
 - Official HyperFrames preview now runs through the pinned upstream CLI using `preview --foreground --no-open --json`; its returned loopback Studio URL is loaded in the embedded browser. Generated composition HTML is not misrepresented as the official runtime.
 - HyperFrames preview synchronization includes a native-project fingerprint so stale synchronized output is not selected; the generated workspace is checked against symlink/path escapes.
 - Added one Studio Render & Export engine selector for the original AI Video Studio/FFmpeg workflow, optional HyperFrames and remote GPU Worker.
+- Added a persistent renderer-neutral job registry and Unified Render Queue panel for FFmpeg, HyperFrames and remote GPU jobs. Progress is shown where exposed; status, errors and output paths are retained. Pipeline, HyperFrames and GPU jobs can be cancelled; the original FFmpeg render worker does not expose cancellation.
+- Added FFmpeg production-artifact preflight and per-engine capability guidance. The original AI Video Studio renderer explicitly warns that it does not render C Builder native timeline/keyframe data.
+- Bound prepared GPU ZIPs to the active project's renderer-input fingerprint; switching or editing projects disables stale bundle validation/upload.
 - Moved PowerShell MCP controls into Settings → Automation Control. MCP/tunnel startup remains manual; disabling the integration stops the tunnel. Existing DPAPI credential protection is retained.
 - Bound HyperFrames and GPU Worker UI hosts to the shared active project.
 - The original GPU Worker bundle/client and independent website were not rewritten.
 
 ### Verification
 
-- Added a desktop smoke workflow that runs `compileall` and the desktop pytest suite.
+- Added a Linux desktop smoke workflow and a dedicated original Concat pack/restore round-trip job. The latest completed run for commit `43a29f8` passed: desktop suite **23 passed, 1 skipped**; original Concat ZIP round-trip **1 passed**.
+- Added a Windows startup job that tests the actual unified shell with optional engines unavailable and uploads a real application screenshot artifact. Its first run is still pending.
 - Added tests for shared project persistence, loopback preview asset access/range requests/path traversal, rendered-output preview, HyperFrames sync freshness, no-open CLI arguments, native keyframe interpolation and navigation/editor boundaries.
-- Record the latest Actions result from this branch before claiming a final passing test count.
-
-**Not verified:** launching the actual Windows application, Qt WebEngine playback/fullscreen on Windows, and live rendering against a deployed GPU Worker. No real-application screenshots are available from this environment.
+**Not yet verified:** the new Windows startup job, Qt WebEngine playback/fullscreen on Windows, and live rendering against a deployed GPU Worker. The Linux startup smoke test now confirms the unified shell and original AI Video Studio host load when optional HyperFrames/GPU engines are unavailable.
 
 ### Remaining work
 - Implement and test the native FFmpeg export path so exported videos interpret the native keyframe data; the current original AI Video Studio renderer does not yet guarantee this.
-- Complete engine capability/preflight reporting and make unsupported native properties explicit before each render.
+- Complete engine-wide capability/preflight reporting and make unsupported native properties explicit before each render. FFmpeg artifact preflight, HyperFrames sync freshness and GPU bundle validation are implemented; broader native-feature compatibility reporting remains.
 - Finish C Builder parity for transitions, overlays, typography, captions, trimming and duration controls while keeping the UI scene/object-oriented.
 - Add granular MCP capability permission controls; the current Settings panel reports the prompt-approval default and existing allowlisted workflow/security behavior.
 - Validate the official HyperFrames Studio preview against the pinned upstream runtime on Windows.
-- Validate the original GPU Worker ZIP round-trip and live remote upload/render/download flow without modifying the worker.
-- Test base application startup with optional HyperFrames and remote GPU Worker unavailable.
+- A dedicated CI job now verifies the original Concat ZIP pack/restore round-trip. Validate the live remote GPU Worker upload/render/download flow without modifying the worker.
+- Run the new Windows startup job with optional HyperFrames and remote GPU Worker unavailable.
 - Capture screenshots from the actual Windows application after GUI validation.
-- The shared render-job registry and Unified Render Queue panel are now implemented. They track FFmpeg, HyperFrames and remote GPU Worker jobs, recording progress when exposed, errors, completion and output paths. Pipeline, HyperFrames and GPU jobs can be cancelled; the original FFmpeg render worker does not currently expose cancellation.
-- Prepared GPU ZIPs are bound to the active project's content fingerprint. A project switch or edit disables validation/upload until a fresh bundle is prepared.
 - Project edit notifications are now separate from project switches. C Builder keeps its media/narration state on saves, and stale background media scans are discarded after project changes.
 
 This branch update records implementation and automated checks, not production readiness or completion of all acceptance criteria.
