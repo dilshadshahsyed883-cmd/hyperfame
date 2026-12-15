@@ -7,15 +7,16 @@ from pathlib import Path
 from typing import Any
 
 from hyperfame.core.transcript import parse_subtitles
+from .context import project_context, service_value
 from .narration import _load_payload
 from .hyperframes import compose
 
 
-def _word_rows(root: Path, transcript: str) -> tuple[list[dict[str, Any]], bool, str | None]:
+def _word_rows(root: Path, transcript: str, workspace_service: Any = None) -> tuple[list[dict[str, Any]], bool, str | None]:
     source = Path(transcript).expanduser()
     if not source.is_absolute():
         source = root / source
-    source = source.resolve(strict=True)
+    source = Path(workspace_service.resolve(str(source))) if workspace_service is not None else source.resolve(strict=True)
     try:
         source.relative_to(root.resolve())
     except ValueError as exc:
@@ -56,6 +57,7 @@ def create_captions(
     start: float = 0.0,
     replace_existing: bool = False,
     source_clip_id: str | None = None,
+    services: Any = None,
 ) -> dict[str, Any]:
     if style not in {"clean", "highlighted", "karaoke", "editorial"}:
         raise ValueError("Unsupported caption style.")
@@ -65,9 +67,9 @@ def create_captions(
         raise ValueError("fontSize must be between 16 and 160 pixels.")
     if not 0 <= float(bottom_margin) <= 500:
         raise ValueError("bottomMargin must be between 0 and 500 pixels.")
-    from hyperfame.core.project import load_project
-    root, project = load_project(path)
-    words, estimated, inferred_clip_id = _word_rows(root, transcript)
+    root, project, _revision = project_context(path, services)
+    workspace_service = service_value(services, "workspace")
+    words, estimated, inferred_clip_id = _word_rows(root, transcript, workspace_service)
     source_clip_id = source_clip_id or inferred_clip_id
     host_start = float(start)
     host_duration = None
@@ -134,7 +136,7 @@ data-width="1920" data-height="1080" data-duration="{max(float(row['end']) for r
     result = compose(
         str(root), composition_id, source_html, start=host_start,
         duration=host_duration or max(float(row["end"]) for row in words),
-        replace_existing=replace_existing,
+        replace_existing=replace_existing, services=services,
     )
     return {
         **result,

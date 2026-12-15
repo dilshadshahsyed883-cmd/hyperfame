@@ -14,7 +14,7 @@ def _object(required: tuple[str, ...] = (), properties: dict[str, Any] | None = 
         "type": "object",
         "properties": properties or {},
         "required": list(required),
-        "additionalProperties": True,
+        "additionalProperties": False,
     }
 
 
@@ -100,6 +100,12 @@ TOOLS: tuple[ToolSpec, ...] = (
 
 TOOL_BY_NAME = {tool.name: tool for tool in TOOLS}
 TOOL_NAMES = tuple(tool.name for tool in TOOLS)
+NATIVE_EXPORT_PREVIEW_TOOL_NAMES = (
+    "export_start", "export_status", "export_wait", "export_cancel",
+    "preview_frame", "preview_frames", "media_visual_previews",
+    "preview_frames_start", "preview_frames_status", "preview_frames_cancel",
+    "preview_frames_resume",
+)
 assert len(TOOLS) == 44, f"Expected 44 headless tools, found {len(TOOLS)}"
 assert len(TOOL_BY_NAME) == len(TOOLS), "Duplicate headless tool name"
 assert not {"hyperframes_add_source", "hyperframes_media_probe", "hyperframes_media_filmstrip"} & set(TOOL_NAMES)

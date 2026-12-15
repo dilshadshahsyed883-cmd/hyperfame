@@ -18,8 +18,11 @@ class Registry:
     def __init__(self):
         self.tools = {}
 
-    def register_tool(self, **kwargs):
-        self.tools[kwargs["name"]] = kwargs
+    def register(self, name, description, handler, input_schema):
+        self.tools[name] = {
+            "name": name, "description": description,
+            "handler": handler, "input_schema": input_schema,
+        }
 
 
 def _audio_project(tmp_path: Path):
@@ -51,14 +54,32 @@ def _audio_project(tmp_path: Path):
     return root, project
 
 
-def test_catalog_registers_exactly_44_headless_tools():
+def test_catalog_registers_all_44_when_native_backend_is_available():
+    from hyperfame.modules.headless_engines.catalog import NATIVE_EXPORT_PREVIEW_TOOL_NAMES
+
+    class Backend:
+        tool_names = NATIVE_EXPORT_PREVIEW_TOOL_NAMES
+        def call_tool(self, name, arguments):
+            return {"success": True, "state": "idle"}
+
     assert len(TOOLS) == 44
     assert len(TOOL_NAMES) == len(set(TOOL_NAMES))
     assert not {"hyperframes_add_source", "hyperframes_media_probe", "hyperframes_media_filmstrip"} & set(TOOL_NAMES)
     registry = Registry()
-    assert register_tools(registry, {}) == 44
+    services = {"headless_backend": Backend(), "capabilities": []}
+    assert register_tools(registry, services) == list(TOOL_NAMES)
     assert set(registry.tools) == set(TOOL_NAMES)
-    assert all(row["mode"] == "headless" for row in registry.tools.values())
+    assert all(row["input_schema"]["additionalProperties"] is False for row in registry.tools.values())
+    assert set(services["capabilities"]) == set(TOOL_NAMES)
+
+
+def test_unavailable_native_backend_tools_are_not_advertised():
+    from hyperfame.modules.headless_engines.catalog import NATIVE_EXPORT_PREVIEW_TOOL_NAMES
+
+    registry = Registry()
+    registered = register_tools(registry, {})
+    assert len(registered) == 33
+    assert not set(NATIVE_EXPORT_PREVIEW_TOOL_NAMES) & set(registered)
 
 
 def test_callable_job_cancellation_is_process_local():
@@ -279,3 +300,21 @@ def test_caption_word_times_are_mapped_into_trimmed_narration_clip(tmp_path):
     assert 'data-start="0.250000"' in composition
     assert 'data-start="10.000000"' in index
     assert result["sourceClipId"] == "voice-clip"
+
+
+def test_project_context_prefers_agent_one_shared_project_and_revision_services(tmp_path):
+    from hyperfame.modules.headless_engines.context import project_context
+
+    root = tmp_path / "shared-project"
+    root.mkdir()
+    document = {"project_id": "shared", "timeline": {"clips": [], "tracks": []}}
+    class Projects:
+        def get(self, path):
+            assert str(path) == str(root)
+            return {"path": str(root), "project": document, "revision": "shared-revision"}
+    class Services:
+        projects = Projects()
+    resolved_root, resolved_doc, revision = project_context(str(root), Services())
+    assert resolved_root == root.resolve()
+    assert resolved_doc is document
+    assert revision == "shared-revision"

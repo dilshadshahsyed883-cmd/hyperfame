@@ -10,8 +10,8 @@ import shutil
 import subprocess
 from typing import Any
 
-from hyperfame.core.project import load_project
 from hyperfame.integrations.hyperframes.adapter import HyperFramesAdapter
+from .context import project_context, revision_for, resolve_path
 from hyperfame.integrations.hyperframes.project_sync import WORKSPACE_DIRECTORY, sync_project
 from hyperfame.integrations.hyperframes.render_config import HyperFramesRenderConfig
 from .jobs import JobManager
@@ -34,12 +34,13 @@ def _adapter(services: Any) -> HyperFramesAdapter:
     return HyperFramesAdapter(configured)
 
 
-def _project(path: str) -> tuple[Path, dict[str, Any]]:
-    return load_project(path)
+def _project(path: str, services: Any = None) -> tuple[Path, dict[str, Any]]:
+    root, project, _revision = project_context(path, services)
+    return root, project
 
 
-def _workspace(root: Path) -> Path:
-    return (root / WORKSPACE_DIRECTORY).resolve()
+def _workspace(root: Path, services: Any = None) -> Path:
+    return resolve_path(root / WORKSPACE_DIRECTORY, services, allow_missing=True)
 
 
 def _cli(adapter: HyperFramesAdapter, cwd: Path, arguments: list[str], timeout: int = 300) -> dict[str, Any]:
@@ -92,8 +93,8 @@ def doctor(services: Any) -> dict[str, Any]:
             "allChecksPassed": bool(data.get("ok", False))}
 
 
-def synchronize(path: str, transparent_overlay: bool = True) -> dict[str, Any]:
-    root, project = _project(path)
+def synchronize(path: str, transparent_overlay: bool = True, services: Any = None) -> dict[str, Any]:
+    root, project = _project(path, services)
     result = sync_project(root, project)
     composition = result.composition_file
     if transparent_overlay:
@@ -116,8 +117,8 @@ def synchronize(path: str, transparent_overlay: bool = True) -> dict[str, Any]:
     }
 
 
-def context(path: str) -> dict[str, Any]:
-    root, project = _project(path)
+def context(path: str, services: Any = None) -> dict[str, Any]:
+    root, project = _project(path, services)
     timeline = project.get("timeline") or {}
     assets = {str(item.get("asset_id")): item for item in project.get("assets", []) if isinstance(item, dict)}
     clips = []
@@ -136,8 +137,7 @@ def context(path: str) -> dict[str, Any]:
             "sourceIn": clip.get("source_in"),
             "mediaPath": asset.get("path") or asset.get("relative_path"),
         })
-    import hashlib
-    revision = hashlib.sha256(json.dumps(project, sort_keys=True, ensure_ascii=False, allow_nan=False).encode("utf-8")).hexdigest()
+    revision = revision_for(root, project, services)
     return {
         "projectRoot": str(root),
         "projectId": project.get("project_id"),
@@ -150,14 +150,15 @@ def context(path: str) -> dict[str, Any]:
     }
 
 
-def prepare_sources(path: str, expected_revision: str, source_clip_ids: list[str] | None = None) -> dict[str, Any]:
-    root, project = _project(path)
-    snapshot = context(path)
+def prepare_sources(path: str, expected_revision: str, source_clip_ids: list[str] | None = None,
+                    services: Any = None) -> dict[str, Any]:
+    root, project = _project(path, services)
+    snapshot = context(path, services)
     if snapshot["revision"] != expected_revision:
         raise RuntimeError("Project revision changed; reread hyperframes_context before preparing sources.")
-    workspace = _workspace(root)
+    workspace = _workspace(root, services)
     if not (workspace / "index.html").is_file():
-        synchronize(path)
+        synchronize(path, services=services)
     workspace.mkdir(parents=True, exist_ok=True)
     assets_dir = workspace / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
@@ -192,7 +193,7 @@ def prepare_sources(path: str, expected_revision: str, source_clip_ids: list[str
         if not source.is_file():
             relative = str(asset.get("relative_path") or "").strip()
             source = (root / relative) if relative else source
-        source = source.resolve(strict=True)
+        source = resolve_path(source, services, allow_missing=False)
         if not source.is_file():
             raise FileNotFoundError(f"Source media is unavailable: {source}")
         safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", source.name).strip("._") or "media"
@@ -234,10 +235,10 @@ def catalog(services: Any, query: str | None = None, item_type: str | None = Non
 
 
 def add(path: str, name: str, services: Any, no_clipboard: bool = True) -> dict[str, Any]:
-    root, _project_doc = _project(path)
-    workspace = _workspace(root)
+    root, _project_doc = _project(path, services)
+    workspace = _workspace(root, services)
     if not (workspace / "index.html").is_file():
-        synchronize(path)
+        synchronize(path, services=services)
     adapter = _adapter(services)
     args = ["add", name, "--dir", str(workspace), "--json"]
     if no_clipboard:
@@ -260,11 +261,11 @@ def _atomic_write(path: Path, content: str, *, replace: bool = False) -> None:
 
 def compose(path: str, composition_id: str, source_html: str, *, css: str = "",
             javascript: str = "", start: float = 0.0, duration: float | None = None,
-            replace_existing: bool = False) -> dict[str, Any]:
-    root, _project_doc = _project(path)
-    workspace = _workspace(root)
+            replace_existing: bool = False, services: Any = None) -> dict[str, Any]:
+    root, _project_doc = _project(path, services)
+    workspace = _workspace(root, services)
     if not (workspace / "index.html").is_file():
-        synchronize(path)
+        synchronize(path, services=services)
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", composition_id):
         raise ValueError("compositionId may contain only letters, numbers, underscores and hyphens.")
     if not isinstance(source_html, str) or "<template" not in source_html.lower():
@@ -328,9 +329,9 @@ def compose(path: str, composition_id: str, source_html: str, *, css: str = "",
 
 
 def motion_assert(path: str, assertions: list[dict[str, Any]], replace_existing: bool = False,
-                  duration: float | None = None) -> dict[str, Any]:
-    root, _project_doc = _project(path)
-    workspace = _workspace(root)
+                  duration: float | None = None, services: Any = None) -> dict[str, Any]:
+    root, _project_doc = _project(path, services)
+    workspace = _workspace(root, services)
     target = workspace / "index.motion.json"
     allowed = {"appearsBy", "before", "staysInFrame", "keepsMoving"}
     if not isinstance(assertions, list) or not assertions:
@@ -368,10 +369,10 @@ def motion_assert(path: str, assertions: list[dict[str, Any]], replace_existing:
 
 def check(path: str, services: Any, *, at: list[float] | None = None,
           strict: bool = False, snapshots: bool = False) -> dict[str, Any]:
-    root, _project_doc = _project(path)
-    workspace = _workspace(root)
+    root, _project_doc = _project(path, services)
+    workspace = _workspace(root, services)
     if not (workspace / "index.html").is_file():
-        synchronize(path)
+        synchronize(path, services=services)
     adapter = _adapter(services)
     args = ["check", str(workspace), "--json"]
     if strict:
@@ -386,29 +387,34 @@ def check(path: str, services: Any, *, at: list[float] | None = None,
 
 
 def media_operation(path: str, services: Any, operation: str, args: dict[str, Any]) -> dict[str, Any]:
-    root, _project_doc = _project(path)
-    workspace = _workspace(root)
+    root, _project_doc = _project(path, services)
+    workspace = _workspace(root, services)
     if not (workspace / "index.html").is_file():
-        synchronize(path)
+        synchronize(path, services=services)
     adapter = _adapter(services)
     if operation == "audio":
         file = str(args.get("file") or "").strip()
         if not file:
             raise ValueError("audio operation requires file.")
+        file = str(resolve_path(file, services, allow_missing=False))
         command = ["audio", file, "--json"]
     elif operation == "transcribe":
         file = str(args.get("file") or "").strip()
         if not file:
             raise ValueError("transcribe operation requires file.")
+        file = str(resolve_path(file, services, allow_missing=False))
         command = ["transcribe", file, "--dir", str(workspace), "--json"]
         for key, flag in (("language", "--language"), ("model", "--model"), ("to", "--to"), ("output", "--output")):
             if args.get(key):
-                command.extend([flag, str(args[key])])
+                value = str(args[key])
+                if key == "output":
+                    value = str(resolve_path(value, services, allow_missing=True))
+                command.extend([flag, value])
     elif operation == "normalize-audio":
         command = ["normalize-audio"]
         for key, flag in (("reference", "--reference"), ("target", "--target")):
             if args.get(key):
-                command.extend([flag, str(args[key])])
+                command.extend([flag, str(resolve_path(str(args[key]), services, allow_missing=False))])
         if args.get("write"):
             command.append("--write")
         command.append("--json")
@@ -429,15 +435,18 @@ def media_operation(path: str, services: Any, operation: str, args: dict[str, An
                 index += 1
                 if index >= len(extra):
                     raise ValueError(f"Missing value for {flag}")
-                command.append(extra[index])
+                value = extra[index]
+                if flag == "--file":
+                    value = str(resolve_path(value, services, allow_missing=False))
+                command.append(value)
             index += 1
     else:
         raise ValueError("Unsupported HyperFrames media operation.")
     return _cli(adapter, workspace, command, timeout=900)
 
 
-def media_audit(path: str) -> dict[str, Any]:
-    root, project = _project(path)
+def media_audit(path: str, services: Any = None) -> dict[str, Any]:
+    root, project = _project(path, services)
     timeline = project.get("timeline") or {}
     assets = {str(item.get("asset_id")): item for item in project.get("assets", []) if isinstance(item, dict)}
     used = []
@@ -479,11 +488,11 @@ def _render_output_valid(path: Path, output_format: str) -> bool:
 
 def render(path: str, output: str, services: Any, jobs: JobManager,
            options: dict[str, Any]) -> dict[str, Any]:
-    root, _project_doc = _project(path)
-    workspace = _workspace(root)
+    root, project_doc = _project(path, services)
+    workspace = _workspace(root, services)
     if not (workspace / "index.html").is_file():
-        synchronize(path)
-    output_path = Path(output).expanduser().resolve()
+        synchronize(path, services=services)
+    output_path = resolve_path(output, services, allow_missing=True)
     if output_path.exists():
         raise FileExistsError(f"Refusing to overwrite existing render output: {output_path}")
     config = HyperFramesRenderConfig(
@@ -514,7 +523,7 @@ def render(path: str, output: str, services: Any, jobs: JobManager,
         if job:
             with job.lock:
                 job.progress.update({"output": str(output_path), "outputFormat": config.format,
-                                     "project": str(root), "projectRevision": _project_revision(root),
+                                     "project": str(root), "projectRevision": revision_for(root, project_doc, services),
                                      "phase": "render", "verified": False})
     return {**result, "output": str(output_path), "project": str(root),
             "note": "A started process is not complete until render_status verifies the output file."}
@@ -557,10 +566,10 @@ def render_cancel(job_id: str, jobs: JobManager) -> dict[str, Any]:
 
 def preview_start(path: str, services: Any, *, open_browser: bool = False,
                   port: int | None = None) -> dict[str, Any]:
-    root, _project_doc = _project(path)
-    workspace = _workspace(root)
+    root, _project_doc = _project(path, services)
+    workspace = _workspace(root, services)
     if not (workspace / "index.html").is_file():
-        synchronize(path)
+        synchronize(path, services=services)
     adapter = _adapter(services)
     args = ["preview", "--background", "--json", "--open" if open_browser else "--no-open"]
     if port is not None:
@@ -575,15 +584,15 @@ def preview_start(path: str, services: Any, *, open_browser: bool = False,
 
 
 def preview_status(path: str, services: Any) -> dict[str, Any]:
-    root, _project_doc = _project(path)
-    workspace = _workspace(root)
+    root, _project_doc = _project(path, services)
+    workspace = _workspace(root, services)
     adapter = _adapter(services)
     return _cli(adapter, workspace, ["preview", "--status", "--json"], timeout=60)
 
 
 def preview_stop(path: str, services: Any) -> dict[str, Any]:
-    root, _project_doc = _project(path)
-    workspace = _workspace(root)
+    root, _project_doc = _project(path, services)
+    workspace = _workspace(root, services)
     adapter = _adapter(services)
     return _cli(adapter, workspace, ["preview", "--stop", "--json"], timeout=60)
 

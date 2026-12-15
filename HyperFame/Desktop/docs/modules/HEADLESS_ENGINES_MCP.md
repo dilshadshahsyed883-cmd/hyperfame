@@ -15,7 +15,7 @@ This module is an adapter layer, not another editing or rendering engine.
 - Native export and native preview tools delegate to the shared headless Concat backend supplied in the services container. This avoids creating a second renderer or duplicating Agent 2's native editing engine.
 - Asynchronous jobs are owned by this MCP process. Job IDs are not adopted from or applied to unrelated processes.
 
-The module does not edit the central MCP registry. Agent 1 calls register_tools(registry, services) from its own registration layer.
+The module does not edit the central MCP registry. It registers through Agent 1's exact contract: registry.register(name, description, handler, input_schema). A register_tool keyword adapter is retained for compatible registries. It consumes Agent 1's shared ProjectService, WorkspaceService and RevisionService; direct project-file access is retained only as a standalone test fallback.
 
 ## Tool inventory — 44
 
@@ -98,13 +98,15 @@ These tools execute with the current user's OS permissions. They must remain cov
 10. preview_frames_cancel
 11. preview_frames_resume
 
-These tools call the shared backend injected under services.headless_backend (or the documented compatible aliases concat_backend, native_backend or export_preview_backend). The backend must implement call_tool(name, arguments), invoke(name, arguments), execute_tool(name, arguments), a same-named method, or be callable.
+These tools call the shared backend injected under services.headless_backend (or the compatible providers["export_preview"], concat_backend, native_backend or export_preview_backend aliases). The backend must advertise support for all 11 names through tool_names, supported_tools or supports_tool(name), or implement all 11 same-named methods.
 
 export_wait polls export_status. A backend state of done/completed is not exposed as verified completion until a non-empty output artifact is found or the backend explicitly supplies verified:true/outputVerified:true. Preview batch completion is likewise held in verifying until frame files are present or the backend explicitly verifies them.
 
 ## Services contract
 
 Required project service is the existing HyperFame project file contract. Tools accept the project folder or project file path and use core.project.load_project.
+
+The required Agent 1 service bundle is consumed directly: projects.get/save for the active in-memory project, workspace.resolve for authorized paths, and revisions.read for canonical revision tokens. The module does not create parallel project, workspace or revision services.
 
 Optional service entries:
 
@@ -117,7 +119,7 @@ Optional service entries:
 | headless_backend | Preferred native Concat export/preview backend |
 | concat_backend, native_backend, export_preview_backend | Compatible aliases for the same shared native backend |
 
-Agent 2's backend integration is a required runtime dependency for the 11 native export/preview operations. If it is absent, the tools return a structured error naming the missing dependency. They do not fall back to a different renderer.
+Agent 2 / the native renderer provider is a required runtime dependency for the 11 native export/preview operations. To obey Agent 1's no-placeholder discovery rule, these 11 names are conditionally registered only when a backend advertises support for all 11. Without that provider, 33 implemented tools are registered; the 11 are documented but not advertised. They do not fall back to a different renderer.
 
 ## Job and completion rules
 
@@ -130,7 +132,7 @@ Agent 2's backend integration is a required runtime dependency for the 11 native
 
 ## Tests
 
-The test module is HyperFame/Desktop/tests/test_headless_engines.py. It covers the 44-tool inventory and registration contract, process-local cancellation, original-format GPU package delegation without remote rendering, transcript import/read/export, HyperFrames composition mounting, output verification, and (when the pinned source submodule is initialized) a real original pack/restore bundle-contract round trip. The branch workflow checks out submodules recursively and runs this test module.
+The test module is HyperFame/Desktop/tests/test_headless_engines.py. It covers all 44 catalogue entries, conditional registration (33 without the renderer provider and 44 with it), Agent 1's registry contract, shared project-service integration, process-local cancellation, original-format GPU package delegation without remote rendering, transcript import/read/export, HyperFrames composition mounting, output verification, and (when the pinned source submodule is initialized) a real original pack/restore bundle-contract round trip. The branch workflow checks out submodules recursively and runs this test module.
 
 Run from HyperFame/Desktop:
 
@@ -138,7 +140,7 @@ Run from HyperFame/Desktop:
 
 ## Known integration gaps
 
-1. The 11 native export/preview operations require Agent 2 to inject its shared headless backend into the services container. This branch deliberately does not recreate the renderer.
+1. The 11 native export/preview operations are implemented as backend adapters but are not registered until Agent 2 / the native renderer provider injects a backend advertising all 11 capabilities. This branch deliberately does not recreate the renderer.
 2. The three Live-only HyperFrames tools remain excluded by design.
 3. GPU ZIP cancellation cannot interrupt the original synchronous packer internally; it cancels cooperatively and removes the result after the packer returns.
 4. Narration cancellation cannot abort an already-running Groq HTTP request; it is observed before or after the call.

@@ -33,23 +33,24 @@ def _asset_map(project: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
-def _asset_file(root: Path, asset: dict[str, Any]) -> Path:
+def _asset_file(root: Path, asset: dict[str, Any], workspace_service: Any = None) -> Path:
     raw = str(asset.get("path") or "").strip()
     if raw:
         candidate = Path(raw).expanduser()
         if not candidate.is_absolute():
             candidate = root / candidate
         if candidate.is_file():
-            return candidate.resolve()
+            return Path(workspace_service.resolve(str(candidate))) if workspace_service is not None else candidate.resolve()
     relative = str(asset.get("relative_path") or "").strip()
     if relative:
         candidate = (root / relative).resolve()
         if candidate.is_file():
-            return candidate
+            return Path(workspace_service.resolve(str(candidate))) if workspace_service is not None else candidate
     raise FileNotFoundError(f"Narration source is unavailable for asset {asset.get('asset_id')}.")
 
 
-def _source_clip(root: Path, project: dict[str, Any], clip_id: str) -> tuple[dict, dict, Path]:
+def _source_clip(root: Path, project: dict[str, Any], clip_id: str,
+                 workspace_service: Any = None) -> tuple[dict, dict, Path]:
     timeline = project.get("timeline") or {}
     clips = timeline.get("clips") or []
     clip = next((row for row in clips if isinstance(row, dict) and row.get("clip_id") == clip_id), None)
@@ -63,7 +64,7 @@ def _source_clip(root: Path, project: dict[str, Any], clip_id: str) -> tuple[dic
         raise ValueError(f"Narration clip {clip_id} references missing asset {asset_id}.")
     if asset.get("media_type") != "audio" and clip.get("kind") != "audio":
         raise ValueError(f"Clip {clip_id} is not an audio source.")
-    return clip, asset, _asset_file(root, asset)
+    return clip, asset, _asset_file(root, asset, workspace_service)
 
 
 def _load_payload(path: Path) -> dict[str, Any]:
@@ -153,8 +154,10 @@ def _write_payload(path: Path, payload: dict[str, Any], *, overwrite: bool = Fal
     return path
 
 
-def _existing(root: Path, clip_id: str) -> tuple[Path, dict[str, Any]] | None:
+def _existing(root: Path, clip_id: str, workspace_service: Any = None) -> tuple[Path, dict[str, Any]] | None:
     path = transcript_path(root, clip_id)
+    if workspace_service is not None:
+        path = Path(workspace_service.resolve(str(path), allow_missing=True))
     if not path.is_file():
         return None
     return path, _load_payload(path)
@@ -167,10 +170,11 @@ def transcribe_clip(
     *,
     confirm_upload: bool,
     cancel_event=None,
+    workspace_service: Any = None,
 ) -> dict[str, Any]:
     """Reuse exact local JSON first; otherwise use the already configured Groq provider."""
     clip_id = _safe_id(clip_id)
-    cached = _existing(root, clip_id)
+    cached = _existing(root, clip_id, workspace_service)
     if cached:
         return {"sourceClipId": clip_id, "reused": True, "transcriptPath": str(cached[0]),
                 "cueCount": len(cached[1]["segments"]), "wordCount": len(cached[1]["words"])}
@@ -179,7 +183,7 @@ def transcribe_clip(
                 "message": "No exact local transcript exists. Set confirmUpload:true to authorize Groq transcription."}
     if cancel_event is not None and cancel_event.is_set():
         raise InterruptedError("Narration transcription cancelled before provider request.")
-    _clip, asset, audio = _source_clip(root, project, clip_id)
+    _clip, asset, audio = _source_clip(root, project, clip_id, workspace_service)
     if audio.stat().st_size > 100 * 1024 * 1024:
         raise ValueError("Narration audio exceeds the configured 100 MB Groq upload limit.")
     from hyperfame.modules.ai_video_studio.engines.groq_transcriber import (
@@ -204,18 +208,21 @@ def transcribe_clip(
         "language": result.get("language"),
         "duration": result.get("duration"),
     }
-    target = _write_payload(transcript_path(root, clip_id), payload)
+    target_path = transcript_path(root, clip_id)
+    if workspace_service is not None:
+        target_path = Path(workspace_service.resolve(str(target_path), allow_missing=True))
+    target = _write_payload(target_path, payload)
     return {"sourceClipId": clip_id, "reused": False, "transcriptPath": str(target),
             "cueCount": len(segments), "wordCount": len(words), "uploadedTo": "Groq"}
 
 
 def read_transcript(root: Path, clip_id: str, *, offset: int = 0, limit: int = 100,
-                    include_words: bool = False) -> dict[str, Any]:
+                    include_words: bool = False, workspace_service: Any = None) -> dict[str, Any]:
     if type(offset) is not int or offset < 0 or offset > 1_000_000:
         raise ValueError("offset must be between 0 and 1,000,000.")
     if type(limit) is not int or not 1 <= limit <= 500:
         raise ValueError("limit must be between 1 and 500.")
-    cached = _existing(root, clip_id)
+    cached = _existing(root, clip_id, workspace_service)
     if cached is None:
         raise FileNotFoundError(f"No local transcript exists for source clip {clip_id}.")
     payload = cached[1]
@@ -236,12 +243,12 @@ def read_transcript(root: Path, clip_id: str, *, offset: int = 0, limit: int = 1
 
 
 def normalization_preview(root: Path, project: dict[str, Any], clip_id: str,
-                          filename: str | None = None) -> dict[str, Any]:
-    clip, _asset, _audio = _source_clip(root, project, clip_id)
+                          filename: str | None = None, workspace_service: Any = None) -> dict[str, Any]:
+    clip, _asset, _audio = _source_clip(root, project, clip_id, workspace_service)
     source = Path(filename).expanduser() if filename else transcript_path(root, clip_id)
     if not source.is_absolute():
         source = root / source
-    source = source.resolve(strict=True)
+    source = Path(workspace_service.resolve(str(source))) if workspace_service is not None else source.resolve(strict=True)
     try:
         source.relative_to(root.resolve())
     except ValueError as exc:
@@ -271,12 +278,13 @@ def normalization_preview(root: Path, project: dict[str, Any], clip_id: str,
     }
 
 
-def import_transcript(root: Path, project: dict[str, Any], clip_id: str, filename: str) -> dict[str, Any]:
-    _source_clip(root, project, clip_id)
+def import_transcript(root: Path, project: dict[str, Any], clip_id: str, filename: str,
+                      workspace_service: Any = None) -> dict[str, Any]:
+    _source_clip(root, project, clip_id, workspace_service)
     source = Path(filename).expanduser()
     if not source.is_absolute():
         source = root / source
-    source = source.resolve(strict=True)
+    source = Path(workspace_service.resolve(str(source))) if workspace_service is not None else source.resolve(strict=True)
     try:
         source.relative_to(root.resolve())
     except ValueError as exc:
@@ -294,14 +302,17 @@ def import_transcript(root: Path, project: dict[str, Any], clip_id: str, filenam
         }
     payload["sourceClipId"] = clip_id
     target = transcript_path(root, clip_id)
+    if workspace_service is not None:
+        target = Path(workspace_service.resolve(str(target), allow_missing=True))
     _write_payload(target, payload, overwrite=True)
     return {"success": True, "sourceClipId": clip_id, "transcriptPath": str(target),
             "cueCount": len(payload["segments"]), "wordCount": len(payload["words"]),
             "wordTimingPreserved": bool(payload["words"]), "sourceUnchanged": True}
 
 
-def export_transcript(root: Path, clip_id: str, output: str | None = None) -> dict[str, Any]:
-    cached = _existing(root, clip_id)
+def export_transcript(root: Path, clip_id: str, output: str | None = None,
+                      workspace_service: Any = None) -> dict[str, Any]:
+    cached = _existing(root, clip_id, workspace_service)
     if cached is None:
         raise FileNotFoundError(f"No local transcript exists for source clip {clip_id}.")
     target = Path(output).expanduser() if output else (
@@ -309,7 +320,7 @@ def export_transcript(root: Path, clip_id: str, output: str | None = None) -> di
     )
     if not target.is_absolute():
         target = root / target
-    target = target.resolve()
+    target = Path(workspace_service.resolve(str(target), allow_missing=True)) if workspace_service is not None else target.resolve()
     try:
         target.relative_to(root.resolve())
     except ValueError as exc:
@@ -339,11 +350,13 @@ def narration_clip_ids(project: dict[str, Any]) -> list[str]:
 
 
 def sync_plan(root: Path, project: dict[str, Any], clip_id: str,
-              visual_track_id: str | None = None, max_alignment: float = 0.75) -> dict[str, Any]:
+              visual_track_id: str | None = None, max_alignment: float = 0.75,
+              workspace_service: Any = None, revision: str | None = None) -> dict[str, Any]:
     if max_alignment < 0:
         raise ValueError("max_alignment must be non-negative.")
-    narration_clip, _asset, _audio = _source_clip(root, project, clip_id)
-    transcript = read_transcript(root, clip_id, offset=0, limit=500, include_words=True)
+    narration_clip, _asset, _audio = _source_clip(root, project, clip_id, workspace_service)
+    transcript = read_transcript(root, clip_id, offset=0, limit=500, include_words=True,
+                                 workspace_service=workspace_service)
     clip_start = float(narration_clip.get("start", 0))
     source_in = float(narration_clip.get("source_in", 0))
     playback_rate = float(narration_clip.get("playback_rate", 1))
@@ -392,7 +405,7 @@ def sync_plan(root: Path, project: dict[str, Any], clip_id: str,
             "alignmentSeconds": skew,
             "withinTolerance": bool(chosen and skew is not None and skew <= max_alignment),
         })
-    return {"sourceClipId": clip_id, "revision": _revision(project), "moments": rows,
+    return {"sourceClipId": clip_id, "revision": revision or _revision(project), "moments": rows,
             "readOnly": True, "maxAlignmentSeconds": max_alignment,
             "narrationTimelineStart": clip_start, "sourceIn": source_in,
             "playbackRate": playback_rate}
@@ -400,5 +413,5 @@ def sync_plan(root: Path, project: dict[str, Any], clip_id: str,
 
 def _revision(project: dict[str, Any]) -> str:
     import hashlib
-    encoded = json.dumps(project, sort_keys=True, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    encoded = json.dumps(project, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()

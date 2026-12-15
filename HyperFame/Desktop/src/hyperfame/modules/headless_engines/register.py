@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from .catalog import TOOLS
+from .catalog import NATIVE_EXPORT_PREVIEW_TOOL_NAMES, TOOLS
 from .service import dispatch
 
 
@@ -20,49 +20,63 @@ def _handler(name: str, services: Any) -> Callable[[dict[str, Any]], dict[str, A
 
 
 def _register_one(registry: Any, spec: Any, handler: Callable[..., Any]) -> None:
-    """Support the foundation's explicit registry protocol and FastMCP-like adapters."""
+    """Use Agent 1's transport-neutral registry contract, with Agent 2 adapter support."""
+    register = getattr(registry, "register", None)
+    if callable(register):
+        register(spec.name, spec.description, handler, spec.input_schema)
+        return
     register_tool = getattr(registry, "register_tool", None)
     if callable(register_tool):
         register_tool(
             name=spec.name,
-            handler=handler,
             description=spec.description,
             input_schema=spec.input_schema,
-            read_only=spec.read_only,
-            idempotent=spec.idempotent,
-            mode="headless",
-        )
-        return
-
-    register = getattr(registry, "register", None)
-    if callable(register):
-        register(
-            name=spec.name,
             handler=handler,
-            description=spec.description,
-            input_schema=spec.input_schema,
-            read_only=spec.read_only,
-            idempotent=spec.idempotent,
-            mode="headless",
         )
         return
-
-    tool = getattr(registry, "tool", None)
-    if callable(tool):
-        decorator = tool(name=spec.name, description=spec.description)
-        decorator(handler)
-        return
-
     raise TypeError(
-        "MCP registry must expose register_tool(name, handler, description, "
-        "input_schema, ...) or register(...), or a FastMCP-compatible tool decorator."
+        "MCP registry must expose register(name, description, handler, input_schema) "
+        "or register_tool(name=..., description=..., input_schema=..., handler=...)."
     )
 
 
-def register_tools(registry: Any, services: Any) -> int:
-    """Register all 44 headless tools without mutating the central registry."""
-    count = 0
+def _native_export_preview_ready(services: Any) -> bool:
+    providers = services.get("providers") if isinstance(services, dict) else getattr(services, "providers", None)
+    backend = None
+    for name in ("headless_backend", "concat_backend", "native_backend",
+                 "export_preview_backend", "renderer"):
+        backend = services.get(name) if isinstance(services, dict) else getattr(services, name, None)
+        if backend is not None:
+            break
+    if backend is None and isinstance(providers, dict):
+        backend = providers.get("export_preview") or providers.get("headless_export_preview")
+    if backend is None:
+        return False
+    names = getattr(backend, "tool_names", None) or getattr(backend, "supported_tools", None)
+    if callable(names):
+        names = names()
+    if names is not None:
+        return set(NATIVE_EXPORT_PREVIEW_TOOL_NAMES).issubset(set(names))
+    supports = getattr(backend, "supports_tool", None)
+    if callable(supports):
+        return all(bool(supports(name)) for name in NATIVE_EXPORT_PREVIEW_TOOL_NAMES)
+    if isinstance(backend, dict):
+        return all(callable(backend.get(name)) for name in NATIVE_EXPORT_PREVIEW_TOOL_NAMES)
+    return all(callable(getattr(backend, name, None)) for name in NATIVE_EXPORT_PREVIEW_TOOL_NAMES)
+
+
+def register_tools(registry: Any, services: Any) -> list[str]:
+    """Register implemented headless tools; native export/preview is provider-gated."""
+    registered: list[str] = []
+    native_ready = _native_export_preview_ready(services)
     for spec in TOOLS:
+        if spec.name in NATIVE_EXPORT_PREVIEW_TOOL_NAMES and not native_ready:
+            continue
         _register_one(registry, spec, _handler(spec.name, services))
-        count += 1
-    return count
+        registered.append(spec.name)
+    capabilities = services.get("capabilities") if isinstance(services, dict) else getattr(services, "capabilities", None)
+    if isinstance(capabilities, list):
+        for name in registered:
+            if name not in capabilities:
+                capabilities.append(name)
+    return registered

@@ -11,8 +11,8 @@ from pathlib import Path
 import time
 from typing import Any
 
-from hyperfame.core.project import load_project, save_project
 from hyperfame.integrations.gpu_worker.bundle import prepare_project_bundle
+from .context import project_context, revision_for, resolve_path, save_project_context
 from . import hyperframes
 from .captions import create_captions
 from .jobs import JobManager
@@ -55,12 +55,13 @@ def _runtime(services: Any) -> _Runtime:
     return state
 
 
-def _project(path: str):
-    return load_project(path)
+def _project(path: str, services: Any = None):
+    root, project, _revision = project_context(path, services)
+    return root, project
 
 
-def _revision(project: dict[str, Any]) -> str:
-    return narration._revision(project)
+def _revision(root: Path, project: dict[str, Any], services: Any = None) -> str:
+    return revision_for(root, project, services)
 
 
 def _authorize(services: Any, name: str, arguments: dict[str, Any]) -> None:
@@ -72,18 +73,26 @@ def _authorize(services: Any, name: str, arguments: dict[str, Any]) -> None:
 
 
 def _backend(services: Any) -> Any:
-    value = _get(services, "headless_backend", "concat_backend", "native_backend", "export_preview_backend")
+    value = _get(services, "headless_backend", "concat_backend", "native_backend",
+                 "export_preview_backend", "renderer")
+    if value is None:
+        providers = _get(services, "providers", default={})
+        if isinstance(providers, dict):
+            value = providers.get("export_preview") or providers.get("headless_export_preview")
     if value is None:
         raise HeadlessEnginesError(
-            "The shared native headless backend is not registered. Agent 2 must inject "
-            "the existing Concat/C Builder backend through services; this tool group does "
-            "not create a duplicate renderer."
+            "The native export/preview provider is not configured. Inject a backend "
+            "advertising all 11 export/preview capabilities through services.providers "
+            "or services.headless_backend; no fallback renderer is created."
         )
     return value
 
 
 def _backend_call(services: Any, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     backend = _backend(services)
+    if isinstance(backend, dict) and callable(backend.get(name)):
+        result = backend[name](arguments)
+        return result if isinstance(result, dict) else {"result": result}
     for method_name in ("call_tool", "invoke", "execute_tool", "call"):
         method = getattr(backend, method_name, None)
         if callable(method):
@@ -167,15 +176,19 @@ def _powershell_execute(args: dict[str, Any], services: Any, runtime: _Runtime) 
 
 
 def _gpu_prepare(args: dict[str, Any], services: Any, runtime: _Runtime) -> dict[str, Any]:
-    root, project = _project(str(args["path"]))
+    root, project = _project(str(args["path"]), services)
     if args.get("confirm") is not True:
         raise PermissionError("GPU ZIP preparation requires confirm:true.")
-    current = _revision(project)
+    current = _revision(root, project, services)
     if args.get("expectedRevision") != current:
         raise RuntimeError("Project revision changed; reread the project before preparing its GPU ZIP.")
-    save_project(root, project)
-    root, project = _project(str(root))
-    destination = root.parent / f"{root.name}.zip"
+    save_project_context(args["path"], root, project, services)
+    root, project = _project(str(args["path"]), services)
+    try:
+        destination = resolve_path(root.parent / f"{root.name}.zip", services, allow_missing=True)
+    except Exception:
+        destination = resolve_path(root / ".hyperfame" / "gpu-packages" / f"{root.name}.zip",
+                                  services, allow_missing=True)
     if destination.exists():
         raise FileExistsError(f"Refusing to overwrite existing GPU ZIP: {destination}")
 
@@ -200,10 +213,10 @@ def _gpu_prepare(args: dict[str, Any], services: Any, runtime: _Runtime) -> dict
     return {**started, "destination": str(destination), "remoteRenderStarted": False}
 
 
-def _narration_transcribe(args: dict[str, Any], runtime: _Runtime) -> dict[str, Any]:
-    root, project = _project(str(args["path"]))
+def _narration_transcribe(args: dict[str, Any], runtime: _Runtime, services: Any) -> dict[str, Any]:
+    root, project = _project(str(args["path"]), services)
     clip_id = str(args["sourceClipId"])
-    cached = narration._existing(root, clip_id)
+    cached = narration._existing(root, clip_id, _get(services, "workspace"))
     if cached:
         return {"success": True, "state": "completed", "sourceClipId": clip_id,
                 "reused": True, "transcriptPath": str(cached[0]),
@@ -214,17 +227,18 @@ def _narration_transcribe(args: dict[str, Any], runtime: _Runtime) -> dict[str, 
     def work(cancel_event, progress):
         progress(sourceClipId=clip_id, phase="transcribing")
         return narration.transcribe_clip(root, project, clip_id,
-                                         confirm_upload=True, cancel_event=cancel_event)
+                                         confirm_upload=True, cancel_event=cancel_event,
+                                         workspace_service=_get(services, "workspace"))
     started = runtime.jobs.start_callable("narration_transcribe", work)
     runtime.current_narration[str(root)] = started.get("jobId", "")
     return {**started, "sourceClipId": clip_id, "reused": False}
 
 
-def _narration_sections(args: dict[str, Any], runtime: _Runtime) -> dict[str, Any]:
-    root, project = _project(str(args["path"]))
+def _narration_sections(args: dict[str, Any], runtime: _Runtime, services: Any) -> dict[str, Any]:
+    root, project = _project(str(args["path"]), services)
     if args.get("confirmUpload") is not True:
         raise PermissionError("narration_sections requires confirmUpload:true for any missing local transcript.")
-    current = _revision(project)
+    current = _revision(root, project, services)
     if args.get("expectedRevision") and args["expectedRevision"] != current:
         raise RuntimeError("Project revision changed; reread narration sources.")
     clip_ids = narration.narration_clip_ids(project)
@@ -238,7 +252,8 @@ def _narration_sections(args: dict[str, Any], runtime: _Runtime) -> dict[str, An
                 raise InterruptedError("Narration queue cancellation requested.")
             progress(done=index - 1, total=len(clip_ids), sourceClipId=clip_id, phase="transcribing")
             results.append(narration.transcribe_clip(root, project, clip_id,
-                                                     confirm_upload=True, cancel_event=cancel_event))
+                                                     confirm_upload=True, cancel_event=cancel_event,
+                                                     workspace_service=_get(services, "workspace")))
             progress(done=index, total=len(clip_ids), sourceClipId=clip_id, phase="completed")
         return {"mode": mode, "sourcesRequested": len(clip_ids), "sources": results}
     started = runtime.jobs.start_callable("narration_sections", work)
@@ -263,6 +278,16 @@ def _export_wait(args: dict[str, Any], services: Any) -> dict[str, Any]:
 
 
 def _backend_dispatch(name: str, args: dict[str, Any], services: Any) -> dict[str, Any]:
+    args = dict(args)
+    if args.get("path"):
+        root, _project_doc = _project(str(args["path"]), services)
+        args["path"] = str(root)
+    for key in ("output", "outputPath"):
+        if args.get(key):
+            args[key] = str(resolve_path(str(args[key]), services, allow_missing=True))
+    for key in ("paths", "files"):
+        if isinstance(args.get(key), list):
+            args[key] = [str(resolve_path(str(item), services, allow_missing=False)) for item in args[key]]
     if name == "export_wait":
         return _export_wait(args, services)
     result = _backend_call(services, name, args)
@@ -286,11 +311,11 @@ def dispatch(name: str, arguments: dict[str, Any], services: Any) -> dict[str, A
         if name == "hyperframes_doctor":
             return hyperframes.doctor(services)
         if name == "hyperframes_project":
-            return hyperframes.synchronize(str(args["path"]), bool(args.get("transparentOverlay", True)))
+            return hyperframes.synchronize(str(args["path"]), bool(args.get("transparentOverlay", True)), services)
         if name == "hyperframes_context":
-            return hyperframes.context(str(args["path"]))
+            return hyperframes.context(str(args["path"]), services)
         if name == "hyperframes_prepare_sources":
-            return hyperframes.prepare_sources(str(args["path"]), str(args["expectedRevision"]), args.get("sourceClipIds"))
+            return hyperframes.prepare_sources(str(args["path"]), str(args["expectedRevision"]), args.get("sourceClipIds"), services)
         if name == "hyperframes_catalog":
             return hyperframes.catalog(services, args.get("query"), args.get("type"), args.get("tag"))
         if name == "hyperframes_add":
@@ -300,14 +325,14 @@ def dispatch(name: str, arguments: dict[str, Any], services: Any) -> dict[str, A
                 str(args["path"]), str(args["compositionId"]), str(args["html"]),
                 css=str(args.get("css") or ""), javascript=str(args.get("javascript") or ""),
                 start=float(args.get("start", 0)), duration=float(args["duration"]) if args.get("duration") is not None else None,
-                replace_existing=bool(args.get("replaceExisting", False)),
+                replace_existing=bool(args.get("replaceExisting", False)), services=services,
             )
         if name == "hyperframes_motion_assert":
-            root, _project_doc = _project(str(args["path"]))
-            workspace = hyperframes._workspace(root)
+            root, _project_doc = _project(str(args["path"]), services)
+            workspace = hyperframes._workspace(root, services)
             if not (workspace / "index.html").is_file():
-                hyperframes.synchronize(str(args["path"]))
-            return hyperframes.motion_assert(str(args["path"]), args["assertions"], bool(args.get("replaceExisting", False)), args.get("duration"))
+                hyperframes.synchronize(str(args["path"]), services=services)
+            return hyperframes.motion_assert(str(args["path"]), args["assertions"], bool(args.get("replaceExisting", False)), args.get("duration"), services)
         if name == "hyperframes_check":
             return hyperframes.check(str(args["path"]), services, at=args.get("at"),
                                      strict=bool(args.get("strict", False)), snapshots=bool(args.get("snapshots", False)))
@@ -324,9 +349,10 @@ def dispatch(name: str, arguments: dict[str, Any], services: Any) -> dict[str, A
                 start=float(args.get("start", 0)),
                 replace_existing=bool(args.get("replaceExisting", False)),
                 source_clip_id=args.get("sourceClipId"),
+                services=services,
             )
         if name == "hyperframes_media_audit":
-            return hyperframes.media_audit(str(args["path"]))
+            return hyperframes.media_audit(str(args["path"]), services)
         if name == "hyperframes_render":
             return hyperframes.render(str(args["path"]), str(args["output"]), services, runtime.jobs, args)
         if name == "hyperframes_render_status":
@@ -337,7 +363,7 @@ def dispatch(name: str, arguments: dict[str, Any], services: Any) -> dict[str, A
             result = hyperframes.preview_start(str(args["path"]), services,
                                                open_browser=bool(args.get("open", False)),
                                                port=int(args["port"]) if args.get("port") is not None else None)
-            root, _ = _project(str(args["path"]))
+            root, _ = _project(str(args["path"]), services)
             session_data = result.get("session")
             nested_session = session_data.get("session") if isinstance(session_data, dict) else None
             session_id = (
@@ -351,7 +377,7 @@ def dispatch(name: str, arguments: dict[str, Any], services: Any) -> dict[str, A
             runtime.preview_sessions[str(root)] = {"started": True, "session": session_data, "sessionId": session_id}
             return result
         if name == "hyperframes_preview_status":
-            root, _ = _project(str(args["path"]))
+            root, _ = _project(str(args["path"]), services)
             owned = runtime.preview_sessions.get(str(root))
             if owned is None:
                 raise HeadlessEnginesError("No HyperFrames preview session was started through this MCP process for this project.")
@@ -367,7 +393,7 @@ def dispatch(name: str, arguments: dict[str, Any], services: Any) -> dict[str, A
                 raise PermissionError("The reported preview session does not match the MCP-owned session.")
             return status
         if name == "hyperframes_preview_stop":
-            root, _ = _project(str(args["path"]))
+            root, _ = _project(str(args["path"]), services)
             session = runtime.preview_sessions.get(str(root))
             if session is None:
                 raise HeadlessEnginesError("No HyperFrames preview session owned by this MCP process for this project.")
@@ -378,60 +404,63 @@ def dispatch(name: str, arguments: dict[str, Any], services: Any) -> dict[str, A
             return result
 
         if name == "narration_transcribe":
-            return _narration_transcribe(args, runtime)
+            return _narration_transcribe(args, runtime, services)
         if name == "narration_sections":
-            return _narration_sections(args, runtime)
+            return _narration_sections(args, runtime, services)
         if name == "narration_status":
-            root, _ = _project(str(args["path"]))
+            root, _ = _project(str(args["path"]), services)
             job_id = str(args.get("jobId") or runtime.current_narration.get(str(root), ""))
             if not job_id:
                 return {"success": True, "state": "idle", "project": str(root)}
             return runtime.jobs.status(job_id)
         if name == "narration_read":
-            root, _ = _project(str(args["path"]))
+            root, _ = _project(str(args["path"]), services)
             return narration.read_transcript(root, str(args["sourceClipId"]),
                                              offset=int(args.get("offset", 0)),
                                              limit=int(args.get("limit", 100)),
-                                             include_words=bool(args.get("includeWords", False)))
+                                             include_words=bool(args.get("includeWords", False)),
+                                             workspace_service=_get(services, "workspace"))
         if name == "narration_normalization_preview":
-            root, project = _project(str(args["path"]))
-            return narration.normalization_preview(root, project, str(args["sourceClipId"]), args.get("filename"))
+            root, project = _project(str(args["path"]), services)
+            return narration.normalization_preview(root, project, str(args["sourceClipId"]), args.get("filename"), workspace_service=_get(services, "workspace"))
         if name == "narration_import":
             if args.get("confirmImport") is not True:
                 raise PermissionError("narration_import requires confirmImport:true.")
-            root, project = _project(str(args["path"]))
+            root, project = _project(str(args["path"]), services)
             if not args.get("filename"):
                 raise ValueError("filename is required for narration_import.")
-            return narration.import_transcript(root, project, str(args["sourceClipId"]), str(args["filename"]))
+            return narration.import_transcript(root, project, str(args["sourceClipId"]), str(args["filename"]), workspace_service=_get(services, "workspace"))
         if name == "narration_export":
             if args.get("confirmExport") is not True:
                 raise PermissionError("narration_export requires confirmExport:true.")
-            root, _project_doc = _project(str(args["path"]))
-            return narration.export_transcript(root, str(args["sourceClipId"]), args.get("output"))
+            root, _project_doc = _project(str(args["path"]), services)
+            return narration.export_transcript(root, str(args["sourceClipId"]), args.get("output"), workspace_service=_get(services, "workspace"))
         if name == "narration_cancel":
-            root, _ = _project(str(args["path"]))
+            root, _ = _project(str(args["path"]), services)
             job_id = str(args.get("jobId") or runtime.current_narration.get(str(root), ""))
             if not job_id:
                 return {"success": True, "state": "idle"}
             return runtime.jobs.cancel(job_id)
         if name == "narration_sync_plan":
-            root, project = _project(str(args["path"]))
+            root, project = _project(str(args["path"]), services)
             tolerance = float(args.get("maxAlignmentSeconds", 0.75))
             if tolerance < 0:
                 raise ValueError("maxAlignmentSeconds must be non-negative.")
             return narration.sync_plan(root, project, str(args["sourceClipId"]),
-                                       args.get("visualTrackId"), tolerance)
+                                       args.get("visualTrackId"), tolerance,
+                                       workspace_service=_get(services, "workspace"),
+                                       revision=_revision(root, project, services))
 
         if name == "gpu_zip_prepare":
             return _gpu_prepare(args, services, runtime)
         if name == "gpu_zip_status":
-            root, _ = _project(str(args["path"]))
+            root, _ = _project(str(args["path"]), services)
             job_id = str(args.get("jobId") or runtime.current_gpu.get(str(root), ""))
             if not job_id:
                 return {"success": True, "state": "idle", "project": str(root), "remoteRenderStarted": False}
             return {**runtime.jobs.status(job_id), "remoteRenderStarted": False}
         if name == "gpu_zip_cancel":
-            root, _ = _project(str(args["path"]))
+            root, _ = _project(str(args["path"]), services)
             job_id = str(args.get("jobId") or runtime.current_gpu.get(str(root), ""))
             if not job_id:
                 return {"success": True, "state": "idle", "remoteRenderStarted": False}
@@ -452,4 +481,20 @@ def dispatch(name: str, arguments: dict[str, Any], services: Any) -> dict[str, A
 
         raise ValueError(f"Unknown headless engine tool: {name}")
     except Exception as exc:
-        return {"success": False, "error": str(exc), "tool": name}
+        try:
+            from hyperfame.modules.headless_mcp.services import HeadlessMCPError
+        except ImportError:
+            return {"success": False, "error": str(exc), "tool": name}
+        if isinstance(exc, HeadlessMCPError):
+            raise
+        if isinstance(exc, PermissionError):
+            code = "refused"
+        elif isinstance(exc, FileNotFoundError):
+            code = "not_found"
+        elif isinstance(exc, FileExistsError):
+            code = "conflict"
+        elif isinstance(exc, ValueError):
+            code = "invalid_arguments"
+        else:
+            code = "internal_error"
+        raise HeadlessMCPError(code, str(exc)) from exc
