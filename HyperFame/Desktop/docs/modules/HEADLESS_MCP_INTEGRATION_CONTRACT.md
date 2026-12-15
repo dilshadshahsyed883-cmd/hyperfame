@@ -205,7 +205,7 @@ A test is not considered passed unless it is executed in the repository's suppor
 
 ## 8. Upstream source and licence
 
-The source catalogue and Headless implementation are in Scene Builder's `upstream/src/crates/concat-mcp/`, with request definitions in `upstream/src/crates/concat-api/src/message.rs`. The relevant upstream files carry `AGPL-3.0-or-later` notices. Any source-derived port must retain the applicable AGPL notice and upstream attribution; do not apply the separate Scene Builder permission-only notice to AGPL-covered material. The module retains the full text at `../src/hyperfame/modules/headless_mcp/LICENSE-AGPL-3.0-or-later.txt`. Keep third-party notices intact.
+The source catalogue and Headless implementation are in Scene Builder's `upstream/src/crates/concat-mcp/`, with request definitions in `upstream/src/crates/concat-api/src/message.rs`. The relevant upstream files carry `AGPL-3.0-or-later` notices. Any source-derived port must retain the applicable AGPL notice and upstream attribution; do not apply the separate Scene Builder permission-only notice to AGPL-covered material. The module retains the full text at `../../src/hyperfame/modules/headless_mcp/LICENSE-AGPL-3.0-or-later.txt`. Keep third-party notices intact.
 
 ## 9. Current implementation status
 
