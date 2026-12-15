@@ -69,7 +69,12 @@ class GPUWorkerPage(QWidget):
 
     @staticmethod
     def _project_fingerprint(project: dict) -> str:
-        payload = json.dumps(project, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+        # Match the actual adapter inputs; display-only metadata must not stale a valid ZIP.
+        render_inputs = {
+            key: project.get(key)
+            for key in ("schema_version", "settings", "assets", "timeline")
+        }
+        payload = json.dumps(render_inputs, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     def set_active_project(self, root, project) -> None:
