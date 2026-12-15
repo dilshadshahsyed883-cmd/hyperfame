@@ -62,7 +62,7 @@ async def run_stdio() -> None:
     try:
         from mcp.server.stdio import stdio_server
         from mcp.server.models import InitializationOptions
-        from mcp.types import NotificationOptions
+        from mcp.server.lowlevel.server import NotificationOptions
     except ImportError as exc:
         raise RuntimeError(
             "The MCP SDK is not installed. Install requirements/headless-mcp.txt."
