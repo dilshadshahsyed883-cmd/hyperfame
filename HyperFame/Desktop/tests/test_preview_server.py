@@ -4,7 +4,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from hyperfame.preview.server import PreviewServer
+from hyperfame.preview.server import PreviewServer, _project_fingerprint
 
 
 def _project(root):
@@ -94,10 +94,15 @@ def test_hyperframes_preview_is_confined_to_synchronized_workspace(tmp_path, mon
     workspace.mkdir(parents=True)
     (workspace / "index.html").write_text("<html>official composition</html>", encoding="utf-8")
     (project_root / "private.txt").write_text("not for preview", encoding="utf-8")
+    document = {"assets": [], "timeline": {}}
+    (workspace / "hyperfame-sync.json").write_text(
+        __import__("json").dumps({"native_project_sha256": _project_fingerprint(document)}),
+        encoding="utf-8",
+    )
 
     server = PreviewServer()
     try:
-        preview_url = server.start(project_root, {"assets": [], "timeline": {}})
+        preview_url = server.start(project_root, document)
         assert server.mode == "hyperframes"
         with urlopen(preview_url, timeout=5) as response:
             assert b"official composition" in response.read()
@@ -110,5 +115,27 @@ def test_hyperframes_preview_is_confined_to_synchronized_workspace(tmp_path, mon
             assert False, "Static preview paths must remain within the synchronized workspace."
         except HTTPError as exc:
             assert exc.code == 404
+    finally:
+        server.stop()
+
+
+def test_stale_hyperframes_workspace_falls_back_to_current_native_project(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "hyperfame.preview.server.application_data_dir",
+        lambda: tmp_path / "app-data",
+    )
+    project_root = tmp_path / "project"
+    workspace = project_root / ".hyperfame" / "hyperframes"
+    workspace.mkdir(parents=True)
+    (workspace / "index.html").write_text("<html>old composition</html>", encoding="utf-8")
+    (workspace / "hyperfame-sync.json").write_text(
+        '{"native_project_sha256":"stale"}', encoding="utf-8"
+    )
+    document = {"title": "Current project", "assets": [], "timeline": {"clips": []}}
+
+    server = PreviewServer()
+    try:
+        server.start(project_root, document)
+        assert server.mode == "native"
     finally:
         server.stop()
