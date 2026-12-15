@@ -18,6 +18,8 @@ jobs:
   desktop-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      QT_QPA_PLATFORM: offscreen
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
