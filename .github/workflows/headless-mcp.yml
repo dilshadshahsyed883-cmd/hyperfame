@@ -1,0 +1,36 @@
+name: HyperFame Headless MCP
+
+on:
+  push:
+    branches:
+      - agent/headless-core
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "HyperFame/Desktop/src/hyperfame/modules/headless_mcp/**"
+      - "HyperFame/Desktop/tests/headless_mcp/**"
+      - "HyperFame/Desktop/src/hyperfame/core/project.py"
+      - ".github/workflows/headless-mcp.yml"
+
+jobs:
+  headless-mcp-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: HyperFame/Desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Compile Headless MCP modules
+        run: python -m compileall -q src/hyperfame/modules/headless_mcp
+      - name: Run Headless MCP acceptance tests
+        env:
+          PYTHONPATH: src
+          HYPERFAME_MCP_ROOTS: ${{ runner.temp }}/hyperfame-workspace
+        run: |
+          mkdir -p "$HYPERFAME_MCP_ROOTS"
+          python -m unittest discover -s tests/headless_mcp -v
