@@ -565,6 +565,10 @@ class MainWindow(QMainWindow):
         done = sum(j["status"] == "Completed" for j in self.queue_jobs)
         failed = sum(j["status"] == "Failed" for j in self.queue_jobs)
         self.queue_summary.setText(f"{len(self.queue_jobs)} jobs · {queued} queued · {running} running · {done} completed · {failed} failed")
+        if hasattr(self, "overview_queue_label"):
+            self.overview_queue_label.setText(
+                f"{len(self.queue_jobs)} jobs queued/running · {done} completed · {failed} failed"
+            )
 
     def remove_queue_project(self):
         row = self.queue_table.currentRow()
