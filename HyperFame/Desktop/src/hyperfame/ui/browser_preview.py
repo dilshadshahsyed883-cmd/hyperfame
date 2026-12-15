@@ -214,6 +214,12 @@ class BrowserPreviewPanel(QWidget):
     def _on_hyperframes_preview_ready(self, url: str) -> None:
         if self._view is None or not self.project_context.is_open:
             return
+        if (
+            self.hyperframes_workspace is None
+            or self.hyperframes_workspace.current_project_root != self.project_context.root
+            or not self.hyperframes_workspace.can_preview()
+        ):
+            return
         parsed = QUrl(url)
         if parsed.scheme() != "http" or parsed.host() != "127.0.0.1" or parsed.port() <= 0:
             self._on_hyperframes_preview_error("HyperFrames returned an unsafe preview URL.")
