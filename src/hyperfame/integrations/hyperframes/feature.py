@@ -33,20 +33,21 @@ class HyperFramesFeature:
 
     def status(self) -> HyperFramesStatus:
         executable = self.adapter.executable()
+        installed = self.adapter.is_available()
         enabled = self.enabled()
         if not enabled:
             return HyperFramesStatus(
                 False,
-                executable is not None,
+                installed,
                 executable,
                 "HyperFrames is disabled. The rest of HyperFame remains available.",
             )
-        if executable is None:
+        if not installed:
             return HyperFramesStatus(
                 True,
                 False,
-                None,
-                "Enabled, but the official HyperFrames CLI is not installed or configured.",
+                executable,
+                "Enabled, but the official HyperFrames CLI or its Node.js runtime is not installed or configured.",
             )
         return HyperFramesStatus(
             True,

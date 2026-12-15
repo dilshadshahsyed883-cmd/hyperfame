@@ -1,7 +1,7 @@
 """Premium navigation shell for HyperFame Studio.
 
-This layer is deliberately UI-only. Engine, AI, MCP and filesystem workflows are
-not started from this window; those integrations remain isolated for later work.
+Optional engine workspaces are hosted as isolated pages; the other shell pages
+remain independent of background render and automation processes.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self, settings=None) -> None:
         super().__init__()
-        self.settings = settings
+        self.settings = settings if settings is not None else SettingsStore()
         self.setWindowTitle("HyperFame Studio")
         self.setMinimumSize(1120, 740)
         self.resize(1600, 980)
@@ -213,14 +213,17 @@ class MainWindow(QMainWindow):
             # appropriate original inner page on every navigation event.
             host.navigate(0 if page_name == "AI Video Studio" else 5)
         elif page_name not in self._pages:
-            if page_name == "Render & Export":
+            if page_name == "HyperFrames":
+                # The official engine is optional and starts only from its own page.
+                from hyperfame.ui.hyperframes_host import HyperFramesWorkspace
+                page = HyperFramesWorkspace(self.settings)
+            elif page_name == "Render & Export":
                 # Keep the existing export UI and expose the original GPU worker
                 # as a dedicated tab within the same production destination.
                 tabs = QTabWidget()
                 tabs.addTab(build_page(page_name, self.navigate), "Export Settings")
                 from hyperfame.ui.gpu_worker_host import GPUWorkerWorkspace
-                worker_settings = self.settings if self.settings is not None else SettingsStore()
-                self._gpu_worker_host = GPUWorkerWorkspace(worker_settings)
+                self._gpu_worker_host = GPUWorkerWorkspace(self.settings)
                 tabs.addTab(self._gpu_worker_host, "Scene Builder GPU Worker")
                 page = tabs
             else:
