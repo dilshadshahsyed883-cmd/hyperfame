@@ -7,7 +7,6 @@ arbitrary filesystem paths.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import mimetypes
 import secrets
@@ -52,26 +51,6 @@ def _asset_file(root: Path, asset: dict[str, Any]) -> Path | None:
         return None
     return candidate if candidate.is_file() else None
 
-
-def _project_fingerprint(project: dict[str, Any]) -> str:
-    payload = dict(project)
-    payload.pop("modified_at", None)
-    metadata = payload.get("metadata", {})
-    if isinstance(metadata, dict):
-        metadata = dict(metadata)
-        metadata.pop("hyperframes", None)
-        payload["metadata"] = metadata
-    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
-def _is_current_hyperframes_workspace(workspace: Path, document: dict[str, Any]) -> bool:
-    manifest_path = workspace / "hyperfame-sync.json"
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    return manifest.get("native_project_sha256") == _project_fingerprint(document)
 
 def _native_preview_html(document: dict[str, Any], asset_urls: dict[str, str]) -> str:
     """Build a browser-playable composition from the active project's scene data."""
@@ -249,7 +228,6 @@ class PreviewServer:
         self._thread: threading.Thread | None = None
         self._token = ""
         self._project_root: Path | None = None
-        self._static_root: Path | None = None
         self._html_path: Path | None = None
         self._assets: dict[str, Path] = {}
         self._cache_dir: Path | None = None
@@ -260,8 +238,7 @@ class PreviewServer:
         if self._server is None:
             return ""
         port = self._server.server_address[1]
-        suffix = "hf/index.html" if self.mode == "hyperframes" else "index.html"
-        return f"http://127.0.0.1:{port}/p/{self._token}/{suffix}"
+        return f"http://127.0.0.1:{port}/p/{self._token}/index.html"
 
     @property
     def port(self) -> int | None:
@@ -279,65 +256,51 @@ class PreviewServer:
         self.stop()
         root = Path(project_root).expanduser().resolve(strict=True)
         self._token = secrets.token_urlsafe(24)
-        workspace = (root / ".hyperfame" / "hyperframes").resolve()
-        if (
-            workspace.is_dir()
-            and (workspace / "index.html").is_file()
-            and _is_current_hyperframes_workspace(workspace, document)
-        ):
-            try:
-                workspace.relative_to(root)
-            except ValueError as exc:
-                raise ProjectError("HyperFrames preview workspace escapes the active project.") from exc
-            self._static_root = workspace
-            self.mode = "hyperframes"
+        cache_root = application_data_dir() / "preview-cache"
+        cache_root.mkdir(parents=True, exist_ok=True)
+        self._cache_dir = Path(tempfile.mkdtemp(prefix="session-", dir=cache_root))
+        self._html_path = self._cache_dir / "index.html"
+        self._assets = {}
+        for item in document.get("assets", []):
+            if not isinstance(item, dict):
+                continue
+            asset_id = item.get("asset_id")
+            if isinstance(asset_id, str) and asset_id and asset_id not in self._assets:
+                resolved = _asset_file(root, item)
+                if resolved:
+                    self._assets[asset_id] = resolved
+
+        timeline = document.get("timeline", {})
+        has_scenes = bool(timeline.get("clips")) if isinstance(timeline, dict) else False
+        rendered_output = None
+        if not has_scenes:
+            for candidate in (
+                root / "Exports" / ".preview_pending.mp4",
+                root / "Exports" / "final_video.mp4",
+                root / "Exports" / ".pipeline_preview_pending.mp4",
+                root / "exports" / ".preview_pending.mp4",
+                root / "exports" / "final_video.mp4",
+                root / "exports" / ".pipeline_preview_pending.mp4",
+            ):
+                if candidate.is_file():
+                    try:
+                        resolved_output = candidate.resolve(strict=True)
+                        resolved_output.relative_to(root)
+                    except (OSError, ValueError):
+                        continue
+                    rendered_output = resolved_output
+                    break
+        if rendered_output is not None:
+            self._assets["rendered-output"] = rendered_output
+            self.mode = "rendered-output"
+            html = _rendered_output_html(f"/p/{self._token}/assets/rendered-output")
         else:
-            cache_root = application_data_dir() / "preview-cache"
-            cache_root.mkdir(parents=True, exist_ok=True)
-            self._cache_dir = Path(tempfile.mkdtemp(prefix="session-", dir=cache_root))
-            self._html_path = self._cache_dir / "index.html"
-            self._assets = {}
-            for item in document.get("assets", []):
-                if not isinstance(item, dict):
-                    continue
-                asset_id = item.get("asset_id")
-                if isinstance(asset_id, str) and asset_id and asset_id not in self._assets:
-                    resolved = _asset_file(root, item)
-                    if resolved:
-                        self._assets[asset_id] = resolved
-
-            timeline = document.get("timeline", {})
-            has_scenes = bool(timeline.get("clips")) if isinstance(timeline, dict) else False
-            rendered_output = None
-            if not has_scenes:
-                for candidate in (
-                    root / "Exports" / ".preview_pending.mp4",
-                    root / "Exports" / "final_video.mp4",
-                    root / "Exports" / ".pipeline_preview_pending.mp4",
-                    root / "exports" / ".preview_pending.mp4",
-                    root / "exports" / "final_video.mp4",
-                    root / "exports" / ".pipeline_preview_pending.mp4",
-                ):
-                    if candidate.is_file():
-                        try:
-                            resolved_output = candidate.resolve(strict=True)
-                            resolved_output.relative_to(root)
-                        except (OSError, ValueError):
-                            continue
-                        rendered_output = resolved_output
-                        break
-            if rendered_output is not None:
-                self._assets["rendered-output"] = rendered_output
-                self.mode = "rendered-output"
-                html = _rendered_output_html(f"/p/{self._token}/assets/rendered-output")
-            else:
-                self.mode = "native"
-                html = _native_preview_html(
-                    document,
-                    {asset_id: f"/p/{self._token}/assets/{asset_id}" for asset_id in self._assets},
-                )
-            self._html_path.write_text(html, encoding="utf-8")
-
+            self.mode = "native"
+            html = _native_preview_html(
+                document,
+                {asset_id: f"/p/{self._token}/assets/{asset_id}" for asset_id in self._assets},
+            )
+        self._html_path.write_text(html, encoding="utf-8")
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -349,9 +312,7 @@ class PreviewServer:
             def _respond_file(self, path: Path) -> None:
                 try:
                     resolved = path.resolve(strict=True)
-                    if owner._static_root is not None:
-                        resolved.relative_to(owner._static_root.resolve())
-                    elif owner._html_path is not None and resolved != owner._html_path.resolve():
+                    if owner._html_path is not None and resolved != owner._html_path.resolve():
                         if resolved not in owner._assets.values():
                             self.send_error(404)
                             return
@@ -413,13 +374,6 @@ class PreviewServer:
                     self.send_error(404)
                     return
                 relative = parsed.path[len(prefix):]
-                if owner._static_root is not None:
-                    path = _safe_file(owner._static_root, relative.removeprefix("hf/"))
-                    if path is None:
-                        self.send_error(404)
-                        return
-                    self._respond_file(path)
-                    return
                 if relative == "index.html" and owner._html_path is not None:
                     self._respond_file(owner._html_path)
                     return
@@ -453,7 +407,6 @@ class PreviewServer:
             shutil.rmtree(self._cache_dir, ignore_errors=True)
             self._cache_dir = None
         self._project_root = None
-        self._static_root = None
         self._html_path = None
         self._assets = {}
         self._token = ""
