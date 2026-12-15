@@ -36,9 +36,9 @@ class GPUWorkerWorkspace(QWidget):
     def _on_project_changed(self, project_root, project) -> None:
         if not project_root or not project:
             self.project_status.setText("Open a project in HyperFame before preparing a GPU render.")
-            self.worker_page.prepare_button.setEnabled(False)
+            self.worker_page.set_active_project(None, None)
             return
         self.project_status.setText(
             f"Active project: {project.get('title', project_root.name)} · {project_root}"
         )
-        self.worker_page.prepare_button.setEnabled(True)
+        self.worker_page.set_active_project(project_root, project)
