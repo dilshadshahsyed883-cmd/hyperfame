@@ -1443,7 +1443,6 @@ class CBuilderHost(QWidget):
             clip.playback_rate = speed
             clip.volume = volume
             clip.opacity = opacity
-            timeline.validate()
 
         self._edit_clip(apply)
 
@@ -1599,6 +1598,7 @@ class CBuilderHost(QWidget):
             timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
             operation(timeline, clip_id)
             timeline.duration = max((clip.end for clip in timeline.clips), default=0.0)
+            timeline.validate()
             self.project["timeline"] = timeline.to_dict()
             self._save_active_project()
             self._refresh_timeline()
