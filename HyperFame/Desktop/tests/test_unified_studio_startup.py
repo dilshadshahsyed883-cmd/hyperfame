@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 from PySide6.QtWidgets import QApplication
 
 from hyperfame.core.settings import SettingsStore
@@ -14,6 +17,14 @@ def test_unified_studio_starts_without_optional_render_engines(tmp_path, monkeyp
 
     window = MainWindow(settings=settings)
     try:
+        screenshot_path = os.environ.get("HYPERFAME_SCREENSHOT_PATH")
+        if screenshot_path:
+            window.resize(1440, 900)
+            window.show()
+            app.processEvents()
+            target = Path(screenshot_path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            assert window.grab().save(str(target)), "Could not capture the real Studio window."
         assert list(window._nav_buttons) == ["Projects", "Studio", "Settings", "Logs"]
         assert window._studio_workspace is not None
         workspace = window._studio_workspace
