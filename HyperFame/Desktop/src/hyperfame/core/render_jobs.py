@@ -56,13 +56,25 @@ class RenderJobStore(QObject):
         if not isinstance(rows, list):
             return
         for row in rows[-100:]:
-            if not isinstance(row, dict):
+            if not isinstance(row, dict) or not all(
+                row.get(key) for key in ("job_id", "engine", "operation")
+            ):
                 continue
             try:
-                job = RenderJob(**{
-                    key: row.get(key, field.default)
-                    for key, field in RenderJob.__dataclass_fields__.items()
-                })
+                job = RenderJob(
+                    job_id=str(row["job_id"]),
+                    engine=str(row["engine"]),
+                    operation=str(row["operation"]),
+                    project_root=str(row.get("project_root", "")),
+                    status=str(row.get("status", "unknown")),
+                    progress=row.get("progress"),
+                    message=str(row.get("message", "")),
+                    output_path=str(row.get("output_path", "")),
+                    error=str(row.get("error", "")),
+                    external_id=str(row.get("external_id", "")),
+                    created_at=str(row.get("created_at", "")),
+                    updated_at=str(row.get("updated_at", "")),
+                )
             except (TypeError, ValueError):
                 continue
             if not job.job_id or job.status not in JOB_STATUSES:
