@@ -1014,8 +1014,15 @@ class MediaService:
                  if isinstance(asset, dict) and asset.get("sha256") == digest),
                 None,
             )
-            existing_path = Path(str(existing_asset.get("path", ""))) if existing_asset else None
-            already_portable = bool(existing_path and not existing_path.is_absolute())
+            existing_raw_path = existing_asset.get("path") if existing_asset else None
+            already_portable = False
+            if isinstance(existing_raw_path, str) and existing_raw_path and not Path(existing_raw_path).is_absolute():
+                try:
+                    existing_project_path = project_store.resolve_project_asset(session.path, existing_raw_path)
+                    _is_regular_single_link(existing_project_path)
+                    already_portable = True
+                except (OSError, HeadlessMCPError, project_store.ProjectError):
+                    already_portable = False
             if existing_asset and (not copy_to_project or already_portable):
                 return {
                     "createdId": existing_asset.get("id"), "asset": existing_asset,
