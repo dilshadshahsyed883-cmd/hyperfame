@@ -76,7 +76,7 @@ class RenderWorker(QObject):
 
     def run(self):
         try:
-            from engines.video_renderer import render_project_video
+            from .engines.video_renderer import render_project_video
             result = render_project_video(
                 self.project_folder,
                 output_file=self.output_file,
@@ -108,7 +108,7 @@ class PipelineWorker(QObject):
     def run(self):
         try:
             import json
-            from services.pipeline import run_media_pipeline
+            from .services.pipeline import run_media_pipeline
             project = Path(self.project_folder)
             config = json.loads((project / "project.json").read_text(encoding="utf-8"))
             preview_output = project / "Exports" / ".pipeline_preview_pending.mp4"
@@ -911,7 +911,7 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "Render failed", error)
 
     def refresh_engine_status(self):
-        from services.diagnostics import get_engine_diagnostics
+        from .services.diagnostics import get_engine_diagnostics
         workers = int(self.worker_count.currentData()) if hasattr(self, "worker_count") else int(self.settings_data.get("parallel_workers", 3))
         diagnostics = get_engine_diagnostics(load_groq_key(), workers)
         for item in diagnostics:
@@ -1097,7 +1097,7 @@ class MainWindow(QMainWindow):
         key_row.addWidget(save_key)
         key_row.addWidget(forget_key)
         tunnel_layout.addLayout(key_row)
-        from services.powershell_mcp_control import saved_api_key_exists
+        from .services.powershell_mcp_control import saved_api_key_exists
         self.mcp_saved_key_label = label(
             "Encrypted DPAPI key found." if saved_api_key_exists() else "No saved Runtime API key.", "Muted"
         )
@@ -1164,7 +1164,7 @@ class MainWindow(QMainWindow):
         self._append_mcp_log("MCP settings saved. API key is not stored in settings.json.")
 
     def _detect_mcp_environment(self):
-        from services.powershell_mcp_control import detect_tunnel_client
+        from .services.powershell_mcp_control import detect_tunnel_client
         found = detect_tunnel_client()
         if found:
             self.tunnel_exe_input.setText(found)
@@ -1180,7 +1180,7 @@ class MainWindow(QMainWindow):
             self._save_mcp_settings()
 
     def _test_mcp_server(self):
-        from services.powershell_mcp_control import test_server_import
+        from .services.powershell_mcp_control import test_server_import
         self.mcp_server_status_label.setText("Status: Testing…")
         self._append_mcp_log("Testing PowerShell MCP import and tool registration…")
         ok, output = test_server_import(sys.executable, str(APP_DIR))
@@ -1195,7 +1195,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "MCP server test failed", (output or "No diagnostic output.")[-4000:])
 
     def _register_mcp_server(self):
-        from services.powershell_mcp_control import register_codex_server, test_server_import
+        from .services.powershell_mcp_control import register_codex_server, test_server_import
         name = self.mcp_server_name_input.text().strip()
         ok, output = test_server_import(sys.executable, str(APP_DIR))
         if not ok:
@@ -1212,7 +1212,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Registration failed", str(exc))
 
     def _save_mcp_api_key(self):
-        from services.powershell_mcp_control import save_api_key_encrypted
+        from .services.powershell_mcp_control import save_api_key_encrypted
         key = self.tunnel_api_key_input.text().strip()
         if not key:
             QMessageBox.information(self, "API key required", "Enter the Runtime API key first.")
@@ -1229,7 +1229,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Could not save API key", str(exc))
 
     def _forget_mcp_api_key(self):
-        from services.powershell_mcp_control import forget_saved_api_key, saved_api_key_exists
+        from .services.powershell_mcp_control import forget_saved_api_key, saved_api_key_exists
         if not saved_api_key_exists():
             self.mcp_saved_key_label.setText("No saved Runtime API key.")
             return
@@ -1244,11 +1244,11 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Could not delete key", str(exc))
 
     def _runtime_mcp_key(self):
-        from services.powershell_mcp_control import resolve_runtime_api_key
+        from .services.powershell_mcp_control import resolve_runtime_api_key
         return resolve_runtime_api_key(self.tunnel_api_key_input.text(), self.tunnel_remember_key.isChecked())
 
     def _validate_mcp_tunnel(self):
-        from services.powershell_mcp_control import profile_path
+        from .services.powershell_mcp_control import profile_path
         exe = Path(self.tunnel_exe_input.text().strip().strip('"'))
         if not exe.is_file():
             raise FileNotFoundError("Select a valid tunnel-client.exe file.")
@@ -1373,7 +1373,7 @@ class MainWindow(QMainWindow):
         self._refresh_mcp_controls()
 
     def _open_mcp_dashboard(self):
-        from services.powershell_mcp_control import DASHBOARD_URL
+        from .services.powershell_mcp_control import DASHBOARD_URL
         from PySide6.QtGui import QDesktopServices
         if self.mcp_tunnel_process.state() == QProcess.NotRunning:
             QMessageBox.information(self, "Tunnel stopped", "Start the tunnel before opening its dashboard.")

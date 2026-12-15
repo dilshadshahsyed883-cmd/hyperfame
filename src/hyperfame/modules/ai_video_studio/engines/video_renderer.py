@@ -117,7 +117,7 @@ def render_project_video(project_folder, output_file=None, burn_subtitles=False,
         ffmpeg, ffprobe = _tool('ffmpeg'), _tool('ffprobe')
     except RuntimeError:
         if __import__('os').name == 'nt':
-            from services.pipeline import _ensure_nfl_runtime
+            from ..services.pipeline import _ensure_nfl_runtime
             _ensure_nfl_runtime()
         ffmpeg, ffprobe = _tool('ffmpeg'), _tool('ffprobe')
     width, height = _aspect(config)

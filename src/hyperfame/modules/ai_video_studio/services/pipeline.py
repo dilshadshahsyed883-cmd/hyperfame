@@ -341,7 +341,7 @@ def run_groq_analysis_stage(
 
 def _ensure_nfl_runtime():
     """Make FFmpeg/FFprobe available using the supplied extractor's Windows bootstrap."""
-    from engines.nfl_clip_extractor.engine import tool
+    from ..engines.nfl_clip_extractor.engine import tool
     if shutil.which("ffmpeg") and shutil.which("ffprobe"):
         return
     # The copied extractor looks in this exact AppData location before PATH.
@@ -350,7 +350,7 @@ def _ensure_nfl_runtime():
         return
     if os.name != "nt":
         raise RuntimeError("FFmpeg and FFprobe are required. Install both and add them to PATH.")
-    from services.nfl_runtime import prepare_ffmpeg
+    from .nfl_runtime import prepare_ffmpeg
     prepare_ffmpeg()
 
 
@@ -369,8 +369,8 @@ def run_nfl_clip_stage(
     cancel_event=None,
 ):
     """Run the supplied NFL Clip Extractor engine against a Media JSON batch."""
-    from engines.nfl_clip_extractor.batch_json import load_batch
-    from engines.nfl_clip_extractor.engine import Job, extract
+    from ..engines.nfl_clip_extractor.batch_json import load_batch
+    from ..engines.nfl_clip_extractor.engine import Job, extract
 
     batch_path = Path(batch_json).expanduser().resolve()
     jobs = load_batch(batch_path)
@@ -486,14 +486,14 @@ def run_media_pipeline(
     project = Path(project_folder).expanduser().resolve()
     if parallel_workers is None:
         try:
-            from services.secure_settings import load_settings
+            from .secure_settings import load_settings
             parallel_workers = int(load_settings().get("parallel_workers", 3))
         except Exception:
             parallel_workers = 3
     parallel_workers = max(1, min(6, int(parallel_workers)))
     if clip_selection_percentage is None:
         try:
-            from services.secure_settings import load_settings
+            from .secure_settings import load_settings
             clip_selection_percentage = int(load_settings().get("clip_selection_percentage", 60))
         except Exception:
             clip_selection_percentage = 60
@@ -661,7 +661,7 @@ def start_saved_project_media_pipeline_background(project_folder, **kwargs) -> B
 
 def run_video_render_stage(project_folder, output_file=None, burn_subtitles=False, progress=None, cancel_event=None):
     """Render the completed production assets into a final MP4 export."""
-    from engines.video_renderer import render_project_video
+    from ..engines.video_renderer import render_project_video
     return render_project_video(project_folder, output_file=output_file, burn_subtitles=burn_subtitles,
                                 progress=progress, cancel_event=cancel_event)
 
