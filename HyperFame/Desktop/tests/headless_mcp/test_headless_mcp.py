@@ -43,8 +43,8 @@ class HeadlessMCPTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def call(self, name, **args):
-        return self.registry.call_tool(name, args)
+    def call(self, tool_name, **args):
+        return self.registry.call_tool(tool_name, args)
 
     def create_project(self, name="Sample"):
         return self.call("project_create", location=str(self.root), name=name)
