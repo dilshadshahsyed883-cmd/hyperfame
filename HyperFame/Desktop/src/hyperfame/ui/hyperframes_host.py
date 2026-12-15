@@ -30,11 +30,12 @@ from hyperfame.integrations.hyperframes.render_config import HyperFramesRenderCo
 
 
 class HyperFramesWorkspace(QWidget):
-    """Own HyperFrames project sync and CLI lifecycle without replacing MainWindow."""
+    """Manage the optional official engine against the shared active project."""
 
-    def __init__(self, settings: SettingsStore, parent: QWidget | None = None) -> None:
+    def __init__(self, settings: SettingsStore, project_context, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.settings = settings
+        self.project_context = project_context
         self.feature = HyperFramesFeature(settings)
         self.current_project_root: Path | None = None
         self.current_project: dict | None = None
@@ -57,12 +58,9 @@ class HyperFramesWorkspace(QWidget):
         ))
 
         project_row = QHBoxLayout()
-        self.native_project_status = QLabel("No native HyperFame project selected.")
+        self.native_project_status = QLabel("No active HyperFame project.")
         self.native_project_status.setWordWrap(True)
         project_row.addWidget(self.native_project_status, 1)
-        open_project = QPushButton("Open HyperFame Project…")
-        open_project.clicked.connect(self._open_native_project)
-        project_row.addWidget(open_project)
         layout.addLayout(project_row)
 
         self.enable_hyperframes = QCheckBox("Enable HyperFrames feature")
@@ -75,20 +73,16 @@ class HyperFramesWorkspace(QWidget):
         layout.addWidget(self.hyperframes_status)
 
         path_row = QHBoxLayout()
-        self.hf_project_path = QLineEdit(
-            str(settings.get("hyperframes.last_project", "") or "")
-        )
-        self.hf_project_path.setPlaceholderText("Choose or synchronize a HyperFrames project folder")
-        browse = QPushButton("Browse…")
-        browse.clicked.connect(self._browse_hf_project)
+        self.hf_project_path = QLineEdit()
+        self.hf_project_path.setReadOnly(True)
+        self.hf_project_path.setPlaceholderText("The active project's HyperFrames workspace appears here after synchronization")
         path_row.addWidget(self.hf_project_path, 1)
-        path_row.addWidget(browse)
         layout.addLayout(path_row)
 
         sync_row = QHBoxLayout()
-        sync_button = QPushButton("Sync Current HyperFame Project")
-        sync_button.clicked.connect(self._sync_hyperframes_project)
-        sync_row.addWidget(sync_button)
+        self.sync_button = QPushButton("Sync Active Project")
+        self.sync_button.clicked.connect(self._sync_hyperframes_project)
+        sync_row.addWidget(self.sync_button)
         sync_row.addStretch(1)
         layout.addLayout(sync_row)
 
@@ -129,30 +123,28 @@ class HyperFramesWorkspace(QWidget):
         self.hf_output.setReadOnly(True)
         self.hf_output.setPlaceholderText("HyperFrames CLI output will appear here.")
         layout.addWidget(self.hf_output, 1)
+        self.project_context.projectChanged.connect(self._on_shared_project_changed)
+        self._on_shared_project_changed(self.project_context.root, self.project_context.document)
         self._refresh_hyperframes_status()
 
-    def _open_native_project(self) -> None:
-        filename, _ = QFileDialog.getOpenFileName(
-            self, "Open HyperFame project", "",
-            f"HyperFame Project ({PROJECT_FILENAME});;JSON files (*.json)",
-        )
-        if not filename:
-            return
-        try:
-            root, document = load_project(filename)
-        except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "HyperFrames", str(exc))
-            return
-        self.current_project_root = root
+    def _on_shared_project_changed(self, root, document) -> None:
+        self.current_project_root = Path(root) if root else None
         self.current_project = document
+        if not self.current_project_root or not self.current_project:
+            self.native_project_status.setText("No active HyperFame project. Select one in the main project selector.")
+            self.hf_project_path.clear()
+            self.sync_button.setEnabled(False)
+            self._refresh_hyperframes_status()
+            return
         self.native_project_status.setText(
-            f"Current project: {document.get('title', root.name)} — {root}"
+            f"Active project: {document.get('title', self.current_project_root.name)} — {self.current_project_root}"
         )
         saved = document.get("metadata", {}).get("hyperframes", {})
         workspace = saved.get("workspace") if isinstance(saved, dict) else None
-        if workspace:
-            self.hf_project_path.setText(str(root / workspace))
-        self.hf_output.appendPlainText(f"[Opened native project: {root}]")
+        workspace_path = self.current_project_root / workspace if workspace else self.current_project_root / ".hyperfame" / "hyperframes"
+        self.hf_project_path.setText(str(workspace_path))
+        self.sync_button.setEnabled(True)
+        self._refresh_hyperframes_status()
 
     def _toggle_hyperframes(self, enabled: bool) -> None:
         self.feature.set_enabled(enabled)
@@ -190,6 +182,7 @@ class HyperFramesWorkspace(QWidget):
                 f"{result.copied_assets} media files copied]"
             )
             self.hf_output.appendPlainText(f"[Composition: {result.composition_file}]")
+            self.project_context.refresh()
         except (OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
             QMessageBox.warning(self, "HyperFrames Sync", str(exc))
 
@@ -201,12 +194,6 @@ class HyperFramesWorkspace(QWidget):
             workers=self.hf_workers.value() or None,
             no_browser_gpu=self.hf_browser_gpu.isChecked(),
         )
-
-    def _browse_hf_project(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Select HyperFrames project")
-        if folder:
-            self.hf_project_path.setText(folder)
-            self.settings.set("hyperframes.last_project", folder)
 
     def _selected_hf_project(self) -> Path:
         project = self.feature.adapter.project_directory(self.hf_project_path.text())
