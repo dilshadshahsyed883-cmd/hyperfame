@@ -106,3 +106,28 @@ def test_stale_hyperframes_sync_manifest_is_not_current(tmp_path):
         '{"native_project_sha256":"stale"}', encoding="utf-8"
     )
     assert not is_current_sync(workspace, {"assets": [], "timeline": {}})
+
+def test_native_preview_contains_selected_object_keyframe_animation(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "hyperfame.preview.server.application_data_dir",
+        lambda: tmp_path / "app-data",
+    )
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    document = _project(project_root)
+    document["timeline"]["clips"][0]["properties"] = {
+        "keyframes": [
+            {"time": 0, "property": "position_x", "value": 0, "interpolation": "linear"},
+            {"time": 2, "property": "position_x", "value": 320, "interpolation": "ease-out"},
+        ]
+    }
+    server = PreviewServer()
+    try:
+        url = server.start(project_root, document)
+        with urlopen(url, timeout=5) as response:
+            html = response.read().decode("utf-8")
+        assert "animatedValue" in html
+        assert "position_x" in html
+        assert "ease-out" in html
+    finally:
+        server.stop()
