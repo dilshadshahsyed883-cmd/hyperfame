@@ -1,0 +1,148 @@
+# HyperFame Headless Engines MCP
+
+**Branch:** agent/headless-engines  
+**Registration entry point:** hyperfame.modules.headless_engines.register.register_tools(registry, services)  
+**Scope:** 44 Headless-compatible tools. No Live or Window backend and no PySide6 requirement.
+
+## Architecture
+
+This module is an adapter layer, not another editing or rendering engine.
+
+- HyperFrames operations use the existing HyperFramesAdapter, project_sync and render_config modules. The official HyperFrames CLI owns composition validation, browser preview and video rendering.
+- Narration reuses the existing C Builder transcript parser, Groq transcription engine and DPAPI-backed Groq key storage.
+- GPU ZIP preparation reuses the existing gpu_worker.bundle.prepare_project_bundle and gpu_worker.adapter.build_concat_manifest. The pinned original Scene Builder project_bundle pack/restore implementation remains the archive authority.
+- PowerShell execution uses the existing PowerShell MCP executable discovery and audit log. The host's existing MCP approval policy and the current Windows user's OS permissions remain in force.
+- Native export and native preview tools delegate to the shared headless Concat backend supplied in the services container. This avoids creating a second renderer or duplicating Agent 2's native editing engine.
+- Asynchronous jobs are owned by this MCP process. Job IDs are not adopted from or applied to unrelated processes.
+
+The module does not edit the central MCP registry. Agent 1 calls register_tools(registry, services) from its own registration layer.
+
+## Tool inventory — 44
+
+### Official HyperFrames — 18
+
+1. hyperframes_doctor
+2. hyperframes_project
+3. hyperframes_context
+4. hyperframes_prepare_sources
+5. hyperframes_catalog
+6. hyperframes_add
+7. hyperframes_compose
+8. hyperframes_motion_assert
+9. hyperframes_check
+10. hyperframes_media
+11. hyperframes_captions
+12. hyperframes_media_audit
+13. hyperframes_render_status
+14. hyperframes_render_cancel
+15. hyperframes_preview_start
+16. hyperframes_preview_status
+17. hyperframes_preview_stop
+18. hyperframes_render
+
+The CLI's installed version is authoritative. Commands are launched as argument vectors, never through a shell. The project workspace is .hyperfame/hyperframes. Composition HTML and assets remain editable source files. Motion assertions use the upstream index.motion.json schema (duration plus assertions whose discriminator is kind: appearsBy, before, staysInFrame or keepsMoving). Render status is completed only after the process exits successfully and a non-empty output artifact is verified; PNG-sequence and HLS outputs are verified as directories.
+
+The following Live-only tools are intentionally not registered: hyperframes_add_source, hyperframes_media_probe and hyperframes_media_filmstrip.
+
+### Narration and transcription — 9
+
+1. narration_sections
+2. narration_transcribe
+3. narration_status
+4. narration_read
+5. narration_normalization_preview
+6. narration_import
+7. narration_export
+8. narration_cancel
+9. narration_sync_plan
+
+Transcripts are stored in the project under Narration/transcripts. Exact local transcript JSON is reused before any provider request. A missing transcript is sent to Groq only when confirmUpload:true is supplied. Word-level timing returned by the provider or supplied in imported JSON is preserved. SRT/VTT imports preserve cue timing and are not represented as word-timed data. Import/export are project-local; source files are not modified. Groq calls require the existing AI Video Studio optional dependencies (requirements/ai-video-studio.txt); transcript read/import/export can be used without making a provider request.
+
+Cancellation is cooperative around transcription requests. An in-flight HTTP request cannot be forcefully interrupted by the current Groq helper; cancellation is observed before or after the provider call.
+
+Narration clip discovery is deliberately explicit: an audio clip must be on a track whose name contains Narration or have properties.role set to narration. This avoids treating music and sound effects as spoken narration.
+
+### GPU package preparation — 3
+
+1. gpu_zip_prepare
+2. gpu_zip_status
+3. gpu_zip_cancel
+
+The preparation path saves the current HyperFame project, converts it with the existing native Concat manifest adapter, then calls the original pack/restore implementation and verifies a round trip. It refuses to overwrite an existing archive.
+
+This path does not call GPUWorkerClient, upload a ZIP, create a remote job or start a GPU render. The original worker source and its expected archive format are not modified. If the original Scene Builder source submodule is not initialized, the existing bundle adapter reports that dependency instead of substituting a new ZIP implementation.
+
+The original packer is synchronous and does not expose an interrupt hook. A cancellation request is recorded and the archive is discarded after the packer returns if the request arrived mid-pack.
+
+### PowerShell automation — 3
+
+1. powershell_execute
+2. powershell_status
+3. powershell_stop
+
+The command is launched asynchronously using the executable discovered by the existing PowerShell MCP module. The existing audit logger records the tool, command length and timeout; command text is not copied into the audit entry. Status returns output and exit state. Stop terminates the process tree created for that job.
+
+These tools execute with the current user's OS permissions. They must remain covered by the central MCP host's existing approval/prompt policy; this module does not create another PowerShell MCP server or bypass host authorization. They require the existing PowerShell MCP optional dependencies (requirements/powershell-mcp.txt) and an installed PowerShell executable.
+
+### Native export and preview — 11
+
+1. export_start
+2. export_status
+3. export_wait
+4. export_cancel
+5. preview_frame
+6. preview_frames
+7. media_visual_previews
+8. preview_frames_start
+9. preview_frames_status
+10. preview_frames_cancel
+11. preview_frames_resume
+
+These tools call the shared backend injected under services.headless_backend (or the documented compatible aliases concat_backend, native_backend or export_preview_backend). The backend must implement call_tool(name, arguments), invoke(name, arguments), execute_tool(name, arguments), a same-named method, or be callable.
+
+export_wait polls export_status. A backend state of done/completed is not exposed as verified completion until a non-empty output artifact is found or the backend explicitly supplies verified:true/outputVerified:true. Preview batch completion is likewise held in verifying until frame files are present or the backend explicitly verifies them.
+
+## Services contract
+
+Required project service is the existing HyperFame project file contract. Tools accept the project folder or project file path and use core.project.load_project.
+
+Optional service entries:
+
+| Service key | Purpose |
+| --- | --- |
+| hyperframes_adapter | Existing official HyperFramesAdapter instance |
+| hyperframes_feature | Existing optional HyperFramesFeature; its adapter is reused |
+| settings | Existing SettingsStore, used to read the configured CLI path |
+| authorize / authorize_tool | Existing host authorization callback for sensitive tool calls |
+| headless_backend | Preferred native Concat export/preview backend |
+| concat_backend, native_backend, export_preview_backend | Compatible aliases for the same shared native backend |
+
+Agent 2's backend integration is a required runtime dependency for the 11 native export/preview operations. If it is absent, the tools return a structured error naming the missing dependency. They do not fall back to a different renderer.
+
+## Job and completion rules
+
+- HyperFrames render jobs, narration jobs, GPU ZIP jobs and PowerShell jobs have process-local job IDs.
+- Process cancellation targets only the process tree started by this module.
+- GPU ZIP status explicitly reports remoteRenderStarted:false.
+- Export/render jobs are not marked completed merely because a start call returned a job ID.
+- Export output and HyperFrames render output must be verified before completed status is returned.
+- Preview batches remain in verifying if their expected frame artifacts cannot be found.
+
+## Tests
+
+The test module is HyperFame/Desktop/tests/test_headless_engines.py. It covers the 44-tool inventory and registration contract, process-local cancellation, original-format GPU package delegation without remote rendering, transcript import/read/export, HyperFrames composition mounting, output verification, and (when the pinned source submodule is initialized) a real original pack/restore bundle-contract round trip. The branch workflow checks out submodules recursively and runs this test module.
+
+Run from HyperFame/Desktop:
+
+    python -m pytest tests/test_headless_engines.py
+
+## Known integration gaps
+
+1. The 11 native export/preview operations require Agent 2 to inject its shared headless backend into the services container. This branch deliberately does not recreate the renderer.
+2. The three Live-only HyperFrames tools remain excluded by design.
+3. GPU ZIP cancellation cannot interrupt the original synchronous packer internally; it cancels cooperatively and removes the result after the packer returns.
+4. Narration cancellation cannot abort an already-running Groq HTTP request; it is observed before or after the call.
+5. narration_sections currently discovers explicitly tagged narration audio and reuses local transcript sidecars. A persistent failed-source retry ledger is not yet implemented; retry_failed currently re-runs the selected source list and benefits from local transcript reuse.
+6. HyperFrames progress exposes process state and streamed CLI log lines. Exact percentage/frame progress depends on the installed upstream CLI emitting parseable progress lines.
+
+No merge to main is performed by this agent branch.

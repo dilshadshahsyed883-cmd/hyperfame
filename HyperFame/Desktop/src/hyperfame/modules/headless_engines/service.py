@@ -1,0 +1,442 @@
+"""Dispatch for the 44 headless engine MCP tools.
+
+HyperFrames, narration, GPU packaging and PowerShell reuse existing HyperFame
+modules. Native Concat export/preview calls are delegated to the shared headless
+backend supplied by the MCP foundation / C Builder integration.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import time
+from typing import Any
+
+from hyperfame.core.project import load_project, save_project
+from hyperfame.integrations.gpu_worker.bundle import prepare_project_bundle
+from . import hyperframes
+from .captions import create_captions
+from .jobs import JobManager
+from . import narration
+
+
+class HeadlessEnginesError(RuntimeError):
+    """A requested headless operation cannot safely be completed."""
+
+
+class _Runtime:
+    def __init__(self) -> None:
+        self.jobs = JobManager()
+        self.current_narration: dict[str, str] = {}
+        self.current_gpu: dict[str, str] = {}
+        self.preview_sessions: dict[str, dict[str, Any]] = {}
+
+
+def _get(services: Any, *names: str, default: Any = None) -> Any:
+    for name in names:
+        if isinstance(services, dict) and name in services:
+            return services[name]
+        value = getattr(services, name, None)
+        if value is not None:
+            return value
+    return default
+
+
+def _runtime(services: Any) -> _Runtime:
+    if isinstance(services, dict):
+        state = services.get("_headless_engines_runtime")
+        if state is None:
+            state = _Runtime()
+            services["_headless_engines_runtime"] = state
+        return state
+    state = getattr(services, "_headless_engines_runtime", None)
+    if state is None:
+        state = _Runtime()
+        setattr(services, "_headless_engines_runtime", state)
+    return state
+
+
+def _project(path: str):
+    return load_project(path)
+
+
+def _revision(project: dict[str, Any]) -> str:
+    return narration._revision(project)
+
+
+def _authorize(services: Any, name: str, arguments: dict[str, Any]) -> None:
+    authorize = _get(services, "authorize", "authorize_tool")
+    if callable(authorize):
+        result = authorize(name, arguments)
+        if result is False or (isinstance(result, dict) and result.get("authorized") is False):
+            raise PermissionError(f"Authorization denied for {name}.")
+
+
+def _backend(services: Any) -> Any:
+    value = _get(services, "headless_backend", "concat_backend", "native_backend", "export_preview_backend")
+    if value is None:
+        raise HeadlessEnginesError(
+            "The shared native headless backend is not registered. Agent 2 must inject "
+            "the existing Concat/C Builder backend through services; this tool group does "
+            "not create a duplicate renderer."
+        )
+    return value
+
+
+def _backend_call(services: Any, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    backend = _backend(services)
+    for method_name in ("call_tool", "invoke", "execute_tool", "call"):
+        method = getattr(backend, method_name, None)
+        if callable(method):
+            result = method(name, arguments)
+            return result if isinstance(result, dict) else {"result": result}
+    method = getattr(backend, name, None)
+    if callable(method):
+        result = method(arguments)
+        return result if isinstance(result, dict) else {"result": result}
+    if callable(backend):
+        result = backend(name, arguments)
+        return result if isinstance(result, dict) else {"result": result}
+    raise HeadlessEnginesError(f"Native backend does not implement tool {name}.")
+
+
+def _verify_output_status(result: dict[str, Any]) -> dict[str, Any]:
+    state = str(result.get("state") or "").lower()
+    if state not in {"done", "completed", "success", "succeeded"}:
+        return result
+    if result.get("verified") is True or result.get("outputVerified") is True:
+        result["verified"] = True
+        return result
+    output = result.get("output") or result.get("outputPath") or result.get("file")
+    if output:
+        target = Path(str(output)).expanduser()
+        if target.is_file() and target.stat().st_size > 0:
+            result["verified"] = True
+            result["outputBytes"] = target.stat().st_size
+            return result
+    result["verified"] = False
+    result["state"] = "verifying"
+    result["verificationNote"] = "Backend reports completion, but no non-empty output artifact has been verified."
+    return result
+
+
+def _preview_status_verified(result: dict[str, Any]) -> dict[str, Any]:
+    state = str(result.get("state") or "").lower()
+    if state not in {"done", "completed", "success", "succeeded"}:
+        return result
+    if result.get("verified") is True:
+        return result
+    frames = result.get("frames") or result.get("results") or []
+    if frames and isinstance(frames, list):
+        paths = []
+        for frame in frames:
+            if isinstance(frame, dict):
+                value = frame.get("path") or frame.get("file")
+                if value:
+                    paths.append(Path(str(value)).expanduser())
+        if paths and all(path.is_file() and path.stat().st_size > 0 for path in paths):
+            result["verified"] = True
+            result["verifiedFrameCount"] = len(paths)
+            return result
+    result["verified"] = False
+    result["state"] = "verifying"
+    result["verificationNote"] = "Preview job completion is not confirmed until its frame artifacts are available."
+    return result
+
+
+def _powershell_execute(args: dict[str, Any], services: Any, runtime: _Runtime) -> dict[str, Any]:
+    _authorize(services, "powershell_execute", args)
+    command = str(args.get("command") or "")
+    if not command.strip():
+        raise ValueError("PowerShell command cannot be empty.")
+    timeout = int(args.get("timeoutSeconds", 45))
+    if not 1 <= timeout <= 300:
+        raise ValueError("timeoutSeconds must be between 1 and 300.")
+    from hyperfame.modules.ai_video_studio.powershell_mcp import server as powershell_server
+    executable = powershell_server.POWERSHELL
+    if not executable or (os.name != "nt" and not __import__("shutil").which(executable)):
+        raise RuntimeError("The existing PowerShell MCP runtime is available only when PowerShell is installed.")
+    powershell_server._audit("powershell_execute", {"command_characters": len(command), "timeout": timeout})
+    wrapped = "$ErrorActionPreference = 'Stop';\n" + command
+    result = runtime.jobs.start_process(
+        "powershell_execute",
+        [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", wrapped],
+        cwd=str(Path.home()),
+        timeout=float(timeout),
+    )
+    return {**result, "timeoutSeconds": timeout, "audit": "existing PowerShell MCP audit log"}
+
+
+def _gpu_prepare(args: dict[str, Any], services: Any, runtime: _Runtime) -> dict[str, Any]:
+    root, project = _project(str(args["path"]))
+    if args.get("confirm") is not True:
+        raise PermissionError("GPU ZIP preparation requires confirm:true.")
+    current = _revision(project)
+    if args.get("expectedRevision") != current:
+        raise RuntimeError("Project revision changed; reread the project before preparing its GPU ZIP.")
+    save_project(root, project)
+    root, project = _project(str(root))
+    destination = root.parent / f"{root.name}.zip"
+    if destination.exists():
+        raise FileExistsError(f"Refusing to overwrite existing GPU ZIP: {destination}")
+
+    def work(cancel_event, progress):
+        if cancel_event.is_set():
+            raise InterruptedError("GPU ZIP preparation cancelled before packaging.")
+        progress(phase="packaging", destination=str(destination), remoteRenderStarted=False)
+        result = prepare_project_bundle(root, project, destination)
+        if cancel_event.is_set():
+            destination.unlink(missing_ok=True)
+            raise InterruptedError("GPU ZIP preparation cancellation was requested; completed archive discarded.")
+        progress(phase="round_trip_verified", bytes=result.get("bundle_bytes", 0), remoteRenderStarted=False)
+        return result
+
+    started = runtime.jobs.start_callable(
+        "gpu_zip_prepare",
+        work,
+        verify=lambda result: bool(result and result.get("round_trip_verified")
+                                   and Path(result.get("path", "")).is_file()),
+    )
+    runtime.current_gpu[str(root)] = started.get("jobId", "")
+    return {**started, "destination": str(destination), "remoteRenderStarted": False}
+
+
+def _narration_transcribe(args: dict[str, Any], runtime: _Runtime) -> dict[str, Any]:
+    root, project = _project(str(args["path"]))
+    clip_id = str(args["sourceClipId"])
+    cached = narration._existing(root, clip_id)
+    if cached:
+        return {"success": True, "state": "completed", "sourceClipId": clip_id,
+                "reused": True, "transcriptPath": str(cached[0]),
+                "cueCount": len(cached[1]["segments"]), "wordCount": len(cached[1]["words"])}
+    if args.get("confirmUpload") is not True:
+        return {"success": True, "state": "needs_upload_confirmation",
+                "sourceClipId": clip_id, "reused": False}
+    def work(cancel_event, progress):
+        progress(sourceClipId=clip_id, phase="transcribing")
+        return narration.transcribe_clip(root, project, clip_id,
+                                         confirm_upload=True, cancel_event=cancel_event)
+    started = runtime.jobs.start_callable("narration_transcribe", work)
+    runtime.current_narration[str(root)] = started.get("jobId", "")
+    return {**started, "sourceClipId": clip_id, "reused": False}
+
+
+def _narration_sections(args: dict[str, Any], runtime: _Runtime) -> dict[str, Any]:
+    root, project = _project(str(args["path"]))
+    if args.get("confirmUpload") is not True:
+        raise PermissionError("narration_sections requires confirmUpload:true for any missing local transcript.")
+    current = _revision(project)
+    if args.get("expectedRevision") and args["expectedRevision"] != current:
+        raise RuntimeError("Project revision changed; reread narration sources.")
+    clip_ids = narration.narration_clip_ids(project)
+    if not clip_ids:
+        raise ValueError("No audio clip is explicitly identified as narration. Use a narration track or set clip properties.role='narration'.")
+    mode = str(args.get("mode") or "generate")
+    def work(cancel_event, progress):
+        results = []
+        for index, clip_id in enumerate(clip_ids, 1):
+            if cancel_event.is_set():
+                raise InterruptedError("Narration queue cancellation requested.")
+            progress(done=index - 1, total=len(clip_ids), sourceClipId=clip_id, phase="transcribing")
+            results.append(narration.transcribe_clip(root, project, clip_id,
+                                                     confirm_upload=True, cancel_event=cancel_event))
+            progress(done=index, total=len(clip_ids), sourceClipId=clip_id, phase="completed")
+        return {"mode": mode, "sourcesRequested": len(clip_ids), "sources": results}
+    started = runtime.jobs.start_callable("narration_sections", work)
+    runtime.current_narration[str(root)] = started.get("jobId", "")
+    return {**started, "sourceCount": len(clip_ids), "mode": mode}
+
+
+def _export_wait(args: dict[str, Any], services: Any) -> dict[str, Any]:
+    timeout = int(args.get("timeoutSeconds", 60))
+    if not 1 <= timeout <= 600:
+        raise ValueError("timeoutSeconds must be between 1 and 600.")
+    deadline = time.monotonic() + timeout
+    latest = {}
+    while True:
+        latest = _backend_call(services, "export_status", {"job": args["job"], **({"path": args["path"]} if args.get("path") else {})})
+        latest = _verify_output_status(latest)
+        if str(latest.get("state") or "").lower() not in {"running", "queued", "pending", "verifying"}:
+            return latest
+        if time.monotonic() >= deadline:
+            return {**latest, "timedOut": True, "state": latest.get("state", "running")}
+        time.sleep(0.25)
+
+
+def _backend_dispatch(name: str, args: dict[str, Any], services: Any) -> dict[str, Any]:
+    if name == "export_wait":
+        return _export_wait(args, services)
+    result = _backend_call(services, name, args)
+    if name == "export_status":
+        return _verify_output_status(result)
+    if name == "preview_frames_status":
+        return _preview_status_verified(result)
+    if name in {"export_cancel", "preview_frames_cancel"}:
+        state = str(result.get("state") or "").lower()
+        result["cancellationConfirmed"] = state in {"cancelled", "canceled", "stopped"} or result.get("cancelled") is True
+    if name in {"export_start", "preview_frames_start"} and not (result.get("job") or result.get("jobId")):
+        raise HeadlessEnginesError(f"{name} did not return a job identifier.")
+    return result
+
+
+def dispatch(name: str, arguments: dict[str, Any], services: Any) -> dict[str, Any]:
+    """Execute one registered tool and return structured data or a structured error."""
+    args = dict(arguments or {})
+    runtime = _runtime(services)
+    try:
+        if name == "hyperframes_doctor":
+            return hyperframes.doctor(services)
+        if name == "hyperframes_project":
+            return hyperframes.synchronize(str(args["path"]), bool(args.get("transparentOverlay", True)))
+        if name == "hyperframes_context":
+            return hyperframes.context(str(args["path"]))
+        if name == "hyperframes_prepare_sources":
+            return hyperframes.prepare_sources(str(args["path"]), str(args["expectedRevision"]), args.get("sourceClipIds"))
+        if name == "hyperframes_catalog":
+            return hyperframes.catalog(services, args.get("query"), args.get("type"), args.get("tag"))
+        if name == "hyperframes_add":
+            return hyperframes.add(str(args["path"]), str(args["name"]), services, bool(args.get("noClipboard", True)))
+        if name == "hyperframes_compose":
+            return hyperframes.compose(
+                str(args["path"]), str(args["compositionId"]), str(args["html"]),
+                css=str(args.get("css") or ""), javascript=str(args.get("javascript") or ""),
+                start=float(args.get("start", 0)), duration=float(args["duration"]) if args.get("duration") is not None else None,
+                replace_existing=bool(args.get("replaceExisting", False)),
+            )
+        if name == "hyperframes_motion_assert":
+            root, _project_doc = _project(str(args["path"]))
+            workspace = hyperframes._workspace(root)
+            if not (workspace / "index.html").is_file():
+                hyperframes.synchronize(str(args["path"]))
+            return hyperframes.motion_assert(str(args["path"]), args["assertions"], bool(args.get("replaceExisting", False)), args.get("duration"))
+        if name == "hyperframes_check":
+            return hyperframes.check(str(args["path"]), services, at=args.get("at"),
+                                     strict=bool(args.get("strict", False)), snapshots=bool(args.get("snapshots", False)))
+        if name == "hyperframes_media":
+            return hyperframes.media_operation(str(args["path"]), services, str(args["operation"]), args)
+        if name == "hyperframes_captions":
+            return create_captions(
+                str(args["path"]), str(args["transcript"]),
+                composition_id=str(args.get("compositionId") or "hyperfame-captions"),
+                style=str(args.get("style") or "karaoke"),
+                words_per_group=int(args.get("wordsPerGroup", 4)),
+                font_size=float(args.get("fontSize", 54)),
+                bottom_margin=float(args.get("bottomMargin", 90)),
+                start=float(args.get("start", 0)),
+                replace_existing=bool(args.get("replaceExisting", False)),
+            )
+        if name == "hyperframes_media_audit":
+            return hyperframes.media_audit(str(args["path"]))
+        if name == "hyperframes_render":
+            return hyperframes.render(str(args["path"]), str(args["output"]), services, runtime.jobs, args)
+        if name == "hyperframes_render_status":
+            return hyperframes.render_status(str(args["jobId"]), runtime.jobs)
+        if name == "hyperframes_render_cancel":
+            return hyperframes.render_cancel(str(args["jobId"]), runtime.jobs)
+        if name == "hyperframes_preview_start":
+            result = hyperframes.preview_start(str(args["path"]), services,
+                                               open_browser=bool(args.get("open", False)),
+                                               port=int(args["port"]) if args.get("port") is not None else None)
+            root, _ = _project(str(args["path"]))
+            session_data = result.get("session")
+            session_id = (session_data.get("sessionId") or session_data.get("id")) if isinstance(session_data, dict) else None
+            result["sessionId"] = session_id
+            runtime.preview_sessions[str(root)] = {"started": True, "session": session_data, "sessionId": session_id}
+            return result
+        if name == "hyperframes_preview_status":
+            root, _ = _project(str(args["path"]))
+            owned = runtime.preview_sessions.get(str(root))
+            if owned is None:
+                raise HeadlessEnginesError("No HyperFrames preview session was started through this MCP process for this project.")
+            status = hyperframes.preview_status(str(args["path"]), services)
+            data = status.get("data") if isinstance(status, dict) else None
+            actual_id = data.get("sessionId") or data.get("id") if isinstance(data, dict) else None
+            if owned.get("sessionId") and actual_id and actual_id != owned["sessionId"]:
+                raise PermissionError("The reported preview session does not match the MCP-owned session.")
+            return status
+        if name == "hyperframes_preview_stop":
+            root, _ = _project(str(args["path"]))
+            session = runtime.preview_sessions.get(str(root))
+            if session is None:
+                raise HeadlessEnginesError("No HyperFrames preview session owned by this MCP process for this project.")
+            if args.get("sessionId") and session.get("sessionId") and args["sessionId"] != session["sessionId"]:
+                raise PermissionError("sessionId does not match the preview owned by this MCP process.")
+            result = hyperframes.preview_stop(str(args["path"]), services)
+            runtime.preview_sessions.pop(str(root), None)
+            return result
+
+        if name == "narration_transcribe":
+            return _narration_transcribe(args, runtime)
+        if name == "narration_sections":
+            return _narration_sections(args, runtime)
+        if name == "narration_status":
+            root, _ = _project(str(args["path"]))
+            job_id = str(args.get("jobId") or runtime.current_narration.get(str(root), ""))
+            if not job_id:
+                return {"success": True, "state": "idle", "project": str(root)}
+            return runtime.jobs.status(job_id)
+        if name == "narration_read":
+            root, _ = _project(str(args["path"]))
+            return narration.read_transcript(root, str(args["sourceClipId"]),
+                                             offset=int(args.get("offset", 0)),
+                                             limit=int(args.get("limit", 100)),
+                                             include_words=bool(args.get("includeWords", False)))
+        if name == "narration_normalization_preview":
+            root, project = _project(str(args["path"]))
+            return narration.normalization_preview(root, project, str(args["sourceClipId"]), args.get("filename"))
+        if name == "narration_import":
+            if args.get("confirmImport") is not True:
+                raise PermissionError("narration_import requires confirmImport:true.")
+            root, project = _project(str(args["path"]))
+            if not args.get("filename"):
+                raise ValueError("filename is required for narration_import.")
+            return narration.import_transcript(root, project, str(args["sourceClipId"]), str(args["filename"]))
+        if name == "narration_export":
+            if args.get("confirmExport") is not True:
+                raise PermissionError("narration_export requires confirmExport:true.")
+            root, _project_doc = _project(str(args["path"]))
+            return narration.export_transcript(root, str(args["sourceClipId"]), args.get("output"))
+        if name == "narration_cancel":
+            root, _ = _project(str(args["path"]))
+            job_id = str(args.get("jobId") or runtime.current_narration.get(str(root), ""))
+            if not job_id:
+                return {"success": True, "state": "idle"}
+            return runtime.jobs.cancel(job_id)
+        if name == "narration_sync_plan":
+            root, project = _project(str(args["path"]))
+            tolerance = float(args.get("maxAlignmentSeconds", 0.75))
+            if tolerance < 0:
+                raise ValueError("maxAlignmentSeconds must be non-negative.")
+            return narration.sync_plan(root, project, str(args["sourceClipId"]),
+                                       args.get("visualTrackId"), tolerance)
+
+        if name == "gpu_zip_prepare":
+            return _gpu_prepare(args, services, runtime)
+        if name == "gpu_zip_status":
+            root, _ = _project(str(args["path"]))
+            job_id = str(args.get("jobId") or runtime.current_gpu.get(str(root), ""))
+            if not job_id:
+                return {"success": True, "state": "idle", "project": str(root), "remoteRenderStarted": False}
+            return {**runtime.jobs.status(job_id), "remoteRenderStarted": False}
+        if name == "gpu_zip_cancel":
+            root, _ = _project(str(args["path"]))
+            job_id = str(args.get("jobId") or runtime.current_gpu.get(str(root), ""))
+            if not job_id:
+                return {"success": True, "state": "idle", "remoteRenderStarted": False}
+            return {**runtime.jobs.cancel(job_id), "remoteRenderStarted": False}
+
+        if name == "powershell_execute":
+            return _powershell_execute(args, services, runtime)
+        if name == "powershell_status":
+            return runtime.jobs.status(str(args["jobId"]))
+        if name == "powershell_stop":
+            return runtime.jobs.cancel(str(args["jobId"]))
+
+        if name in {"export_start", "export_status", "export_wait", "export_cancel",
+                    "preview_frame", "preview_frames", "media_visual_previews",
+                    "preview_frames_start", "preview_frames_status",
+                    "preview_frames_cancel", "preview_frames_resume"}:
+            return _backend_dispatch(name, args, services)
+
+        raise ValueError(f"Unknown headless engine tool: {name}")
+    except Exception as exc:
+        return {"success": False, "error": str(exc), "tool": name}

@@ -1,0 +1,227 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import threading
+import time
+
+from hyperfame.core.project import create_project, save_project
+from hyperfame.modules.headless_engines.catalog import TOOLS, TOOL_NAMES
+from hyperfame.modules.headless_engines.jobs import JobManager
+from hyperfame.modules.headless_engines import narration
+from hyperfame.modules.headless_engines import service
+from hyperfame.modules.headless_engines.register import register_tools
+from hyperfame.modules.headless_engines.hyperframes import compose
+
+
+class Registry:
+    def __init__(self):
+        self.tools = {}
+
+    def register_tool(self, **kwargs):
+        self.tools[kwargs["name"]] = kwargs
+
+
+def _audio_project(tmp_path: Path):
+    root = tmp_path / "narration-project"
+    project = create_project(root, "Narration Test")
+    audio = root / "audio" / "voice.wav"
+    audio.parent.mkdir(parents=True, exist_ok=True)
+    audio.write_bytes(b"not-decoded-by-import-test")
+    project["assets"] = [{
+        "asset_id": "voice-asset",
+        "path": str(audio),
+        "relative_path": "audio/voice.wav",
+        "filename": "voice.wav",
+        "media_type": "audio",
+    }]
+    project["timeline"] = {
+        "version": 1,
+        "fps": 30,
+        "duration": 4,
+        "tracks": [{"track_id": "narration", "name": "Narration", "kind": "audio", "order": 0}],
+        "clips": [{
+            "clip_id": "voice-clip", "asset_id": "voice-asset",
+            "track_id": "narration", "kind": "audio", "start": 0,
+            "duration": 4, "source_in": 0, "playback_rate": 1,
+            "volume": 1, "opacity": 1, "properties": {},
+        }],
+    }
+    save_project(root, project)
+    return root, project
+
+
+def test_catalog_registers_exactly_44_headless_tools():
+    assert len(TOOLS) == 44
+    assert len(TOOL_NAMES) == len(set(TOOL_NAMES))
+    assert not {"hyperframes_add_source", "hyperframes_media_probe", "hyperframes_media_filmstrip"} & set(TOOL_NAMES)
+    registry = Registry()
+    assert register_tools(registry, {}) == 44
+    assert set(registry.tools) == set(TOOL_NAMES)
+    assert all(row["mode"] == "headless" for row in registry.tools.values())
+
+
+def test_callable_job_cancellation_is_process_local():
+    manager = JobManager()
+    entered = threading.Event()
+
+    def work(cancel_event, progress):
+        entered.set()
+        while not cancel_event.wait(0.01):
+            progress(stage="waiting")
+        raise InterruptedError("cancelled by test")
+
+    started = manager.start_callable("test", work)
+    assert entered.wait(1)
+    manager.cancel(started["jobId"])
+    deadline = time.monotonic() + 2
+    status = manager.status(started["jobId"])
+    while status["state"] not in {"cancelled", "failed"} and time.monotonic() < deadline:
+        time.sleep(0.01)
+        status = manager.status(started["jobId"])
+    assert status["state"] == "cancelled"
+
+
+def test_gpu_zip_prepare_uses_original_packager_and_never_starts_remote_render(tmp_path, monkeypatch):
+    root = tmp_path / "gpu-project"
+    project = create_project(root, "GPU Package Test")
+    # The fake packer returns a manifest only after creating the destination.
+    def fake_pack(project_root, document, destination):
+        Path(destination).write_bytes(b"original-format-test-zip")
+        return {"path": str(destination), "bundle_bytes": 24, "round_trip_verified": True}
+    monkeypatch.setattr(service, "prepare_project_bundle", fake_pack)
+    services = {}
+    result = service.dispatch(
+        "gpu_zip_prepare",
+        {"path": str(root), "confirm": True, "expectedRevision": narration._revision(project)},
+        services,
+    )
+    assert result["success"] is True
+    assert result["remoteRenderStarted"] is False
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        status = service.dispatch("gpu_zip_status", {"path": str(root)}, services)
+        if status.get("state") in {"completed", "failed"}:
+            break
+        time.sleep(0.01)
+    assert status["state"] == "completed"
+    assert status["remoteRenderStarted"] is False
+    assert Path(status["result"]["path"]).is_file()
+
+
+def test_narration_import_read_export_preserves_cue_timing(tmp_path):
+    root, project = _audio_project(tmp_path)
+    source = root / "captions.srt"
+    source.write_text(
+        "1\n00:00:00,500 --> 00:00:01,500\nHello world\n\n"
+        "2\n00:00:02,000 --> 00:00:03,000\nSecond cue\n",
+        encoding="utf-8",
+    )
+    imported = narration.import_transcript(root, project, "voice-clip", str(source))
+    assert imported["cueCount"] == 2
+    assert imported["wordTimingPreserved"] is False
+    read = narration.read_transcript(root, "voice-clip", include_words=True)
+    assert read["cues"][0] == {"text": "Hello world", "start": 0.5, "end": 1.5}
+    exported = narration.export_transcript(root, "voice-clip")
+    assert Path(exported["path"]).is_file()
+    assert exported["overwroteExisting"] is False
+
+
+def test_hyperframes_composition_is_mounted_and_css_js_are_referenced(tmp_path):
+    root = tmp_path / "hf-project"
+    create_project(root, "HyperFrames Test")
+    index = root / ".hyperfame" / "hyperframes" / "index.html"
+    from hyperfame.integrations.hyperframes.project_sync import sync_project
+    _root, project = __import__("hyperfame.core.project", fromlist=["load_project"]).load_project(root)
+    sync_project(root, project)
+    html = (
+        '<!doctype html><html><head></head><body><template>'
+        '<div id="root" data-composition-id="unit-test" data-width="1920" data-height="1080">'
+        '<div data-start="0" data-duration="1">Hello</div>'
+        '</div></template></body></html>'
+    )
+    result = compose(str(root), "unit-test", html, css=".x{color:red}", javascript="window.testReady=true")
+    assert result["success"] is True
+    composition = Path(result["composition"]).read_text(encoding="utf-8")
+    assert "unit-test.css" in composition
+    assert "unit-test.js" in composition
+    mounted = index.read_text(encoding="utf-8")
+    assert 'data-composition-src="compositions/unit-test.html"' in mounted
+
+
+def test_unverified_native_export_is_not_reported_completed():
+    result = service._verify_output_status({"state": "done", "job": "x"})
+    assert result["state"] == "verifying"
+    assert result["verified"] is False
+
+
+def test_original_worker_bundle_pack_restore_contract_when_submodule_is_available(tmp_path):
+    from zipfile import ZipFile
+    from hyperfame.integrations.gpu_worker.bundle import prepare_project_bundle, read_bundle_manifest
+
+    repository_root = Path(__file__).resolve().parents[3]
+    original_bundle_source = repository_root / "Source" / "Scene-Builder" / "cloud_render" / "scenebuilder" / "project_bundle.py"
+    if not original_bundle_source.is_file():
+        import pytest
+        pytest.skip("Pinned original Scene Builder source submodule is not initialized.")
+
+    root = tmp_path / "worker-contract-project"
+    project = create_project(root, "Worker Contract Test")
+    media_dir = root / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    video = media_dir / "picture.mp4"
+    audio = media_dir / "voice.wav"
+    video.write_bytes(b"video-fixture")
+    audio.write_bytes(b"audio-fixture")
+    project["assets"] = [
+        {"asset_id": "video-asset", "path": str(video), "relative_path": "media/picture.mp4",
+         "filename": video.name, "media_type": "video", "has_audio": False},
+        {"asset_id": "audio-asset", "path": str(audio), "relative_path": "media/voice.wav",
+         "filename": audio.name, "media_type": "audio"},
+    ]
+    project["timeline"] = {
+        "version": 1, "fps": 30, "duration": 1,
+        "tracks": [
+            {"track_id": "video-track", "name": "Video", "kind": "video", "order": 0},
+            {"track_id": "audio-track", "name": "Narration", "kind": "audio", "order": 1},
+        ],
+        "clips": [
+            {"clip_id": "video-clip", "asset_id": "video-asset", "track_id": "video-track",
+             "kind": "video", "start": 0, "duration": 1, "source_in": 0,
+             "playback_rate": 1, "volume": 0, "opacity": 1, "properties": {}},
+            {"clip_id": "audio-clip", "asset_id": "audio-asset", "track_id": "audio-track",
+             "kind": "audio", "start": 0, "duration": 1, "source_in": 0,
+             "playback_rate": 1, "volume": 1, "opacity": 1, "properties": {}},
+        ],
+    }
+    save_project(root, project)
+    archive = tmp_path / "worker-contract.zip"
+    result = prepare_project_bundle(root, project, archive)
+    assert result["round_trip_verified"] is True
+    manifest = read_bundle_manifest(archive)
+    assert len(manifest["clips"]) == 2
+    with ZipFile(archive) as zipped:
+        control = json.loads(zipped.read("bundle.json"))
+        assert control["version"] == 1
+        assert control["project_file"] == "concat.json"
+        assert control["render_contract"]["id"]
+        assert control["render_contract"]["version"] >= 1
+        assert "project/concat.json" in zipped.namelist()
+
+
+def test_motion_assertions_use_official_hyperframes_sidecar_schema(tmp_path):
+    from hyperfame.integrations.hyperframes.project_sync import sync_project
+    from hyperfame.modules.headless_engines.hyperframes import motion_assert
+
+    root = tmp_path / "motion-project"
+    project = create_project(root, "Motion Test")
+    sync_project(root, project)
+    assertions = [
+        {"kind": "appearsBy", "selector": "#headline", "bySec": 0.5},
+        {"kind": "before", "a": "#headline", "b": "#cta"},
+        {"kind": "staysInFrame", "selector": ".card"},
+        {"kind": "keepsMoving", "withinSelector": ".scene", "maxStaticSec": 2},
+    ]
+    result = motion_assert(str(root), assertions, duration=6)
+    payload = json.loads(Path(result["path"]).read_text(encoding="utf-8"))
+    assert payload == {"assertions": assertions, "duration": 6.0}
