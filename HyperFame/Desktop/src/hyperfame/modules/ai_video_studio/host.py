@@ -14,9 +14,11 @@ from hyperfame.core.settings import SettingsStore
 class AIStudioHost(QWidget):
     """Reuse the original production widgets inside HyperFame's single Studio shell."""
 
-    def __init__(self, project_context, settings: SettingsStore | None = None, parent=None) -> None:
+    def __init__(self, project_context, settings: SettingsStore | None = None, parent=None, render_jobs=None) -> None:
         super().__init__(parent)
         self.project_context = project_context
+        self.render_jobs = render_jobs
+        self._active_render_jobs: dict[str, str] = {}
         self.settings = settings or project_context.settings
         self._controller = None
         self.studio_widget = QTabWidget(self)
@@ -63,6 +65,7 @@ class AIStudioHost(QWidget):
             # Original buttons call navigate(); route them into the visible Studio tabs.
             controller.navigate = self.navigate
             self._install_project_bridge()
+            self._install_job_tracking()
             self.project_context.projectChanged.connect(self.set_active_project)
             if self.project_context.is_open:
                 self.set_active_project(self.project_context.root, self.project_context.document)
@@ -131,6 +134,91 @@ class AIStudioHost(QWidget):
                         pass
 
             setattr(controller, callback_name, refresh_after_output)
+    def _install_job_tracking(self) -> None:
+        if self.render_jobs is None or self._controller is None:
+            return
+        controller = self._controller
+
+        def connect_worker(kind: str, operation: str, previous_thread) -> None:
+            thread = getattr(controller, f"{kind}_thread", None)
+            worker = getattr(controller, f"{kind}_worker", None)
+            if thread is None or thread is previous_thread or worker is None or not thread.isRunning():
+                return
+            root = str(self.project_context.root or "")
+            job_id = self.render_jobs.create("ffmpeg", operation, root, status="running", message="Starting")
+            self._active_render_jobs[kind] = job_id
+            worker.progress.connect(lambda event, ident=job_id: self._record_worker_progress(ident, event))
+            worker.failed.connect(lambda error, ident=job_id: self._record_worker_failure(ident, error))
+            if kind == "render":
+                worker.finished.connect(lambda _result, ident=job_id: self._record_preview_ready(ident))
+            else:
+                worker.finished.connect(lambda _result, ident=job_id: self._record_preview_ready(ident))
+
+        original_render = controller.start_render
+        def start_render(*args, **kwargs):
+            previous = getattr(controller, "render_thread", None)
+            result = original_render(*args, **kwargs)
+            connect_worker("render", "render", previous)
+            return result
+        controller.start_render = start_render
+
+        original_pipeline = controller.start_pipeline
+        def start_pipeline(*args, **kwargs):
+            previous = getattr(controller, "pipeline_thread", None)
+            result = original_pipeline(*args, **kwargs)
+            connect_worker("pipeline", "production pipeline", previous)
+            return result
+        controller.start_pipeline = start_pipeline
+
+        original_cancel = controller.cancel_pipeline
+        def cancel_pipeline(*args, **kwargs):
+            job_id = self._active_render_jobs.get("pipeline")
+            if job_id:
+                self.render_jobs.update(job_id, status="cancelling", message="Cancellation requested")
+            return original_cancel(*args, **kwargs)
+        controller.cancel_pipeline = cancel_pipeline
+
+        original_preview = controller.open_export_preview
+        def open_export_preview(result, preview_file, final_file, completion=None):
+            kind = "pipeline" if self._active_render_jobs.get("pipeline") else "render"
+            job_id = self._active_render_jobs.get(kind)
+            def completed(accepted, exported_path=None):
+                if job_id:
+                    self.render_jobs.update(
+                        job_id,
+                        status="completed" if accepted else "cancelled",
+                        progress=100 if accepted else None,
+                        message="Export completed" if accepted else "Preview declined; export cancelled",
+                        output_path=str(exported_path or ""),
+                    )
+                    if self._active_render_jobs.get(kind) == job_id:
+                        self._active_render_jobs.pop(kind, None)
+                if completion:
+                    completion(accepted, exported_path)
+            return original_preview(result, preview_file, final_file, completed)
+        controller.open_export_preview = open_export_preview
+
+    def _record_worker_progress(self, job_id: str, event) -> None:
+        if not isinstance(event, dict):
+            return
+        done, total = event.get("done"), event.get("total")
+        progress = None
+        if isinstance(done, (int, float)) and isinstance(total, (int, float)) and total > 0:
+            progress = max(0.0, min(99.0, float(done) * 100.0 / float(total)))
+        message = " · ".join(str(value) for value in (event.get("stage"), event.get("status"), event.get("message")) if value)
+        changes = {"message": message or "Rendering"}
+        if progress is not None:
+            changes["progress"] = progress
+        self.render_jobs.update(job_id, **changes)
+
+    def _record_worker_failure(self, job_id: str, error: str) -> None:
+        status = "cancelled" if "cancel" in str(error).casefold() else "failed"
+        self.render_jobs.update(job_id, status=status, error=str(error), message="FFmpeg job did not complete")
+
+    def _record_preview_ready(self, job_id: str) -> None:
+        job = self.render_jobs.get(job_id)
+        if job is not None and job.status not in {"failed", "cancelled"}:
+            self.render_jobs.update(job_id, progress=100, message="Preview ready · awaiting export confirmation")
     def set_active_project(self, root, document) -> None:
         if self._controller is None:
             return
