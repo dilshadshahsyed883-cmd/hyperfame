@@ -141,7 +141,11 @@ class BrowserPreviewPanel(QWidget):
         try:
             url = self.server.start(self.project_context.root, self.project_context.document)
             self._view.load(QUrl(url))
-            mode = "Official HyperFrames composition" if self.server.mode == "hyperframes" else "Native scene composition"
+            mode = {
+                "hyperframes": "Official HyperFrames composition",
+                "rendered-output": "FFmpeg rendered output",
+                "native": "Native scene composition",
+            }.get(self.server.mode, "Project preview")
             self.status.setText(f"{mode} · starting")
         except Exception as exc:
             self.status.setText(f"Preview error: {exc}")
