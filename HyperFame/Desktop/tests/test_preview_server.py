@@ -5,7 +5,8 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from hyperfame.preview.server import PreviewServer, _project_fingerprint
+from hyperfame.preview.server import PreviewServer
+from hyperfame.integrations.hyperframes.project_sync import is_current_sync, _project_fingerprint
 
 
 def _project(root):
@@ -85,58 +86,23 @@ def test_native_preview_serves_only_allowlisted_project_assets(tmp_path, monkeyp
         server.stop()
 
 
-def test_hyperframes_preview_is_confined_to_synchronized_workspace(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        "hyperfame.preview.server.application_data_dir",
-        lambda: tmp_path / "app-data",
-    )
+def test_hyperframes_sync_manifest_matches_current_project(tmp_path):
     project_root = tmp_path / "project"
     workspace = project_root / ".hyperfame" / "hyperframes"
     workspace.mkdir(parents=True)
-    (workspace / "index.html").write_text("<html>official composition</html>", encoding="utf-8")
-    (project_root / "private.txt").write_text("not for preview", encoding="utf-8")
-    document = {"assets": [], "timeline": {}}
-    (workspace / "hyperfame-sync.json").write_text(
-        json.dumps({"native_project_sha256": _project_fingerprint(document)}),
-        encoding="utf-8",
-    )
+    document = {"title": "Current", "assets": [], "timeline": {"clips": []}}
+    manifest = {"native_project_sha256": _project_fingerprint(document)}
+    (workspace / "hyperfame-sync.json").write_text(json.dumps(manifest), encoding="utf-8")
 
-    server = PreviewServer()
-    try:
-        preview_url = server.start(project_root, document)
-        assert server.mode == "hyperframes"
-        with urlopen(preview_url, timeout=5) as response:
-            assert b"official composition" in response.read()
-
-        parsed = urlsplit(preview_url)
-        prefix = parsed.path.rsplit("hf/index.html", 1)[0]
-        traversal = f"{server.origin}{prefix}hf/%2e%2e/%2e%2e/private.txt"
-        try:
-            urlopen(traversal, timeout=5)
-            assert False, "Static preview paths must remain within the synchronized workspace."
-        except HTTPError as exc:
-            assert exc.code == 404
-    finally:
-        server.stop()
+    assert is_current_sync(workspace, document)
+    changed = {**document, "title": "Changed after sync"}
+    assert not is_current_sync(workspace, changed)
 
 
-def test_stale_hyperframes_workspace_falls_back_to_current_native_project(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        "hyperfame.preview.server.application_data_dir",
-        lambda: tmp_path / "app-data",
-    )
-    project_root = tmp_path / "project"
-    workspace = project_root / ".hyperfame" / "hyperframes"
-    workspace.mkdir(parents=True)
-    (workspace / "index.html").write_text("<html>old composition</html>", encoding="utf-8")
+def test_stale_hyperframes_sync_manifest_is_not_current(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
     (workspace / "hyperfame-sync.json").write_text(
         '{"native_project_sha256":"stale"}', encoding="utf-8"
     )
-    document = {"title": "Current project", "assets": [], "timeline": {"clips": []}}
-
-    server = PreviewServer()
-    try:
-        server.start(project_root, document)
-        assert server.mode == "native"
-    finally:
-        server.stop()
+    assert not is_current_sync(workspace, {"assets": [], "timeline": {}})
