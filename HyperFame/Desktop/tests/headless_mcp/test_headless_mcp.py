@@ -77,9 +77,10 @@ class HeadlessMCPTests(unittest.TestCase):
         initial = self.call("project_get", path=project_path)
         self.assertIn("revision", initial)
         changed = self.call("project_set_video", path=project_path, video={
-            "width": 1280, "height": 720, "rateNum": 30000, "rateDen": 1001,
+            "width": 1280, "height": 720, "rateNum": 30000, "rateDen": 1001, "colorSpace": "hlg",
         })
         self.assertNotEqual(initial["revision"], changed["revision"])
+        self.assertEqual(changed["colorSpace"], "hlg")
         self.assertEqual(self.services.projects.revision(project_path), changed["revision"])
         self.assertTrue(self.services.projects.validate(project_path, changed["revision"])["valid"])
         with self.assertRaises(HeadlessMCPError):
