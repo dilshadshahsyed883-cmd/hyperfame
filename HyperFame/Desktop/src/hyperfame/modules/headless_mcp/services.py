@@ -139,6 +139,8 @@ class RevisionService:
             raise HeadlessMCPError("invalid_arguments", "Project frame dimensions must be positive integers.")
         if not isinstance(fps, (int, float)) or isinstance(fps, bool) or not 0 < float(fps) <= 240:
             raise HeadlessMCPError("invalid_arguments", "Project frame rate must be between 0 and 240.")
+        if settings.get("color_space", "sdr") not in {"sdr", "hlg", "pq"}:
+            raise HeadlessMCPError("invalid_arguments", "Project color_space must be sdr, hlg or pq.")
         if not isinstance(document.get("assets"), list) or not isinstance(document.get("timeline"), dict):
             raise HeadlessMCPError("invalid_arguments", "Project assets or timeline data is malformed.")
 
@@ -762,6 +764,9 @@ class ProjectService:
             raise HeadlessMCPError("invalid_arguments", "Video dimensions and rational frame rate must be positive.")
         if rate_num / rate_den > 240:
             raise HeadlessMCPError("invalid_arguments", "Frame rate cannot exceed 240 fps.")
+        color_space = str(video.get("colorSpace", "sdr")).lower()
+        if color_space not in {"sdr", "hlg", "pq"}:
+            raise HeadlessMCPError("invalid_arguments", "colorSpace must be sdr, hlg or pq.")
         folder_name = re.sub(r"[\\/:*?\"<>|\x00-\x1f]+", " ", title).strip(" .") or "Untitled Project"
         project_path = parent / folder_name
         try:
@@ -775,9 +780,6 @@ class ProjectService:
             document = project_store.create_project(project_path, title, width=width, height=height, fps=rate_num / rate_den)
             document["settings"]["rate_num"] = rate_num
             document["settings"]["rate_den"] = rate_den
-            color_space = str(video.get("colorSpace", "sdr")).lower()
-            if color_space not in {"sdr", "hlg", "pq"}:
-                raise HeadlessMCPError("invalid_arguments", "colorSpace must be sdr, hlg or pq.")
             document["settings"]["color_space"] = color_space
             project_store.save_project(project_path, document)
         except Exception as exc:
