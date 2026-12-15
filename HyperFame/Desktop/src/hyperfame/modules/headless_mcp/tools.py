@@ -148,12 +148,14 @@ VIDEO_SCHEMA = _object({
     "height": _integer(1, 16384, 1080),
     "rateNum": _integer(1, 240000, 30),
     "rateDen": _integer(1, 10000, 1),
+    "colorSpace": {"type": "string", "enum": ["sdr", "hlg", "pq"], "default": "sdr"},
 })
 VIDEO_SET_SCHEMA = _object({
     "width": _integer(1, 16384),
     "height": _integer(1, 16384),
     "rateNum": _integer(1, 240000),
     "rateDen": _integer(1, 10000),
+    "colorSpace": {"type": "string", "enum": ["sdr", "hlg", "pq"]},
 }, ["width", "height", "rateNum", "rateDen"])
 PROVENANCE_SCHEMA = _object({
     "sourceUri": _string(maximum=4096),
@@ -212,7 +214,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "editing_capabilities": "Read-only versioned capability registry for the current Headless build. Reports implemented tools, available project/workspace/media operations and explicitly unsupported GUI or timeline features.",
     "editor_readiness": "Read-only Headless readiness snapshot. GUI playback, drag, modal and selection state are unsupported; reports service readiness and active Headless project sessions.",
     "project_get": "Return the complete in-memory HyperFame project document and its deterministic revision. Large documents should be read only when needed.",
-    "project_set_video": "Set project frame width, height and rational frame rate (rateNum/rateDen) in the existing HyperFame project document. Validates the result and returns the updated summary and revision.",
+    "project_set_video": "Set project frame width, height, rational frame rate (rateNum/rateDen) and optional output colorSpace (sdr, hlg or pq) in the existing HyperFame project document. Validates the result and returns the updated summary and revision.",
     "filesystem_roots": "List only existing, explicitly authorized HyperFame workspace roots and filesystem inspection limits.",
     "filesystem_list": "List direct files and folders beneath an authorized workspace root or descendant, with bounded paging.",
     "filesystem_inspect": "Inspect an authorized directory recursively with bounded entry counts, optional maxDepth and resumable scans. Partial results are identified explicitly.",
