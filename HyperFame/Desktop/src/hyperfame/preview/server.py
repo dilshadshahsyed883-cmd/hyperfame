@@ -1,0 +1,396 @@
+"""Loopback-only, project-scoped HTTP preview server.
+
+The server exposes either the synchronized official HyperFrames workspace or a
+basic native scene composition. Native media is served by opaque asset IDs, not
+arbitrary filesystem paths.
+"""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import secrets
+import shutil
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlsplit
+
+from hyperfame.core.project import ProjectError
+from hyperfame.core.settings import application_data_dir
+from hyperfame.core.timeline import TimelineDocument
+
+
+def _safe_file(root: Path, relative: str) -> Path | None:
+    """Resolve a relative static path without permitting traversal or symlink escape."""
+    if not relative or "\x00" in relative:
+        return None
+    parts = Path(unquote(relative)).parts
+    if any(part in {"..", "."} or part.startswith(".") for part in parts):
+        return None
+    candidate = (root / Path(*parts)).resolve()
+    try:
+        candidate.relative_to(root.resolve())
+    except ValueError:
+        return None
+    return candidate if candidate.is_file() else None
+
+
+def _asset_file(root: Path, asset: dict[str, Any]) -> Path | None:
+    raw = str(asset.get("path") or asset.get("relative_path") or "").strip()
+    if not raw:
+        return None
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    try:
+        candidate = candidate.resolve(strict=True)
+    except OSError:
+        return None
+    return candidate if candidate.is_file() else None
+
+
+def _native_preview_html(document: dict[str, Any], asset_urls: dict[str, str]) -> str:
+    """Build a browser-playable composition from the active project's scene data."""
+    timeline_data = document.get("timeline", {})
+    try:
+        timeline = TimelineDocument.from_dict(timeline_data if isinstance(timeline_data, dict) else {})
+    except (TypeError, ValueError) as exc:
+        message = json.dumps(str(exc))
+        return (
+            "<!doctype html><meta charset='utf-8'><title>Preview unavailable</title>"
+            "<style>body{background:#10131b;color:#e8ecf2;font:16px Segoe UI;padding:32px}</style>"
+            f"<h2>Preview unavailable</h2><p>Project scene data is invalid: {message}</p>"
+        )
+
+    tracks = {item.track_id: item for item in timeline.tracks}
+    scenes = []
+    missing = []
+    for clip in sorted(timeline.clips, key=lambda item: (item.start, tracks.get(item.track_id).order if item.track_id in tracks else 0)):
+        asset_url = asset_urls.get(clip.asset_id)
+        if clip.kind in {"video", "image", "audio"} and not asset_url:
+            missing.append(clip.label or clip.asset_id)
+            continue
+        track = tracks.get(clip.track_id)
+        properties = clip.properties if isinstance(clip.properties, dict) else {}
+        scenes.append({
+            "id": clip.clip_id,
+            "kind": clip.kind,
+            "start": float(clip.start),
+            "duration": float(clip.duration),
+            "source_in": float(clip.source_in),
+            "rate": float(clip.playback_rate),
+            "volume": float(clip.volume),
+            "opacity": float(clip.opacity),
+            "label": str(clip.label or ""),
+            "text": str(properties.get("text") or clip.label or ""),
+            "url": asset_url,
+            "visible": bool(track.visible) if track else True,
+            "muted": bool(track.muted) if track else False,
+            "order": int(track.order) if track else 0,
+            "properties": {
+                key: properties[key] for key in (
+                    "offsetX", "offsetY", "rotation", "scale", "background",
+                    "fontSize", "fontFamily", "color", "textAlign"
+                ) if key in properties and isinstance(properties[key], (str, int, float))
+            },
+        })
+    duration = max(
+        float(timeline.duration),
+        max((item["start"] + item["duration"] for item in scenes), default=0.0),
+    )
+    payload = json.dumps(
+        {"title": str(document.get("title") or "Untitled Project"), "duration": duration,
+         "fps": float(timeline.fps), "scenes": scenes, "missing": missing},
+        ensure_ascii=False, allow_nan=False,
+    ).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+
+    return """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HyperFame Preview</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;background:#0c0f16;color:#e9eaf2;font:14px Segoe UI,Arial}
+body{display:flex;flex-direction:column}.stage-wrap{flex:1;min-height:0;display:grid;place-items:center;padding:16px}
+#stage{position:relative;width:min(100%,calc((100vh - 100px)*16/9));aspect-ratio:16/9;background:#050608;overflow:hidden;border:1px solid #30384a;border-radius:8px}
+.layer{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}.layer[hidden]{display:none}
+.layer-text{display:grid;place-items:center;text-align:center;padding:6%;font-weight:700;white-space:pre-wrap}
+#empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:#9ba4b8;padding:30px}
+.controls{display:flex;align-items:center;gap:12px;padding:12px 16px;background:#151a24;border-top:1px solid #30384a}
+button{background:#282f40;color:#f4f5fa;border:1px solid #424c62;border-radius:7px;padding:8px 14px;cursor:pointer}
+button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-color:#8b72ff}
+#clock{font-variant-numeric:tabular-nums;color:#c4c9d6;min-width:100px;text-align:right}
+#status{padding:5px 16px;color:#9ba4b8;font-size:12px;background:#111620}
+</style></head><body>
+<div class="stage-wrap"><div id="stage"><div id="empty">Preparing project preview…</div></div></div>
+<div class="controls"><button id="play">Play</button><input id="seek" type="range" min="0" max="1000" value="0"><span id="clock">00:00 / 00:00</span></div>
+<div id="status">Native composition preview · basic media layering; advanced effects may differ from final render.</div>
+<script id="composition-data" type="application/json">""" + payload + """</script>
+<script>
+(() => {
+ const data=JSON.parse(document.getElementById('composition-data').textContent);
+ const stage=document.getElementById('stage'), empty=document.getElementById('empty');
+ const playButton=document.getElementById('play'), seek=document.getElementById('seek'), clock=document.getElementById('clock');
+ const duration=Math.max(0,data.duration||0); let current=0, playing=false, last=0, raf=0;
+ const media=[];
+ const fmt=n=>{n=Math.max(0,Math.floor(n||0));return String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0')};
+ const safeNumber=(v,fallback=0)=>Number.isFinite(Number(v))?Number(v):fallback;
+ function makeScene(scene){
+   let el;
+   if(scene.kind==='video'){el=document.createElement('video');el.playsInline=true;el.preload='metadata';el.src=scene.url;el.volume=Math.max(0,Math.min(1,scene.volume));}
+   else if(scene.kind==='audio'){el=document.createElement('audio');el.preload='metadata';el.src=scene.url;el.volume=Math.max(0,Math.min(1,scene.volume));}
+   else if(scene.kind==='image'){el=document.createElement('img');el.src=scene.url;el.alt=scene.label;el.className='layer';}
+   else {el=document.createElement('div');el.className='layer layer-text';el.textContent=scene.text||scene.label||'';}
+   if(scene.kind!=='audio')el.classList.add('layer');
+   el.hidden=true;
+   if(scene.kind==='audio')el.style.display='none';
+   const p=scene.properties||{};
+   const x=safeNumber(p.offsetX),y=safeNumber(p.offsetY),scale=safeNumber(p.scale,1),rotation=safeNumber(p.rotation);
+   if(scene.kind!=='audio'){
+     el.style.opacity=String(Math.max(0,Math.min(1,scene.opacity)));
+     if(scene.kind==='text'||scene.kind==='overlay'){
+       if(p.color)el.style.color=String(p.color);
+       if(p.background)el.style.background=String(p.background);
+       if(p.fontSize)el.style.fontSize=Math.max(8,Math.min(160,safeNumber(p.fontSize,36)))+'px';
+       if(p.fontFamily)el.style.fontFamily=String(p.fontFamily).replace(/[^a-zA-Z0-9 ,_-]/g,'');
+       if(p.textAlign)el.style.textAlign=['left','center','right'].includes(p.textAlign)?p.textAlign:'center';
+     } else {
+       el.style.transform='translate('+x+'px,'+y+'px) scale('+Math.max(.05,Math.min(8,scale))+') rotate('+rotation+'deg)';
+     }
+     stage.appendChild(el);
+   }
+   if(scene.kind==='audio')document.body.appendChild(el);
+   return {scene,el};
+ }
+ for(const scene of data.scenes||[])media.push(makeScene(scene));
+ if(media.length){empty.hidden=true;}else{
+   empty.textContent=(data.missing&&data.missing.length)
+    ?'Some scene media is missing. Rescan or relink the assets in C Builder.'
+    :'No scenes are available yet. Add media and create scenes in C Builder.';
+ }
+ if(data.missing&&data.missing.length)document.getElementById('status').textContent='Missing media: '+data.missing.join(', ');
+ function update(t){
+   current=Math.max(0,Math.min(duration,t));seek.value=duration?String(Math.round(current/duration*1000)):'0';
+   clock.textContent=fmt(current)+' / '+fmt(duration);
+   for(const item of media){
+     const s=item.scene,e=item.el,active=s.visible&&current>=s.start&&current<s.start+s.duration;
+     if(s.kind==='audio'){if(active&&playing){const target=s.source_in+(current-s.start)*s.rate;if(Math.abs((e.currentTime||0)-target)>.35&&e.readyState>=1)e.currentTime=target;if(e.paused)e.play().catch(()=>{});}else if(!e.paused)e.pause();continue;}
+     e.hidden=!active;
+     if(s.kind==='video'){
+       if(active&&playing){const target=s.source_in+(current-s.start)*s.rate;if(e.readyState>=1&&Math.abs((e.currentTime||0)-target)>.35)e.currentTime=target;if(e.paused)e.play().catch(()=>{});}
+       else if(!e.paused)e.pause();
+     }
+   }
+ }
+ function frame(now){if(!playing)return;if(last)current+=(now-last)/1000;last=now;if(current>=duration){current=duration;playing=false;playButton.textContent='Play';last=0;}update(current);if(playing)raf=requestAnimationFrame(frame);}
+ function setPlaying(value){playing=!!value&&duration>0;if(playing){last=0;playButton.textContent='Pause';update(current);raf=requestAnimationFrame(frame);}else{cancelAnimationFrame(raf);last=0;playButton.textContent='Play';update(current);}}
+ playButton.addEventListener('click',()=>setPlaying(!playing));
+ seek.addEventListener('input',()=>{setPlaying(false);update(duration*(Number(seek.value)/1000));});
+ window.hyperfamePreview={play:()=>setPlaying(true),pause:()=>setPlaying(false),seek:t=>{setPlaying(false);update(Number(t)||0);},state:()=>({current,duration,playing})};
+ update(0);
+})();
+</script></body></html>"""
+
+
+class _LoopbackHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class PreviewServer:
+    """Serve one project's preview on an ephemeral loopback-only HTTP endpoint."""
+
+    def __init__(self) -> None:
+        self._server: _LoopbackHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self._token = ""
+        self._project_root: Path | None = None
+        self._static_root: Path | None = None
+        self._html_path: Path | None = None
+        self._assets: dict[str, Path] = {}
+        self._cache_dir: Path | None = None
+        self.mode = "unavailable"
+
+    @property
+    def url(self) -> str:
+        if self._server is None:
+            return ""
+        port = self._server.server_address[1]
+        suffix = "hf/index.html" if self.mode == "hyperframes" else "index.html"
+        return f"http://127.0.0.1:{port}/p/{self._token}/{suffix}"
+
+    @property
+    def port(self) -> int | None:
+        return self._server.server_address[1] if self._server else None
+
+    @property
+    def origin(self) -> str:
+        return f"http://127.0.0.1:{self.port}" if self.port else ""
+
+    @property
+    def token_prefix(self) -> str:
+        return f"/p/{self._token}/" if self._token else ""
+
+    def start(self, project_root: str | Path, document: dict[str, Any]) -> str:
+        self.stop()
+        root = Path(project_root).expanduser().resolve(strict=True)
+        workspace = (root / ".hyperfame" / "hyperframes").resolve()
+        if workspace.is_dir() and (workspace / "index.html").is_file():
+            try:
+                workspace.relative_to(root)
+            except ValueError as exc:
+                raise ProjectError("HyperFrames preview workspace escapes the active project.") from exc
+            self._static_root = workspace
+            self.mode = "hyperframes"
+        else:
+            cache_root = application_data_dir() / "preview-cache"
+            cache_root.mkdir(parents=True, exist_ok=True)
+            self._cache_dir = Path(tempfile.mkdtemp(prefix="session-", dir=cache_root))
+            self._html_path = self._cache_dir / "index.html"
+            self._assets = {}
+            for item in document.get("assets", []):
+                if not isinstance(item, dict):
+                    continue
+                asset_id = item.get("asset_id")
+                if isinstance(asset_id, str) and asset_id and asset_id not in self._assets:
+                    resolved = _asset_file(root, item)
+                    if resolved:
+                        self._assets[asset_id] = resolved
+            urls = {
+                asset_id: f"/p/__TOKEN__/assets/{asset_id}"
+                for asset_id in self._assets
+            }
+            html = _native_preview_html(document, urls)
+            self._html_path.write_text(html.replace("/p/__TOKEN__/", "/p/" + self._token + "/"), encoding="utf-8")
+            self.mode = "native"
+
+        self._token = secrets.token_urlsafe(24)
+        if self.mode == "native" and self._html_path:
+            html = _native_preview_html(
+                document,
+                {asset_id: f"/p/{self._token}/assets/{asset_id}" for asset_id in self._assets},
+            )
+            self._html_path.write_text(html, encoding="utf-8")
+
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, _format: str, *_args) -> None:
+                return
+
+            def _respond_file(self, path: Path) -> None:
+                try:
+                    resolved = path.resolve(strict=True)
+                    if owner._static_root is not None:
+                        resolved.relative_to(owner._static_root.resolve())
+                    elif owner._html_path is not None and resolved != owner._html_path.resolve():
+                        if resolved not in owner._assets.values():
+                            self.send_error(404)
+                            return
+                except (OSError, ValueError):
+                    self.send_error(404)
+                    return
+                size = resolved.stat().st_size
+                start, end, status = 0, max(0, size - 1), 200
+                range_header = self.headers.get("Range")
+                if range_header:
+                    try:
+                        unit, value = range_header.split("=", 1)
+                        if unit != "bytes" or "," in value:
+                            raise ValueError
+                        left, right = value.split("-", 1)
+                        if left:
+                            start = int(left)
+                            end = int(right) if right else size - 1
+                        else:
+                            length = int(right)
+                            start = max(0, size - length)
+                        if start < 0 or start >= size or end < start:
+                            raise ValueError
+                        end = min(end, size - 1)
+                        status = 206
+                    except (ValueError, TypeError):
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{size}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                length = end - start + 1 if size else 0
+                self.send_response(status)
+                self.send_header("Content-Type", mimetypes.guess_type(resolved.name)[0] or "application/octet-stream")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(length))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; img-src 'self' data: blob:; connect-src 'self'")
+                if status == 206:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.end_headers()
+                if self.command == "HEAD" or not length:
+                    return
+                with resolved.open("rb") as stream:
+                    stream.seek(start)
+                    remaining = length
+                    while remaining:
+                        block = stream.read(min(1024 * 1024, remaining))
+                        if not block:
+                            break
+                        self.wfile.write(block)
+                        remaining -= len(block)
+
+            def _dispatch(self) -> None:
+                parsed = urlsplit(self.path)
+                prefix = f"/p/{owner._token}/"
+                if not owner._token or not parsed.path.startswith(prefix):
+                    self.send_error(404)
+                    return
+                relative = parsed.path[len(prefix):]
+                if owner._static_root is not None:
+                    path = _safe_file(owner._static_root, relative.removeprefix("hf/"))
+                    if path is None:
+                        self.send_error(404)
+                        return
+                    self._respond_file(path)
+                    return
+                if relative == "index.html" and owner._html_path is not None:
+                    self._respond_file(owner._html_path)
+                    return
+                if relative.startswith("assets/"):
+                    asset_id = unquote(relative[len("assets/"):])
+                    path = owner._assets.get(asset_id)
+                    if path is not None:
+                        self._respond_file(path)
+                        return
+                self.send_error(404)
+
+            def do_GET(self) -> None:
+                self._dispatch()
+
+            def do_HEAD(self) -> None:
+                self._dispatch()
+
+        self._server = _LoopbackHTTPServer(("127.0.0.1", 0), Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, name="hyperfame-preview", daemon=True)
+        self._thread.start()
+        return self.url
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+            self._thread = None
+        if self._cache_dir is not None:
+            shutil.rmtree(self._cache_dir, ignore_errors=True)
+            self._cache_dir = None
+        self._project_root = None
+        self._static_root = None
+        self._html_path = None
+        self._assets = {}
+        self._token = ""
+        self.mode = "unavailable"
