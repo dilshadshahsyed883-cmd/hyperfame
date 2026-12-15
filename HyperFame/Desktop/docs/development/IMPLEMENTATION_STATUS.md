@@ -45,17 +45,18 @@ These are approved requirements, not claims that the UI refactor or browser prev
 - Apply a generated visual plan to project data, replacing only prior plan-generated items.
 - Official HyperFrames repository declared as an optional Git submodule pinned to 3a8ff7f672d9ccc7424709f274f2520235af7ee9.
 
-### Not yet implemented / remaining gaps
-- Final unified Studio refactor: current shell still exposes separate navigation destinations and the AI Studio host embeds the original complete workspace.
-- Settings-only PowerShell MCP placement: current shell still exposes a separate PowerShell MCP navigation destination.
-- Removal of the visible multitrack Timeline Editor and its sample-driven workspace.
-- Embedded browser preview controller/panel for the active HyperFame project's real composition and local assets.
-- Shared active-project context across Studio tools and render adapters.
-- Unified render/export queue across existing AI Studio/FFmpeg, HyperFrames and remote GPU Worker adapters.
-- Full parity with the original Scene Builder/Concat C Builder engine and production workflows; see the C Builder Port document.
-- Complete native simple-editing workflow and selected-object keyframe editor (position, scale, rotation, opacity, interpolation and easing); the existing timing models are only a foundation, not proof that this editor is implemented.
-- Live preview integration for native project edits and keyframe animation.
-- AI narration analysis and AI-assisted editorial planning (the current keyword planner is heuristic-only).
+### Remaining gaps after the unified Studio branch work
+- Windows GUI acceptance: launch the actual desktop application and verify Qt WebEngine deployment, embedded playback, seek, fullscreen, project switching and shutdown.
+- Complete C Builder parity with the original Scene Builder/Concat workflow, including remaining caption, overlay, transition, typography and media-management edge cases.
+- Render native C Builder keyframes in the FFmpeg renderer. Keyframes are currently stored and previewed natively; the original AI Video Studio FFmpeg renderer does not yet guarantee interpretation of all native timeline/keyframe properties.
+- Finish engine capability/preflight reporting so the UI clearly identifies which native project features each renderer supports before starting a job.
+- The original FFmpeg RenderWorker cancellation is not currently exposed. Pipeline cancellation is supported; HyperFrames and remote GPU jobs expose cancellation through their respective adapters.
+- HyperFrames render progress is currently based on upstream process output and completion state; a normalized percentage is shown only when upstream reports a measurable value.
+- Validate original Concat ZIP compatibility and a live remote GPU Worker upload/render/download cycle without changing the worker implementation.
+- Add granular MCP capability permission controls beyond the existing approval policy and allowlisted workflows.
+- Test base application startup with HyperFrames and the remote GPU Worker unavailable.
+- Capture screenshots from the actual Windows application after GUI validation.
+- AI narration analysis and AI-assisted editorial planning remain future work; the current keyword planner is heuristic-only.
 
 The original AI Video Studio and PowerShell MCP source snapshot is retained under Source/AI-Video-Studio/ and integrated under src/hyperfame/modules/ai_video_studio/. The pinned Scene Builder source remains the reference for completing the remaining C Builder parity work.
 
@@ -114,14 +115,15 @@ This implementation status is based on committed source inspection. It is not a 
 **Not verified:** launching the actual Windows application, Qt WebEngine playback/fullscreen on Windows, and live rendering against a deployed GPU Worker. No real-application screenshots are available from this environment.
 
 ### Remaining work
-
-- Implement and test the native FFmpeg export path so exported videos interpret the native keyframe data; current native keyframes are stored and previewed but are not yet rendered by the original random-media AI Video Studio renderer.
-- Finish a common render-job queue with consistent preflight/capability reporting, progress, cancellation, logs, output history and final results across the three export adapters. The current selector hosts engine-specific controls and is not yet a complete unified job queue.
-- Complete C Builder parity for transitions, overlays, typography, captions, trimming and duration controls while keeping the UI scene/object-oriented.
+- Implement and test the native FFmpeg export path so exported videos interpret the native keyframe data; the current original AI Video Studio renderer does not yet guarantee this.
+- Complete engine capability/preflight reporting and make unsupported native properties explicit before each render.
+- Finish C Builder parity for transitions, overlays, typography, captions, trimming and duration controls while keeping the UI scene/object-oriented.
 - Add granular MCP capability permission controls; the current Settings panel reports the prompt-approval default and existing allowlisted workflow/security behavior.
 - Validate the official HyperFrames Studio preview against the pinned upstream runtime on Windows.
-- Validate the original GPU Worker ZIP round-trip and live remote upload/render flow without modifying the worker.
+- Validate the original GPU Worker ZIP round-trip and live remote upload/render/download flow without modifying the worker.
 - Test base application startup with optional HyperFrames and remote GPU Worker unavailable.
 - Capture screenshots from the actual Windows application after GUI validation.
+- The shared render-job registry and Unified Render Queue panel are now implemented. They track FFmpeg, HyperFrames and remote GPU Worker jobs, recording progress when exposed, errors, completion and output paths. Pipeline, HyperFrames and GPU jobs can be cancelled; the original FFmpeg render worker does not currently expose cancellation.
+- Project edit notifications are now separate from project switches. C Builder keeps its media/narration state on saves, and stale background media scans are discarded after project changes.
 
 This branch update records implementation and automated checks, not production readiness or completion of all acceptance criteria.
