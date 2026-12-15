@@ -227,38 +227,31 @@ class MainWindow(QMainWindow):
         return page, lay
 
     def make_overview(self):
-        page, lay = self.page_shell("Production Overview", "Manage projects, monitor the editing pipeline and review output status.")
-        cards = QGridLayout()
-        metrics = [("ACTIVE PROJECTS", "0", "No projects running"), ("WORKERS", "4", "Ready for integration"), ("RENDER QUEUE", "0", "Nothing queued"), ("COMPLETED", "0", "No renders yet")]
-        for i, (head, value, foot) in enumerate(metrics):
-            p, pl = panel()
-            pl.addWidget(label(head, "Muted"))
-            v = QLabel(value); v.setStyleSheet("font-size:25pt;font-weight:700;")
-            pl.addWidget(v)
-            pl.addWidget(label(foot, "Muted"))
-            cards.addWidget(p, 0, i)
-        lay.addLayout(cards)
+        page, lay = self.page_shell("Production Overview", "Manage the active project and the original AI Video Studio production workflow.")
         row = QHBoxLayout()
-        p, pl = panel("Quick start")
-        pl.addWidget(label("Create a project to begin preparing your video.", "Muted"))
-        start = QPushButton("＋  Create New Project"); start.setObjectName("Primary")
-        start.clicked.connect(lambda: self.navigate(1))
-        pl.addWidget(start, alignment=Qt.AlignLeft)
-        row.addWidget(p, 1)
-        p2, p2l = panel("System architecture")
-        for txt in ["Main Controller  →  Project Scanner / Ratio Studio / TTS / Transcription",
-                    "Media Preparation  →  Images / Short Video Clips",
-                    "Random Media Assembly  →  FFmpeg Renderer (no captions)",
-                    "Project Operations  →  Shared Assets / FFmpeg / Export"]:
-            p2l.addWidget(label("•  " + txt))
-        row.addWidget(p2, 2)
+        project_panel, project_layout = panel("Active HyperFame project")
+        self.overview_project_label = label("No active project selected.", "Muted")
+        self.overview_project_label.setWordWrap(True)
+        project_layout.addWidget(self.overview_project_label)
+        queue_panel, queue_layout = panel("Production queue")
+        self.overview_queue_label = label("0 jobs queued.", "Muted")
+        queue_layout.addWidget(self.overview_queue_label)
+        row.addWidget(project_panel, 2)
+        row.addWidget(queue_panel, 1)
         lay.addLayout(row)
-        p, pl = panel("Recent activity")
-        pl.addWidget(label("No activity yet. Your project events will appear here.", "Muted"))
-        lay.addWidget(p)
+        quick_panel, quick_layout = panel("Production workflow")
+        quick_layout.addWidget(label("Project setup, narration, media preparation, production queue and FFmpeg export use the active HyperFame project.", "Muted"))
+        start = QPushButton("Open Project Setup")
+        start.setObjectName("Primary")
+        start.clicked.connect(lambda: self.navigate(1))
+        quick_layout.addWidget(start, alignment=Qt.AlignmentFlag.AlignLeft)
+        lay.addWidget(quick_panel)
+        architecture, architecture_layout = panel("Available production components")
+        for text in ("Shared project assets and metadata", "Narration and script preparation", "FFmpeg media assembly and export", "Optional HyperFrames and remote GPU Worker in Render & Export"):
+            architecture_layout.addWidget(label("•  " + text))
+        lay.addWidget(architecture)
         lay.addStretch()
         return page
-
     def make_project(self):
         page, lay = self.page_shell("Create New Project", "Set up the source material and preferences for a new video.")
         split = QSplitter(Qt.Horizontal)
@@ -394,6 +387,9 @@ class MainWindow(QMainWindow):
         from pathlib import Path
         import json
         path = Path(self.folder.text()).expanduser()
+        context = getattr(self, "project_context", None)
+        if context is not None and context.is_open:
+            path = Path(context.root)
         try:
             path.mkdir(parents=True, exist_ok=True)
             data = {
@@ -407,6 +403,18 @@ class MainWindow(QMainWindow):
                 "status": "setup_saved"
             }
             (path / "project.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+            if context is not None and context.is_open:
+                document = context.document
+                metadata = document.setdefault("metadata", {})
+                metadata["ai_video_studio"] = {
+                    "project_name": data["project_name"],
+                    "script": data["script"],
+                    "youtube_links": data["youtube_links"],
+                    "voice": data["voice"],
+                    "aspect_ratio": data["aspect_ratio"],
+                    "resolution": data["resolution"],
+                }
+                context.replace_document(document, persist=True)
             if hasattr(self, "pipeline_project_path"):
                 self.pipeline_project_path.setText(str(path.resolve()))
             if hasattr(self, "render_project_path"):
