@@ -165,6 +165,8 @@ class AIStudioHost(QWidget):
 
         metadata = document.get("metadata", {})
         saved = metadata.get("ai_video_studio", {}) if isinstance(metadata, dict) else {}
+        if not isinstance(saved, dict):
+            saved = {}
         legacy_path = Path(root) / "project.json"
         if legacy_path.is_file():
             try:
