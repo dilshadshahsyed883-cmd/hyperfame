@@ -184,6 +184,38 @@ class HeadlessMCPTests(unittest.TestCase):
         self.assertTrue(duplicate["alreadyImported"])
         self.assertEqual(imported["createdId"], duplicate["createdId"])
 
+    def test_remaining_project_and_filesystem_discovery_tools(self):
+        created = self.create_project("Summary")
+        project_path = created["project"]["path"]
+        self.assertEqual(self.call("project_list")["projects"][0]["path"], project_path)
+        summary = self.call("project_summary", path=project_path, groupOffset=0, groupLimit=10)
+        self.assertEqual(summary["project"]["name"], "Summary")
+        self.assertEqual(summary["clipCount"], 0)
+        capabilities = self.call("editing_capabilities")
+        self.assertEqual(len(capabilities["implementedTools"]), 29)
+        self.assertFalse(capabilities["domains"]["timelineEditing"])
+        roots = self.call("filesystem_roots")
+        self.assertEqual(roots["roots"][0]["path"], str(self.root))
+        note = self.root / "inspect.txt"
+        note.write_text("authorized workspace", encoding="utf-8")
+        metadata = self.call("filesystem_metadata", path=str(note))
+        self.assertEqual(metadata["kind"], "file")
+        self.assertEqual(metadata["sizeBytes"], len("authorized workspace"))
+
+    def test_filesystem_continuation_cursor_is_bound_and_resumable(self):
+        for index in range(7):
+            (self.root / f"item-{index}.txt").write_text(f"row {index}", encoding="utf-8")
+        first = self.call("filesystem_list", path=str(self.root), resume=True, limit=3, maxEntries=100)
+        self.assertEqual(len(first["entries"]), 3)
+        self.assertTrue(first["nextScanCursor"])
+        second = self.call("filesystem_list", path=str(self.root), resume=True, limit=3,
+                           maxEntries=100, scanCursor=first["nextScanCursor"])
+        self.assertEqual(len(second["entries"]), 3)
+        self.assertNotEqual(first["entries"][0]["path"], second["entries"][0]["path"])
+        with self.assertRaises(HeadlessMCPError):
+            self.call("filesystem_list", path=str(self.root / "not-same"), resume=True,
+                      limit=3, maxEntries=100, scanCursor=first["nextScanCursor"])
+
     def test_readiness_and_version_are_explicitly_headless(self):
         version = self.call("concat_version")
         readiness = self.call("editor_readiness")
