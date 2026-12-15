@@ -390,9 +390,13 @@ class WorkspaceService:
         if destination.exists():
             raise HeadlessMCPError("conflict", "Destination already exists; overwrite is refused.")
         try:
-            # Link-then-unlink provides create-only destination semantics on a single volume.
-            os.link(source, destination, follow_symlinks=False)
-            source.unlink()
+            if os.name == "nt":
+                # Windows os.rename refuses an existing destination.
+                os.rename(source, destination)
+            else:
+                # Link-then-unlink provides create-only destination semantics on POSIX.
+                os.link(source, destination, follow_symlinks=False)
+                source.unlink()
         except OSError as exc:
             try:
                 if destination.exists() and source.exists():
