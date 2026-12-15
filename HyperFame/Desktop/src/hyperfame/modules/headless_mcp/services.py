@@ -432,7 +432,7 @@ class WorkspaceService:
                 oldest = min(self._cursor_states, key=lambda key: self._cursor_states[key]["created"])
                 self._cursor_states.pop(oldest, None)
             self._cursor_states[token] = {
-                "action": action, "path": str(path), "options": copy_options(options),
+                "action": action, "path": str(path), "options": dict(options),
                 "offset": offset, "created": now,
             }
         return token
