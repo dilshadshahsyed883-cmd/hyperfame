@@ -14,6 +14,7 @@ class ProjectContext(QObject):
     """Own the single active HyperFame project and notify all attached tools."""
 
     projectChanged = Signal(object, object)
+    projectUpdated = Signal(object, object)
     projectSaved = Signal(object)
 
     def __init__(self, settings, parent: QObject | None = None) -> None:
@@ -57,7 +58,7 @@ class ProjectContext(QObject):
         if persist:
             save_project(self.root, document)
         self.document = document
-        self.projectChanged.emit(self.root, self.document)
+        self.projectUpdated.emit(self.root, self.document)
         self.projectSaved.emit(self.root)
 
     def refresh(self) -> tuple[Path, dict[str, Any]]:
