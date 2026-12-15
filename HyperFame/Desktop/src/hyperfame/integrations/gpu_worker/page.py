@@ -59,6 +59,8 @@ class GPUWorkerPage(QWidget):
         self.current_project_root = ""
         self.current_project_fingerprint = ""
         self.jobs = list(settings.get("gpu_worker.jobs", []) or [])
+        saved_job_roots = settings.get("gpu_worker.job_project_roots", {}) or {}
+        self.job_project_roots = dict(saved_job_roots) if isinstance(saved_job_roots, dict) else {}
         self._build_ui()
         if self.bundle_path and Path(self.bundle_path).is_file():
             self.bundle_path_edit.setText(self.bundle_path)
@@ -308,6 +310,8 @@ class GPUWorkerPage(QWidget):
             if job_id not in self.jobs:
                 self.jobs.append(job_id)
                 self.settings.set("gpu_worker.jobs", self.jobs)
+            self.job_project_roots[job_id] = self.bundle_project_root
+            self.settings.set("gpu_worker.job_project_roots", self.job_project_roots)
             self.settings.set("gpu_worker.pending_job_id", "")
             self.settings.set("gpu_worker.pending_bundle", "")
             self.bundle_status.setText("Worker validation passed; resumable upload completed.")
@@ -331,7 +335,7 @@ class GPUWorkerPage(QWidget):
     def _record_shared_remote_job(self, job_id: str, status: dict) -> None:
         if self.render_jobs is None:
             return
-        root = self.bundle_project_root
+        root = self.job_project_roots.get(job_id, self.bundle_project_root)
         state = str(status.get("state", "queued")).casefold()
         state_map = {
             "accepted": "queued", "pending": "queued", "queued": "queued",
