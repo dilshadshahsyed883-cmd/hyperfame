@@ -1,37 +1,48 @@
-# HyperFame Studio — Python Desktop Edition
+# HyperFame Studio
 
-HyperFame Studio is being developed as a modular Windows desktop application. Development proceeds in isolated feature branches so parallel module work stays separated.
+HyperFame is a modular Windows desktop application with a separately maintained FastAPI website. The desktop app, website, imported source snapshots, and optional upstream integrations have distinct boundaries.
 
-## Current source foundation
+## Repository layout
 
-The initial Python application shell is now in the repository:
+- `src/hyperfame/` — desktop application, shared core, UI, feature modules and integrations.
+- `hyperfame-web/` — independent FastAPI website, deployment assets, reused website modules and website tests.
+- `requirements/` — canonical desktop Python dependency sets.
+- `docs/` — architecture, module, integration, migration and development documentation.
+- `scripts/` — repository maintenance and source-import utilities.
+- `source_import/` — retained source snapshots used for reference and integration.
+- `vendor/` — pinned upstream Git submodules; do not edit their contents as part of routine HyperFame cleanup.
+- Root `requirements*.txt` files — compatibility entry points for existing setup commands.
+- Root `MIGRATION_PLAN.md` — compatibility pointer to the canonical migration plan in `docs/migration/`.
 
-- PySide6 desktop entry point and module navigation.
-- JSON settings storage and feature registry primitives.
-- Native project creation/open/save with versioned JSON metadata.
-- Non-destructive media inventory with optional FFprobe metadata.
-- SRT/WebVTT narration transcript import.
-- Deterministic narration-to-media visual shortlist with configurable image/video mix.
-- Add selected media assets to timeline tracks and apply generated visual plans to the native timeline.
-- Timeline controls for adding tracks, moving, trimming, splitting and removing clips.
-- Renderer-neutral multi-track timeline data model with move, trim, split, frame snapping and ripple-delete operations.
-- Optional HyperFrames feature page and feature gate.
-- HyperFrames CLI discovery and an allow-listed process adapter.
-- Native timeline synchronization into an editable official HyperFrames HTML composition.
-- Configurable HyperFrames render controls, preview and process-tree stop management.
-- Windows launcher: `run.bat`.
+## Desktop application
 
-The original AI Video Studio and PowerShell MCP are integrated as native packages. See [Implementation Status](docs/IMPLEMENTATION_STATUS.md) for current scope.
+The current PySide6 application includes:
 
-## Run the current Python shell
+- Shared project, settings, media, transcript and timeline foundations.
+- AI Video Studio with its original production workflow and engines.
+- PowerShell MCP with the original tools and manual server/tunnel controls.
+- C Builder as an isolated native workspace.
+- Optional official HyperFrames integration.
+- Optional Scene Builder GPU Worker ZIP preparation and remote-worker integration.
 
-Install Python and the base desktop dependency:
+### Install
+
+From the repository root on Windows:
 
 ```powershell
-python -m pip install -r requirements.txt -r requirements-ai-video-studio.txt -r requirements-powershell-mcp.txt
+python -m pip install -r requirements/base.txt -r requirements/ai-video-studio.txt -r requirements/powershell-mcp.txt
 ```
 
-Launch from the repository root:
+For optional UI Automation, browser automation and OCR dependencies:
+
+```powershell
+python -m pip install -r requirements/advanced.txt
+python -m playwright install chromium
+```
+
+OCR also requires the separate Tesseract application on PATH.
+
+### Launch
 
 ```powershell
 .\run.bat
@@ -44,35 +55,34 @@ $env:PYTHONPATH = "src"
 python -m hyperfame
 ```
 
-## Desktop UI shell
+## Website
 
-The modular PySide6 interface provides twelve destinations: Home, Projects, AI Video Studio, C Builder, HyperFrames, PowerShell MCP, Media Library, Narration & Script, Timeline Editor, Render & Export, Settings and Logs. It uses a centralized dark theme, reusable components, and a shared local preview/timeline workspace. C Builder and HyperFrames have isolated native workspaces; other shell pages may still use sample/local-only interactions where backend wiring is not yet implemented.
+The independent website lives under `hyperfame-web/`. Its own dependencies, configuration, tests, deployment instructions and package metadata remain inside that directory. See [HyperFame Web README](hyperfame-web/README.md).
 
-The AI Video Studio and PowerShell MCP destinations embed the already-integrated original production workspace and Windows MCP controls. The HyperFrames destination hosts its isolated official-engine workflow; the engine starts only when explicitly launched from that page. The MCP server and authenticated tunnel retain manual start/stop behavior; the UI does not auto-start them. The Render & Export destination also includes a Scene Builder GPU Worker tab for original-format ZIP preparation, worker validation, resumable upload, job management and MP4 download.
+## Optional upstream components
 
-## Application modules
+- Official HyperFrames is pinned as the optional submodule at `vendor/hyperframes`.
+- Original Scene Builder source is pinned at `vendor/scenebuilder` for the unchanged Concat project ZIP packager.
 
-- **AI Video Studio:** original PySide6 production workflow, engines, pipeline and settings, embedded in the new shell.
-- **PowerShell MCP:** original Windows automation MCP server and manual control panel, embedded in the AI Video Studio workspace.
-- **C Builder:** native PySide6 narration-led media catalogue and timeline-generation workspace, including transcript/manifest ingestion, supporting inserts, caption metadata, timeline editing and a partial native Concat JSON bridge. See [C Builder Port](docs/C_BUILDER_PORT.md) for supported workflows and remaining gaps.
-- **HyperFrames:** optional official rendering engine with native project synchronization, staged media, configurable rendering, preview and process controls. It is not required to launch the base application.
-- **GPU Worker:** optional remote integration with the original Scene Builder CUDA/NVENC worker. HyperFame converts supported projects and uses the pinned original ZIP packager; the GPU runtime remains deployed separately. See [GPU Worker Integration](docs/GPU_WORKER_INTEGRATION.md).
+Initialize submodules only when needed:
 
-## HyperFrames integration
+```powershell
+git submodule update --init --recursive
+```
 
-The optional HyperFrames architecture and upstream capability map are documented in:
+Neither submodule is required to launch the base desktop application. Preserve the pinned revisions and original GPU Worker/ZIP compatibility.
 
-- [HyperFrames Integration Specification](docs/HYPERFRAMES_INTEGRATION_SPEC.md)
-- [HyperFrames Engine Integration](docs/HYPERFRAMES_ENGINE.md)
+## Documentation
 
-The official [heygen-com/hyperframes](https://github.com/heygen-com/hyperframes) repository is included as an optional Git submodule at `vendor/hyperframes`, pinned to upstream commit `3a8ff7f672d9ccc7424709f274f2520235af7ee9`. The original Scene Builder source is also pinned at `vendor/scenebuilder` for its unchanged Concat project ZIP packager. Neither submodule is required to launch the base app. Initialize them when needed with `git submodule update --init --recursive`. The Python HyperFrames adapter can also target a separately installed HyperFrames CLI.
+Start at [Documentation Index](docs/README.md). It links to architecture, module, integration, migration and development references.
 
-## Scene Builder MCP reference
+## Compatibility and scope
 
-- [Scene Builder MCP Tools Reference](docs/SCENE_BUILDER_MCP_TOOLS.md)
+- The desktop app and website are separate applications with separate dependency sets.
+- The website migration remains isolated under `hyperfame-web/`.
+- The original AI Video Studio source snapshot remains under `source_import/AI_Video_Studio/`.
+- The GPU Worker implementation and its accepted ZIP format are not changed by repository organization.
+- HyperFrames remains optional and independently managed.
+- Root dependency filenames remain available as compatibility wrappers.
 
-This catalogue is a migration reference. The C Builder module is a partial native port; it does not imply that the separate GPU renderer, web application or MCP tools have been ported into the desktop engine.
-
-## Development constraint
-
-The current work is source-only. No tests, builds or EXE packaging are being run in this phase.
+See [Implementation Status](docs/development/IMPLEMENTATION_STATUS.md) for implemented features and known gaps.

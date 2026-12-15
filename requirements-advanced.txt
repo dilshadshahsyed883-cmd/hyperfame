@@ -1,5 +1,2 @@
--r requirements-ai-video-studio.txt
--r requirements-powershell-mcp.txt
-pywinauto>=0.6.9; platform_system == "Windows"
-playwright>=1.50.0
-pytesseract>=0.3.13
+# Compatibility entry point. Canonical dependency file: requirements/advanced.txt
+-r requirements/advanced.txt

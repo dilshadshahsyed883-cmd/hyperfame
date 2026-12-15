@@ -1,8 +1,8 @@
 # HyperFame Studio — Implementation Status
 
-## Current source-code foundation
-
 This status reflects committed source files, not a test or build report.
+
+## Current source-code foundation
 
 ### Added
 - Original AI Video Studio PySide6 production workspace embedded through an isolated host.
@@ -32,7 +32,7 @@ This status reflects committed source files, not a test or build report.
 - Official HyperFrames repository declared as an optional Git submodule pinned to `3a8ff7f672d9ccc7424709f274f2520235af7ee9`.
 
 ### Not yet ported
-- Full parity with the original Scene Builder/Concat C Builder engine and production workflows; the current native port covers the subset documented in C_BUILDER_PORT.md.
+- Full parity with the original Scene Builder/Concat C Builder engine and production workflows; the current native port covers the subset documented in [C Builder Port](../modules/C_BUILDER_PORT.md).
 - Full native HyperFame timeline/editor.
 - AI narration analysis and AI-assisted editorial planning (the current keyword planner is heuristic-only).
 
@@ -40,13 +40,13 @@ The original AI Video Studio and PowerShell MCP source snapshot is retained unde
 
 ## C Builder scope
 
-C Builder is integrated as an isolated module under `src/hyperfame/modules/c_builder/` and loaded when its navigation page is selected. It reuses HyperFame's project, media and timeline models; it does not replace the main application shell or the separate GPU Worker. The implementation is a renderer-neutral editing workflow, not a video renderer. See [C Builder Port](C_BUILDER_PORT.md) for detailed supported features and explicit migration gaps.
+C Builder is integrated as an isolated module under `src/hyperfame/modules/c_builder/` and loaded when its navigation page is selected. It reuses HyperFame's project, media and timeline models; it does not replace the main application shell or the separate GPU Worker. The implementation is a renderer-neutral editing workflow, not a video renderer. See [C Builder Port](../modules/C_BUILDER_PORT.md) for detailed supported features and explicit migration gaps.
 
 ## HyperFrames dependency policy
 
 HyperFrames is optional. Its source is available as the `vendor/hyperframes` Git submodule, pinned to a specific upstream commit; users do not need to initialize that submodule to launch the base app. The base HyperFame application must launch without the HyperFrames CLI, Node.js or its browser runtime. Enabling the module activates only its own feature page and dependency checks.
 
-See [HyperFrames engine integration](HYPERFRAMES_ENGINE.md) for native project conversion, CLI discovery and render lifecycle details.
+See [HyperFrames engine integration](../integrations/HYPERFRAMES_ENGINE.md) for native project conversion, CLI discovery and render lifecycle details.
 
 ## Workflow constraint
 

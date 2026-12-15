@@ -47,13 +47,13 @@ The local STDIO server is launched by a connected MCP host after Codex registrat
 Base AI Video Studio and PowerShell MCP dependencies:
 
 ```powershell
-python -m pip install -r requirements-ai-video-studio.txt -r requirements-powershell-mcp.txt
+python -m pip install -r requirements/ai-video-studio.txt -r requirements/powershell-mcp.txt
 ```
 
 Optional UI Automation, browser and OCR packages:
 
 ```powershell
-python -m pip install -r requirements-advanced.txt
+python -m pip install -r requirements/advanced.txt
 python -m playwright install chromium
 ```
 

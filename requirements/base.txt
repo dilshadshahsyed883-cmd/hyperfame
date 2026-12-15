@@ -1,0 +1,2 @@
+# Required to launch the HyperFame desktop shell.
+PySide6>=6.7

@@ -1,5 +1,2 @@
--r requirements.txt
-mcp>=1.2.0,<2
-pyautogui>=0.9.54
-pygetwindow>=0.0.9
-pyperclip>=1.8.2
+# Compatibility entry point. Canonical dependency file: requirements/powershell-mcp.txt
+-r requirements/powershell-mcp.txt
