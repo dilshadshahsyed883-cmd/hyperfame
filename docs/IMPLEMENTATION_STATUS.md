@@ -32,11 +32,11 @@ This status reflects committed source files, not a test or build report.
 - Official HyperFrames repository declared as an optional Git submodule pinned to `3a8ff7f672d9ccc7424709f274f2520235af7ee9`.
 
 ### Not yet ported
-- Scene Builder C Builder engine and media-selection workflow.
+- Full parity with the original Scene Builder/Concat C Builder engine and production workflows; the current native port covers the subset documented in C_BUILDER_PORT.md.
 - Full native HyperFame timeline/editor.
 - AI narration analysis and AI-assisted editorial planning (the current keyword planner is heuristic-only).
 
-The original AI Video Studio and PowerShell MCP source snapshot is retained under `source_import/AI_Video_Studio/` and integrated under `src/hyperfame/modules/ai_video_studio/`. The complete Scene Builder source is required for a faithful C Builder migration.
+The original AI Video Studio and PowerShell MCP source snapshot is retained under `source_import/AI_Video_Studio/` and integrated under `src/hyperfame/modules/ai_video_studio/`. The pinned Scene Builder source remains the reference for completing the remaining C Builder parity work.
 
 ## C Builder scope
 
