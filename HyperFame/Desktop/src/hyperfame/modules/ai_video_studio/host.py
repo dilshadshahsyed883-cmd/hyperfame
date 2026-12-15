@@ -150,7 +150,7 @@ class AIStudioHost(QWidget):
                 pass
 
         if hasattr(controller, "overview_project_label"):
-            controller.overview_project_label.setText(f"{document.get('title') or Path(root).name}\\n{root}")
+            controller.overview_project_label.setText(f"{document.get('title') or Path(root).name}\n{root}")
         if hasattr(controller, "overview_queue_label"):
             controller.overview_queue_label.setText(f"{len(getattr(controller, 'queue_jobs', []))} jobs queued.")
         controller.project_name.setText(str(document.get("title") or Path(root).name))
