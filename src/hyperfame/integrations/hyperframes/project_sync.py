@@ -207,7 +207,10 @@ def sync_project(project_root: str | Path, project_document: dict[str, Any]) -> 
     assets_dir = workspace / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
 
-    referenced_ids = {\n        clip.asset_id for clip in timeline.clips\n        if clip.kind != "text" and not (clip.kind == "overlay" and "text" in clip.properties)\n    }
+    referenced_ids = {
+        clip.asset_id for clip in timeline.clips
+        if clip.kind != "text" and not (clip.kind == "overlay" and "text" in clip.properties)
+    }
     copied_paths: dict[str, str] = {}
     copied_count = 0
     manifest_assets = []
