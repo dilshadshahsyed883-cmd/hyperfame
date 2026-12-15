@@ -89,6 +89,7 @@ class CBuilderHost(QWidget):
         layout.addWidget(self.tabs, 1)
         if self.project_context is not None:
             self.project_context.projectChanged.connect(self._on_shared_project_changed)
+            self.project_context.projectUpdated.connect(self._on_shared_project_updated)
             if self.project_context.is_open:
                 self._on_shared_project_changed(self.project_context.root, self.project_context.document)
 
@@ -175,6 +176,14 @@ class CBuilderHost(QWidget):
         self._scan_media()
         self._refresh_timeline()
 
+    def _on_shared_project_updated(self, root, document) -> None:
+        """Refresh project-backed scene data without discarding the media scan or editor state."""
+        if not root or not document:
+            return
+        self.project_root = Path(root)
+        self.project = document
+        self.project_status.setText(f"{document.get('title', self.project_root.name)}\\n{self.project_root}")
+        self._refresh_timeline()
     def _save_active_project(self) -> None:
         if not self.project or not self.project_root:
             raise ValueError("Open a HyperFame project first.")
