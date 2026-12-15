@@ -15,7 +15,11 @@ on:
 
 jobs:
   headless-mcp-tests:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: HyperFame/Desktop
@@ -37,5 +41,5 @@ jobs:
           PYTHONPATH: src
           HYPERFAME_MCP_ROOTS: ${{ runner.temp }}/hyperfame-workspace
         run: |
-          mkdir -p "$HYPERFAME_MCP_ROOTS"
+          python -c "import os; from pathlib import Path; Path(os.environ['HYPERFAME_MCP_ROOTS']).mkdir(parents=True, exist_ok=True)"
           python -m unittest discover -s tests/headless_mcp -v
