@@ -33,6 +33,18 @@ class HyperFramesSyncResult:
     clip_count: int
 
 
+def _project_fingerprint(project: dict[str, Any]) -> str:
+    """Fingerprint native project inputs while excluding sync metadata and save timestamps."""
+    payload = dict(project)
+    payload.pop("modified_at", None)
+    metadata = payload.get("metadata", {})
+    if isinstance(metadata, dict):
+        metadata = dict(metadata)
+        metadata.pop("hyperframes", None)
+        payload["metadata"] = metadata
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
 def _safe_filename(value: str) -> str:
     name = re.sub(r"[^A-Za-z0-9._-]+", "_", value).strip("._")
     return name or "media"
@@ -241,6 +253,7 @@ def sync_project(project_root: str | Path, project_document: dict[str, Any]) -> 
         "upstream_revision": PINNED_UPSTREAM_REVISION,
         "synced_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "native_timeline_version": timeline.version,
+        "native_project_sha256": _project_fingerprint(project_document),
         "timeline_fps": timeline.fps,
         "timeline_duration": timeline.duration,
         "composition": "index.html",
