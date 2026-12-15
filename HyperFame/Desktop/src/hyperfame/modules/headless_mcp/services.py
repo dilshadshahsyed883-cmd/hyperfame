@@ -257,7 +257,19 @@ class WorkspaceService:
                     resolved = candidate.resolve(strict=True)
                     resolved.relative_to(root)
                 else:
-                    resolved = candidate.parent.resolve(strict=True) / candidate.name
+                    # Recent-project metadata may refer to a folder whose parent
+                    # was also removed. Walk up to the nearest existing ancestor,
+                    # authorize it, then rebuild the missing suffix lexically.
+                    ancestor = candidate.parent
+                    missing: list[str] = [candidate.name]
+                    while not ancestor.exists() and ancestor != root:
+                        missing.append(ancestor.name)
+                        ancestor = ancestor.parent
+                    ancestor_resolved = ancestor.resolve(strict=True)
+                    ancestor_resolved.relative_to(root)
+                    if _is_reparse_or_symlink(ancestor):
+                        raise HeadlessMCPError("unauthorized_path", "Missing path has an unsafe ancestor.")
+                    resolved = ancestor_resolved.joinpath(*reversed(missing))
                     resolved.relative_to(root)
         except HeadlessMCPError:
             raise
@@ -677,7 +689,7 @@ class ProjectService:
     def _remember(self, path: Path, document: dict[str, Any]) -> None:
         rows = self._read_recents()
         key = self._key(path)
-        rows = [row for row in rows if self._key(Path(row.get("path", path))) != key]
+        rows = [row for row in rows if not isinstance(row, dict) or self._key(Path(row.get("path", path))) != key]
         rows.insert(0, {"path": str(path), "name": document.get("title", path.name), "openedAt": _now()})
         self._write_recents(rows)
 
@@ -693,6 +705,8 @@ class ProjectService:
     def list_recent_history(self) -> dict[str, Any]:
         rows = []
         for row in self._read_recents():
+            if not isinstance(row, dict):
+                continue
             raw = row.get("path")
             if not isinstance(raw, str):
                 continue
@@ -877,7 +891,8 @@ class ProjectService:
         path = self.workspace.resolve(raw_path)
         key = self._key(path)
         recent = next((row for row in self._read_recents()
-                       if isinstance(row.get("path"), str) and self._key(Path(row["path"])) == key), None)
+                       if isinstance(row, dict) and isinstance(row.get("path"), str)
+                       and self._key(Path(row["path"])) == key), None)
         if recent is None:
             raise HeadlessMCPError("not_found", "Project is no longer in Recent Projects.")
         if recent.get("name") != expected_name:
@@ -886,7 +901,8 @@ class ProjectService:
             if key in self._sessions:
                 raise HeadlessMCPError("refused", "Close the project before moving it to recoverable Trash.")
         result = self.workspace.trash_project(path, expected_name)
-        rows = [row for row in self._read_recents() if self._key(Path(row.get("path", ""))) != key]
+        rows = [row for row in self._read_recents()
+                if not isinstance(row, dict) or self._key(Path(row.get("path", ""))) != key]
         self._write_recents(rows)
         return result
 
@@ -896,7 +912,7 @@ class ProjectService:
         path = self.workspace.resolve(raw_path, allow_missing=True)
         key = self._key(path)
         rows = self._read_recents()
-        match = next((row for row in rows if self._key(Path(row.get("path", ""))) == key), None)
+        match = next((row for row in rows if isinstance(row, dict) and self._key(Path(row.get("path", ""))) == key), None)
         if match is None:
             raise HeadlessMCPError("not_found", "Project is no longer in Recent Projects.")
         if path.exists():
