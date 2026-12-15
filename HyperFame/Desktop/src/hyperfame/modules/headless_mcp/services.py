@@ -539,7 +539,7 @@ class WorkspaceService:
                         if len(entries) >= limit:
                             more = True
                             break
-                except OSError:
+                except (OSError, HeadlessMCPError):
                     skipped += 1
             if more:
                 break
@@ -809,6 +809,18 @@ class ProjectService:
             document = json.loads(json.dumps(session.document))
             revision = self.revisions.read(session.path, session.document)
         return {"path": str(session.path), "project": document, "revision": revision}
+
+    def revision(self, raw_path: str) -> str:
+        session = self._session(raw_path)
+        with self._lock:
+            return self.revisions.read(session.path, session.document)
+
+    def validate(self, raw_path: str, expected_revision: str | None = None) -> dict[str, Any]:
+        session = self._session(raw_path)
+        with self._lock:
+            self.revisions.validate(session.path, session.document, expected_revision)
+            self.revisions.validate_document(session.document)
+            return {"valid": True, "path": str(session.path), "revision": self.revisions.read(session.path, session.document)}
 
     def summary(self, raw_path: str, group_offset: int = 0, group_limit: int = 50) -> dict[str, Any]:
         session = self._session(raw_path)
