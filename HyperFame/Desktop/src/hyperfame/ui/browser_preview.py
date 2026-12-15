@@ -1,4 +1,4 @@
-"""Embedded Chromium preview panel for the active HyperFame project."""
+"""Embedded Chromium preview panel for native and official HyperFrames previews."""
 
 from __future__ import annotations
 
@@ -22,32 +22,49 @@ except ImportError:  # The base application remains launchable without WebEngine
 
 if WEBENGINE_AVAILABLE:
     class _RestrictedPreviewPage(QWebEnginePage):
-        """Reject navigation outside this preview session's loopback origin."""
+        """Allow only this session's preview server or one official loopback origin."""
 
         def __init__(self, server: PreviewServer, parent=None) -> None:
             super().__init__(parent)
             self.server = server
+            self.allowed_origin: tuple[str, str, int] | None = None
+
+        def set_allowed_url(self, value: str | None) -> None:
+            if not value:
+                self.allowed_origin = None
+                return
+            url = QUrl(value)
+            self.allowed_origin = (url.scheme(), url.host(), url.port())
 
         def acceptNavigationRequest(self, url, _kind, _is_main_frame):
             if url.scheme() == "about":
                 return True
-            return (
+            if (
                 url.scheme() == "http"
                 and url.host() == "127.0.0.1"
                 and url.port() == self.server.port
                 and url.path().startswith(self.server.token_prefix)
+            ):
+                return True
+            return bool(
+                self.allowed_origin
+                and (url.scheme(), url.host(), url.port()) == self.allowed_origin
+                and url.host() == "127.0.0.1"
             )
 
 
 class BrowserPreviewPanel(QWidget):
-    """Show the active project's composition in an embedded Qt WebEngine view."""
+    """Preview the active project using a local scene player or official HyperFrames Studio."""
 
-    def __init__(self, project_context, parent=None) -> None:
+    def __init__(self, project_context, hyperframes_workspace=None, parent=None) -> None:
         super().__init__(parent)
         self.project_context = project_context
+        self.hyperframes_workspace = hyperframes_workspace
         self.server = PreviewServer()
         self._duration = 0.0
         self._view = None
+        self._page = None
+        self._active_mode = "unavailable"
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
@@ -68,8 +85,8 @@ class BrowserPreviewPanel(QWidget):
 
         if WEBENGINE_AVAILABLE:
             self._view = QWebEngineView(self)
-            page = _RestrictedPreviewPage(self.server, self._view)
-            self._view.setPage(page)
+            self._page = _RestrictedPreviewPage(self.server, self._view)
+            self._view.setPage(self._page)
             settings = self._view.settings()
             settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
             settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, False)
@@ -95,7 +112,7 @@ class BrowserPreviewPanel(QWidget):
         self.seek_slider.setRange(0, 1000)
         self.seek_slider.sliderMoved.connect(self.seek)
         self.time_label = QLabel("00:00 / 00:00")
-        self.time_label.setMinimumWidth(110)
+        self.time_label.setMinimumWidth(150)
         self.fullscreen_button = QPushButton("Fullscreen")
         self.fullscreen_button.clicked.connect(self.toggle_fullscreen)
         controls.addWidget(self.play_button)
@@ -109,6 +126,10 @@ class BrowserPreviewPanel(QWidget):
         self._poller.timeout.connect(self._poll_playback)
         self._poller.start()
         self.project_context.projectChanged.connect(self._on_project_changed)
+        if self.hyperframes_workspace is not None:
+            self.hyperframes_workspace.previewReady.connect(self._on_hyperframes_preview_ready)
+            self.hyperframes_workspace.previewError.connect(self._on_hyperframes_preview_error)
+            self.hyperframes_workspace.previewAvailabilityChanged.connect(self.refresh_preview)
         if self.project_context.is_open:
             self._on_project_changed(self.project_context.root, self.project_context.document)
 
@@ -119,7 +140,12 @@ class BrowserPreviewPanel(QWidget):
 
     def _on_project_changed(self, root, document) -> None:
         if not root or not document:
+            if self.hyperframes_workspace is not None:
+                self.hyperframes_workspace.stop_embedded_preview()
             self.server.stop()
+            self._active_mode = "unavailable"
+            if self._page is not None:
+                self._page.set_allowed_url(None)
             if self._view is not None:
                 self._view.setHtml(
                     "<html><body style='background:#10131b;color:#e8ecf2;font:16px Segoe UI;padding:32px'>"
@@ -129,8 +155,14 @@ class BrowserPreviewPanel(QWidget):
             self._duration = 0.0
             self.seek_slider.setValue(0)
             self.time_label.setText("00:00 / 00:00")
+            self._set_native_controls_enabled(False)
             return
         self.refresh_preview()
+
+    def _set_native_controls_enabled(self, enabled: bool) -> None:
+        self.play_button.setEnabled(enabled)
+        self.seek_slider.setEnabled(enabled)
+        self.time_label.setText("00:00 / 00:00" if enabled else "Use the player controls in HyperFrames Studio")
 
     def refresh_preview(self) -> None:
         if self._view is None:
@@ -138,26 +170,76 @@ class BrowserPreviewPanel(QWidget):
         if not self.project_context.is_open:
             self.status.setText("No project selected")
             return
+
+        if self.hyperframes_workspace is not None and self.hyperframes_workspace.can_preview():
+            self.server.stop()
+            self._active_mode = "hyperframes"
+            self._set_native_controls_enabled(False)
+            self.status.setText("Starting official HyperFrames preview…")
+            self._page.set_allowed_url(None)
+            self._view.setHtml(
+                "<html><body style='background:#10131b;color:#e8ecf2;font:16px Segoe UI;padding:32px'>"
+                "<h2>Starting official HyperFrames Studio</h2><p>Waiting for the local preview server…</p></body></html>"
+            )
+            if not self.hyperframes_workspace.start_embedded_preview():
+                self._load_native_preview()
+            return
+
+        if self.hyperframes_workspace is not None:
+            self.hyperframes_workspace.stop_embedded_preview()
+        self._load_native_preview()
+
+    def _load_native_preview(self) -> None:
+        if self._view is None or not self.project_context.is_open:
+            return
         try:
             url = self.server.start(self.project_context.root, self.project_context.document)
+            self._active_mode = self.server.mode
+            self._set_native_controls_enabled(True)
+            self._page.set_allowed_url(None)
             self._view.load(QUrl(url))
             mode = {
-                "hyperframes": "Official HyperFrames composition",
                 "rendered-output": "FFmpeg rendered output",
                 "native": "Native scene composition",
             }.get(self.server.mode, "Project preview")
             self.status.setText(f"{mode} · starting")
         except Exception as exc:
+            self._active_mode = "unavailable"
             self.status.setText(f"Preview error: {exc}")
             self._view.setHtml(
                 "<html><body style='background:#10131b;color:#e8ecf2;font:16px Segoe UI;padding:32px'>"
                 "<h2>Preview unavailable</h2><p>The project preview could not be started.</p></body></html>"
             )
 
-    def _on_load_finished(self, ok: bool) -> None:
-        self.status.setText("Preview ready" if ok else "Preview failed to load")
-        if not ok:
+    def _on_hyperframes_preview_ready(self, url: str) -> None:
+        if self._view is None or not self.project_context.is_open:
             return
+        parsed = QUrl(url)
+        if parsed.scheme() != "http" or parsed.host() != "127.0.0.1" or parsed.port() <= 0:
+            self._on_hyperframes_preview_error("HyperFrames returned an unsafe preview URL.")
+            return
+        self.server.stop()
+        self._active_mode = "hyperframes"
+        self._set_native_controls_enabled(False)
+        self._page.set_allowed_url(url)
+        self._view.load(parsed)
+        self.status.setText("Official HyperFrames Studio · starting")
+
+    def _on_hyperframes_preview_error(self, message: str) -> None:
+        if self._active_mode != "hyperframes" or not self.project_context.is_open:
+            return
+        self.status.setText(f"HyperFrames preview unavailable: {message} · using native preview")
+        self.hyperframes_workspace.stop_embedded_preview()
+        self._load_native_preview()
+
+    def _on_load_finished(self, ok: bool) -> None:
+        if not ok:
+            self.status.setText("Preview failed to load")
+            return
+        if self._active_mode == "hyperframes":
+            self.status.setText("Official HyperFrames Studio · ready")
+            return
+        self.status.setText("Preview ready")
         self._run_js(
             "(() => { const s = window.hyperfamePreview?.state?.(); "
             "if (s) return s.duration; const v=document.querySelector('video'); "
@@ -177,6 +259,8 @@ class BrowserPreviewPanel(QWidget):
         self.time_label.setText(f"00:00 / {self._clock(self._duration)}")
 
     def toggle_playback(self) -> None:
+        if self._active_mode == "hyperframes":
+            return
         self._run_js(
             "(() => { const p=window.hyperfamePreview; if(p){"
             "const s=p.state(); s.playing?p.pause():p.play(); return !s.playing; }"
@@ -186,6 +270,8 @@ class BrowserPreviewPanel(QWidget):
         )
 
     def seek(self, position: int) -> None:
+        if self._active_mode == "hyperframes":
+            return
         seconds = self._duration * max(0, min(1000, int(position))) / 1000
         self._run_js(
             f"(() => {{ const p=window.hyperfamePreview; if(p) p.seek({seconds}); "
@@ -193,7 +279,7 @@ class BrowserPreviewPanel(QWidget):
         )
 
     def _poll_playback(self) -> None:
-        if self._view is None:
+        if self._view is None or self._active_mode == "hyperframes":
             return
         self._run_js(
             "(() => { const p=window.hyperfamePreview; if(p)return p.state(); "
@@ -226,4 +312,6 @@ class BrowserPreviewPanel(QWidget):
     def closeEvent(self, event) -> None:
         self._poller.stop()
         self.server.stop()
+        if self.hyperframes_workspace is not None:
+            self.hyperframes_workspace.stop_embedded_preview()
         super().closeEvent(event)
