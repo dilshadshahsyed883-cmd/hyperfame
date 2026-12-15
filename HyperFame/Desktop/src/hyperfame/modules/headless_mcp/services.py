@@ -272,6 +272,8 @@ class WorkspaceService:
 
     def metadata(self, raw_path: str) -> dict[str, Any]:
         path = self.resolve(raw_path)
+        if path.is_file():
+            _is_regular_single_link(path)
         info = path.stat()
         if not (path.is_dir() or path.is_file()):
             raise HeadlessMCPError("refused", "Only ordinary files and folders are supported.")
@@ -624,11 +626,12 @@ class WorkspaceService:
         source = self.resolve(str(path))
         if source != path.resolve() or not source.is_dir():
             raise HeadlessMCPError("not_found", "Project folder is unavailable.")
+        manifest = self._file(str(source / project_store.PROJECT_FILENAME))
         _, document = project_store.load_project(source)
         if document.get("title") != expected_name:
             raise HeadlessMCPError("conflict", "Project title changed; review the project before confirming again.")
-        if source / project_store.PROJECT_FILENAME == source:
-            raise HeadlessMCPError("refused", "Invalid project path.")
+        if not manifest.is_file():
+            raise HeadlessMCPError("not_found", "Project manifest is unavailable.")
         trash = source.parent / ".hyperfame-trash"
         trash.mkdir(exist_ok=True)
         if _is_reparse_or_symlink(trash):
@@ -692,11 +695,16 @@ class ProjectService:
             raw = row.get("path")
             if not isinstance(raw, str):
                 continue
-            path = Path(raw)
-            present = path.is_dir() and (path / project_store.PROJECT_FILENAME).is_file()
-            item = {"path": raw, "name": row.get("name", path.name), "present": present, "openedAt": row.get("openedAt")}
+            try:
+                path = self.workspace.resolve(raw, allow_missing=True)
+            except HeadlessMCPError:
+                continue
+            manifest_path = path / project_store.PROJECT_FILENAME
+            present = path.is_dir() and manifest_path.is_file()
+            item = {"path": str(path), "name": row.get("name", path.name), "present": present, "openedAt": row.get("openedAt")}
             if present:
                 try:
+                    self.workspace._file(str(manifest_path))
                     _, doc = project_store.load_project(path)
                     settings = doc.get("settings", {})
                     item.update({"width": settings.get("width"), "height": settings.get("height"), "fps": settings.get("fps")})
@@ -747,6 +755,7 @@ class ProjectService:
         if not path.is_dir():
             raise HeadlessMCPError("invalid_arguments", "project_open requires a project folder.")
         try:
+            self.workspace._file(str(path / project_store.PROJECT_FILENAME))
             project_path, document = project_store.load_project(path)
         except Exception as exc:
             raise HeadlessMCPError("invalid_arguments", "Folder does not contain a valid HyperFame project.") from exc
@@ -764,6 +773,7 @@ class ProjectService:
         session = self._session(raw_path)
         with self._lock:
             try:
+                self.workspace._file(str(session.path / project_store.PROJECT_FILENAME))
                 _, disk_document = project_store.load_project(session.path)
             except Exception as exc:
                 raise HeadlessMCPError("not_found", "Project file is missing or invalid.") from exc
@@ -864,7 +874,7 @@ class ProjectService:
     def remove_from_recent(self, raw_path: str, confirm: bool) -> dict[str, Any]:
         if confirm is not True:
             raise HeadlessMCPError("refused", "confirm:true is required after explicit approval.")
-        path = Path(raw_path).expanduser().absolute()
+        path = self.workspace.resolve(raw_path, allow_missing=True)
         key = self._key(path)
         rows = self._read_recents()
         match = next((row for row in rows if self._key(Path(row.get("path", ""))) == key), None)
@@ -966,6 +976,7 @@ class MediaService:
             safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", source.stem).strip("-.")[:64] or "media"
             stored_path = media_dir / f"{safe_name}_{digest[:12]}{source.suffix.lower()}"
             if stored_path.exists():
+                _is_regular_single_link(stored_path)
                 if not hmac.compare_digest(_sha256_file(stored_path), digest):
                     raise HeadlessMCPError("conflict", "A project media file already occupies the expected content-addressed path.")
             else:
