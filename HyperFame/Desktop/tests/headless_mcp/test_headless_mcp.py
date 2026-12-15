@@ -219,8 +219,26 @@ class HeadlessMCPTests(unittest.TestCase):
         self.assertEqual(len(second["entries"]), 3)
         self.assertNotEqual(first["entries"][0]["path"], second["entries"][0]["path"])
         with self.assertRaises(HeadlessMCPError):
-            self.call("filesystem_list", path=str(self.root / "not-same"), resume=True,
-                      limit=3, maxEntries=100, scanCursor=first["nextScanCursor"])
+            self.call("filesystem_list", path=str(self.root), resume=True,
+                      limit=3, maxEntries=100, scanCursor=first["nextScanCursor"] + "tampered")
+
+        inspect_first = self.call("filesystem_inspect", path=str(self.root), resume=True,
+                                  countsOnly=True, maxEntries=2)
+        self.assertTrue(inspect_first["partial"])
+        inspect_second = self.call("filesystem_inspect", path=str(self.root), resume=True,
+                                   countsOnly=True, maxEntries=2,
+                                   scanCursor=inspect_first["nextScanCursor"])
+        self.assertGreaterEqual(inspect_second["processedEntries"], inspect_first["processedEntries"])
+
+        search_first = self.call("filesystem_search", path=str(self.root), filename="item",
+                                 resume=True, limit=2, maxEntries=100)
+        self.assertEqual(len(search_first["matches"]), 2)
+        self.assertTrue(search_first["nextScanCursor"])
+        search_second = self.call("filesystem_search", path=str(self.root), filename="item",
+                                  resume=True, limit=2, maxEntries=100,
+                                  scanCursor=search_first["nextScanCursor"])
+        self.assertEqual(len(search_second["matches"]), 2)
+        self.assertNotEqual(search_first["matches"][0]["path"], search_second["matches"][0]["path"])
 
     def test_readiness_and_version_are_explicitly_headless(self):
         version = self.call("concat_version")
