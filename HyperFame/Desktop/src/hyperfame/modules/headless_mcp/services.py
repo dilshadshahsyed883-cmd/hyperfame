@@ -401,13 +401,15 @@ class WorkspaceService:
     def _cursor(self, action: str, path: Path, options: dict[str, Any], offset: int) -> str:
         payload = _canonical_json({"action": action, "path": str(path), "options": options, "offset": offset})
         signature = hmac.new(self._cursor_secret, payload, hashlib.sha256).digest()
-        return base64.urlsafe_b64encode(payload + b"." + signature).decode("ascii").rstrip("=")
+        encoded_payload = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+        encoded_signature = base64.urlsafe_b64encode(signature).decode("ascii").rstrip("=")
+        return encoded_payload + "." + encoded_signature
 
     def _read_cursor(self, token: str, action: str, path: Path, options: dict[str, Any]) -> int:
         try:
-            padded = token + "=" * (-len(token) % 4)
-            raw = base64.urlsafe_b64decode(padded.encode("ascii"))
-            payload, signature = raw.rsplit(b".", 1)
+            encoded_payload, encoded_signature = token.split(".", 1)
+            payload = base64.urlsafe_b64decode((encoded_payload + "=" * (-len(encoded_payload) % 4)).encode("ascii"))
+            signature = base64.urlsafe_b64decode((encoded_signature + "=" * (-len(encoded_signature) % 4)).encode("ascii"))
             expected = hmac.new(self._cursor_secret, payload, hashlib.sha256).digest()
             if not hmac.compare_digest(signature, expected):
                 raise ValueError("signature")
@@ -436,32 +438,63 @@ class WorkspaceService:
             if max_depth is not None and depth >= max_depth:
                 directories[:] = []
 
-    def list(self, raw_path: str, *, offset: int = 0, limit: int = 50) -> dict[str, Any]:
+    def list(self, raw_path: str, *, offset: int = 0, limit: int = 50, max_entries: int = 5000,
+             resume: bool = False, scan_cursor: str | None = None) -> dict[str, Any]:
         root = self.resolve(raw_path)
         if not root.is_dir():
             raise HeadlessMCPError("invalid_arguments", "filesystem_list requires a directory.")
-        if not 0 <= offset <= MAX_ENTRIES or not 1 <= limit <= MAX_PAGE:
-            raise HeadlessMCPError("invalid_arguments", "offset or limit exceeds the supported bounds.")
-        rows = []
-        total = 0
-        for child in sorted(root.iterdir(), key=lambda p: p.name.lower()):
-            if _is_reparse_or_symlink(child):
-                continue
-            total += 1
-            if offset <= total - 1 < offset + limit:
-                rows.append(self.metadata(str(child)))
-            if total >= MAX_ENTRIES:
-                break
-        return {"path": str(root), "entries": rows, "total": total, "offset": offset, "nextOffset": offset + len(rows) if offset + len(rows) < total else None}
+        if not 0 <= offset <= MAX_ENTRIES or not 1 <= limit <= MAX_PAGE or not 1 <= max_entries <= MAX_ENTRIES:
+            raise HeadlessMCPError("invalid_arguments", "offset, limit or maxEntries exceeds the supported bounds.")
+        if resume and offset:
+            raise HeadlessMCPError("invalid_arguments", "Use either offset pagination or continuation scanning, not both.")
+        options = {"maxEntries": max_entries}
+        scan_offset = 0
+        if scan_cursor:
+            if not resume:
+                raise HeadlessMCPError("invalid_arguments", "scanCursor requires resume:true.")
+            scan_offset = self._read_cursor(scan_cursor, "list", root, options)
+        elif not resume:
+            scan_offset = offset
+        rows: list[dict[str, Any]] = []
+        visited = 0
+        more = False
+        target = scan_offset + max_entries
+        try:
+            children = sorted(root.iterdir(), key=lambda p: p.name.lower())
+            for child in children:
+                if _is_reparse_or_symlink(child):
+                    continue
+                if visited >= target:
+                    more = True
+                    break
+                visited += 1
+                if visited > scan_offset and len(rows) < limit:
+                    rows.append(self.metadata(str(child)))
+                if len(rows) >= limit:
+                    # A page is complete; a continuation resumes after the last returned entry.
+                    more = visited < len(children)
+                    break
+        except OSError as exc:
+            raise HeadlessMCPError("not_found", "Directory could not be enumerated.") from exc
+        cursor = self._cursor("list", root, options, visited) if more and resume else None
+        return {
+            "path": str(root), "entries": rows, "total": visited,
+            "offset": offset if not resume else scan_offset,
+            "nextOffset": None if resume else (offset + len(rows) if more else None),
+            "partial": more, "nextScanCursor": cursor,
+        }
 
     def inspect(self, raw_path: str, *, max_depth: int | None = None, max_entries: int = 5000,
-                resume: bool = False, scan_cursor: str | None = None, counts_only: bool = False) -> dict[str, Any]:
+                offset: int = 0, limit: int = 50, resume: bool = False,
+                scan_cursor: str | None = None, counts_only: bool = False) -> dict[str, Any]:
         root = self.resolve(raw_path)
         if not root.is_dir():
             raise HeadlessMCPError("invalid_arguments", "filesystem_inspect requires a directory.")
-        if max_entries < 1 or max_entries > MAX_ENTRIES or (max_depth is not None and max_depth < 1):
+        if max_entries < 1 or max_entries > MAX_ENTRIES or (max_depth is not None and max_depth < 1) or not 0 <= offset <= MAX_ENTRIES or not 1 <= limit <= MAX_PAGE:
             raise HeadlessMCPError("invalid_arguments", "Invalid inspection bounds.")
-        options = {"maxDepth": max_depth, "maxEntries": max_entries, "countsOnly": counts_only}
+        if resume and offset:
+            raise HeadlessMCPError("invalid_arguments", "Use either offset pagination or continuation scanning, not both.")
+        options = {"maxDepth": max_depth, "maxEntries": max_entries, "countsOnly": counts_only, "limit": limit}
         offset = 0
         if scan_cursor:
             if not resume:
@@ -492,7 +525,7 @@ class WorkspaceService:
                     else:
                         skipped += 1
                         continue
-                    if not counts_only and processed > offset and len(entries) < MAX_PAGE:
+                    if not counts_only and processed > offset and len(entries) < limit:
                         entries.append(self.metadata(str(item)))
                 except OSError:
                     skipped += 1
@@ -678,8 +711,13 @@ class ProjectService:
             raise HeadlessMCPError("invalid_arguments", "Frame rate cannot exceed 240 fps.")
         folder_name = re.sub(r"[\\/:*?\"<>|\x00-\x1f]+", " ", title).strip(" .") or "Untitled Project"
         project_path = parent / folder_name
-        if project_path.exists():
-            raise HeadlessMCPError("conflict", "A folder already exists at the requested project location.")
+        try:
+            # Reserve the project directory exclusively before writing its manifest.
+            project_path.mkdir()
+        except FileExistsError as exc:
+            raise HeadlessMCPError("conflict", "A folder already exists at the requested project location.") from exc
+        except OSError as exc:
+            raise HeadlessMCPError("internal_error", "Unable to reserve the new project directory.") from exc
         try:
             document = project_store.create_project(project_path, title, width=width, height=height, fps=rate_num / rate_den)
             document["settings"]["rate_num"] = rate_num
