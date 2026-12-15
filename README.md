@@ -1,6 +1,6 @@
 # HyperFame Studio — Python Desktop Edition
 
-HyperFame Studio is being developed as a modular Windows desktop application. Work is committed directly to `main`.
+HyperFame Studio is being developed as a modular Windows desktop application. Development proceeds in isolated feature branches so parallel module work stays separated.
 
 ## Current source foundation
 
@@ -20,14 +20,14 @@ The initial Python application shell is now in the repository:
 - HyperFrames project check, preview, render and stop controls.
 - Windows launcher: `run.bat`.
 
-See [Implementation Status](docs/IMPLEMENTATION_STATUS.md) for what is present and what is still pending.
+The original AI Video Studio and PowerShell MCP are integrated as native packages. See [Implementation Status](docs/IMPLEMENTATION_STATUS.md) for current scope.
 
 ## Run the current Python shell
 
 Install Python and the base desktop dependency:
 
 ```powershell
-python -m pip install -r requirements.txt
+python -m pip install -r requirements.txt -r requirements-ai-video-studio.txt -r requirements-powershell-mcp.txt
 ```
 
 Launch from the repository root:

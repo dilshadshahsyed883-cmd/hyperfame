@@ -102,8 +102,8 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.home_project_status)
         layout.addWidget(
             QLabel(
-                "AI Video Studio, C Builder and PowerShell MCP are shown as "
-                "integration targets until their original source modules are ported."
+                "AI Video Studio production workflows and PowerShell MCP are integrated "
+                "from their original source packages. C Builder remains a separate migration module."
             )
         )
         layout.addStretch(1)

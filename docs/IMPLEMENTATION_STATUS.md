@@ -32,7 +32,7 @@ This status reflects committed source files, not a test or build report.
 - Full native HyperFame timeline/editor.
 - AI narration analysis and AI-assisted editorial planning (the current keyword planner is heuristic-only).
 
-The original source archives are required to port AI Video Studio and PowerShell MCP faithfully. The complete Scene Builder source is required for a faithful C Builder migration. Their navigation pages remain placeholders and must not be mistaken for completed features.
+The original AI Video Studio and PowerShell MCP source snapshot is retained under `source_import/AI_Video_Studio/` and integrated under `src/hyperfame/modules/ai_video_studio/`. The complete Scene Builder source is required for a faithful C Builder migration.
 
 ## HyperFrames dependency policy
 

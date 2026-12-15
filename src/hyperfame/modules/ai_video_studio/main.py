@@ -1,0 +1,1478 @@
+import sys
+import threading
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from PySide6.QtCore import Qt, QSize, QObject, QThread, Signal, QUrl, QProcess, QProcessEnvironment, QTimer
+from PySide6.QtGui import QFont, QAction
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton,
+    QVBoxLayout, QHBoxLayout, QGridLayout, QStackedWidget, QLineEdit,
+    QTextEdit, QFileDialog, QComboBox, QProgressBar, QTableWidget,
+    QTableWidgetItem, QHeaderView, QListWidget, QListWidgetItem,
+    QMessageBox, QSplitter, QScrollArea, QDialog, QDialogButtonBox, QFormLayout, QCheckBox
+)
+from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
+from PySide6.QtMultimediaWidgets import QVideoWidget
+
+APP_DIR = Path(__file__).resolve().parent
+
+from .services.secure_settings import load_groq_key, save_groq_key, load_settings, save_settings
+
+STYLE = """
+QMainWindow, QWidget { background: #101318; color: #E8ECF2; font-family: 'Segoe UI'; font-size: 10pt; }
+QLabel { background: transparent; }
+QFrame#Sidebar { background: #151A21; border-right: 1px solid #29313C; }
+QFrame#Topbar { background: #151A21; border-bottom: 1px solid #29313C; }
+QFrame#Panel { background: #171D26; border: 1px solid #293442; border-radius: 12px; }
+QLabel#Muted { color: #8995A5; }
+QLabel#PageTitle { font-size: 21pt; font-weight: 700; color: #F4F7FB; }
+QLabel#SectionTitle { font-size: 12pt; font-weight: 650; color: #F4F7FB; }
+QPushButton { background: #222B37; color: #E8ECF2; border: 1px solid #344253; border-radius: 8px; padding: 9px 13px; }
+QPushButton:hover { background: #2B3746; border-color: #55708F; }
+QPushButton#Primary { background: #3478F6; border: 1px solid #3478F6; color: white; font-weight: 650; }
+QPushButton#Primary:hover { background: #4B89FF; }
+QPushButton#Nav { text-align: left; padding: 12px 14px; background: transparent; border: 0; color: #AAB5C3; }
+QPushButton#Nav:checked { background: #24344A; color: #FFFFFF; border-left: 3px solid #4388FF; }
+QLineEdit, QTextEdit, QComboBox { background: #10151C; color: #E8ECF2; border: 1px solid #344253; border-radius: 8px; padding: 9px; selection-background-color: #3478F6; }
+QTextEdit { padding: 10px; }
+QComboBox QAbstractItemView { background: #171D26; color: #E8ECF2; selection-background-color: #3478F6; }
+QProgressBar { background: #252E3A; border: 0; border-radius: 5px; height: 9px; text-align: center; }
+QProgressBar::chunk { background: #3478F6; border-radius: 5px; }
+QTableWidget { background: #111720; border: 1px solid #293442; border-radius: 8px; gridline-color: #293442; }
+QHeaderView::section { background: #202936; color: #AEBAC8; padding: 8px; border: 0; }
+QListWidget { background: #111720; border: 1px solid #293442; border-radius: 8px; padding: 5px; }
+"""
+
+def label(text, object_name=None):
+    w = QLabel(text)
+    if object_name:
+        w.setObjectName(object_name)
+    return w
+
+def panel(title=None):
+    f = QFrame()
+    f.setObjectName("Panel")
+    lay = QVBoxLayout(f)
+    lay.setContentsMargins(16, 14, 16, 14)
+    lay.setSpacing(10)
+    if title:
+        lay.addWidget(label(title, "SectionTitle"))
+    return f, lay
+
+class RenderWorker(QObject):
+    progress = Signal(dict)
+    finished = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, project_folder, burn_subtitles=False, output_file=None):
+        super().__init__()
+        self.project_folder = project_folder
+        self.burn_subtitles = burn_subtitles
+        self.output_file = output_file
+
+    def run(self):
+        try:
+            from engines.video_renderer import render_project_video
+            result = render_project_video(
+                self.project_folder,
+                output_file=self.output_file,
+                burn_subtitles=self.burn_subtitles,
+                progress=lambda event: self.progress.emit(event),
+            )
+            self.finished.emit(result)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+
+class PipelineWorker(QObject):
+    progress = Signal(dict)
+    finished = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, project_folder, api_key, parallel_workers=3, clip_selection_percentage=60):
+        super().__init__()
+        self.project_folder = project_folder
+        self.api_key = api_key
+        self.parallel_workers = parallel_workers
+        self.clip_selection_percentage = clip_selection_percentage
+        self.cancel_event = threading.Event()
+
+    def cancel(self):
+        self.cancel_event.set()
+
+    def run(self):
+        try:
+            import json
+            from services.pipeline import run_media_pipeline
+            project = Path(self.project_folder)
+            config = json.loads((project / "project.json").read_text(encoding="utf-8"))
+            preview_output = project / "Exports" / ".pipeline_preview_pending.mp4"
+            result = run_media_pipeline(
+                project, config.get("youtube_links", []),
+                render_output_file=str(preview_output),
+                project_name=config.get("project_name") or project.name,
+                script=config.get("script", ""), voice=config.get("voice", ""),
+                groq_api_key=self.api_key, parallel_workers=self.parallel_workers,
+                clip_selection_percentage=self.clip_selection_percentage,
+                progress=lambda event: self.progress.emit(event),
+                cancel_event=self.cancel_event,
+            )
+            self.finished.emit(result)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.settings_data = load_settings()
+        self.mcp_settings = self.settings_data.get("powershell_mcp", {})
+        if not isinstance(self.mcp_settings, dict):
+            self.mcp_settings = {}
+        self.mcp_tunnel_process = QProcess(self)
+        self.mcp_tunnel_process.setProcessChannelMode(QProcess.MergedChannels)
+        self.mcp_tunnel_process.readyReadStandardOutput.connect(self._read_mcp_tunnel_output)
+        self.mcp_tunnel_process.started.connect(self._on_mcp_tunnel_started)
+        self.mcp_tunnel_process.finished.connect(self._on_mcp_tunnel_finished)
+        self.mcp_tunnel_process.errorOccurred.connect(self._on_mcp_tunnel_error)
+        self.mcp_doctor_process = QProcess(self)
+        self.mcp_doctor_process.setProcessChannelMode(QProcess.MergedChannels)
+        self.mcp_doctor_process.readyReadStandardOutput.connect(self._read_mcp_doctor_output)
+        self.mcp_doctor_process.started.connect(self._on_mcp_doctor_started)
+        self.mcp_doctor_process.finished.connect(self._on_mcp_doctor_finished)
+        self.mcp_doctor_process.errorOccurred.connect(self._on_mcp_doctor_error)
+        self.setWindowTitle("HyperFame Studio · AI Video + Windows Automation")
+        self.resize(1440, 900)
+        self.setMinimumSize(1120, 720)
+        root = QWidget()
+        outer = QHBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.setCentralWidget(root)
+
+        sidebar = QFrame()
+        sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(235)
+        sl = QVBoxLayout(sidebar)
+        sl.setContentsMargins(14, 20, 14, 18)
+        sl.setSpacing(8)
+        brand = QHBoxLayout()
+        mark = QLabel("✦")
+        mark.setStyleSheet("background:#3478F6;color:white;border-radius:9px;padding:8px;font-size:17pt;font-weight:700;")
+        brand.addWidget(mark)
+        btxt = QVBoxLayout()
+        btxt.addWidget(QLabel("HYPERFAME STUDIO"))
+        btxt.addWidget(label("VIDEO + WINDOWS AUTOMATION", "Muted"))
+        brand.addLayout(btxt)
+        brand.addStretch()
+        sl.addLayout(brand)
+        sl.addSpacing(28)
+        sl.addWidget(label("WORKSPACE", "Muted"))
+        self.nav_buttons = []
+        self.stack = QStackedWidget()
+        pages = [
+            ("▦   Overview", self.make_overview()),
+            ("＋   New Project", self.make_project()),
+            ("▤   Pipeline", self.make_pipeline()),
+            ("▥   Timeline", self.make_timeline()),
+            ("⚙   Settings", self.make_settings()),
+            ("⌘   Windows MCP", self.make_windows_mcp()),
+        ]
+        for i, (name, page) in enumerate(pages):
+            btn = QPushButton(name)
+            btn.setObjectName("Nav")
+            btn.setCheckable(True)
+            btn.clicked.connect(lambda checked=False, ix=i: self.navigate(ix))
+            sl.addWidget(btn)
+            self.nav_buttons.append(btn)
+            self.stack.addWidget(page)
+        sl.addStretch()
+        sl.addWidget(label("VERSION 0.2.0 · PYTHON + MCP", "Muted"))
+        outer.addWidget(sidebar)
+
+        content = QWidget()
+        cl = QVBoxLayout(content)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        top = QFrame()
+        top.setObjectName("Topbar")
+        tl = QHBoxLayout(top)
+        tl.setContentsMargins(24, 12, 24, 12)
+        tl.addWidget(label("HyperFame  /  Video Production + Windows MCP", "Muted"))
+        tl.addStretch()
+        tl.addWidget(label("●  LOCAL DESKTOP APP"))
+        cl.addWidget(top)
+        cl.addWidget(self.stack)
+        outer.addWidget(content, 1)
+        self.update_project_folder_from_name()
+        self.navigate(0)
+
+    def navigate(self, index):
+        self.stack.setCurrentIndex(index)
+        for i, b in enumerate(self.nav_buttons):
+            b.setChecked(i == index)
+
+    def page_shell(self, title, subtitle):
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(28, 25, 28, 28)
+        lay.setSpacing(18)
+        lay.addWidget(label(title, "PageTitle"))
+        lay.addWidget(label(subtitle, "Muted"))
+        return page, lay
+
+    def make_overview(self):
+        page, lay = self.page_shell("Production Overview", "Manage projects, monitor the editing pipeline and review output status.")
+        cards = QGridLayout()
+        metrics = [("ACTIVE PROJECTS", "0", "No projects running"), ("WORKERS", "4", "Ready for integration"), ("RENDER QUEUE", "0", "Nothing queued"), ("COMPLETED", "0", "No renders yet")]
+        for i, (head, value, foot) in enumerate(metrics):
+            p, pl = panel()
+            pl.addWidget(label(head, "Muted"))
+            v = QLabel(value); v.setStyleSheet("font-size:25pt;font-weight:700;")
+            pl.addWidget(v)
+            pl.addWidget(label(foot, "Muted"))
+            cards.addWidget(p, 0, i)
+        lay.addLayout(cards)
+        row = QHBoxLayout()
+        p, pl = panel("Quick start")
+        pl.addWidget(label("Create a project to begin preparing your video.", "Muted"))
+        start = QPushButton("＋  Create New Project"); start.setObjectName("Primary")
+        start.clicked.connect(lambda: self.navigate(1))
+        pl.addWidget(start, alignment=Qt.AlignLeft)
+        row.addWidget(p, 1)
+        p2, p2l = panel("System architecture")
+        for txt in ["Main Controller  →  Project Scanner / Ratio Studio / TTS / Transcription",
+                    "Media Preparation  →  Images / Short Video Clips",
+                    "Random Media Assembly  →  FFmpeg Renderer (no captions)",
+                    "Windows Automation  →  PowerShell MCP / Desktop / Browser / Tunnel"]:
+            p2l.addWidget(label("•  " + txt))
+        row.addWidget(p2, 2)
+        lay.addLayout(row)
+        p, pl = panel("Recent activity")
+        pl.addWidget(label("No activity yet. Your project events will appear here.", "Muted"))
+        lay.addWidget(p)
+        lay.addStretch()
+        return page
+
+    def make_project(self):
+        page, lay = self.page_shell("Create New Project", "Set up the source material and preferences for a new video.")
+        split = QSplitter(Qt.Horizontal)
+        left = QWidget(); ll = QVBoxLayout(left); ll.setContentsMargins(0,0,8,0); ll.setSpacing(12)
+        p, pl = panel("Project details")
+        self.project_name = QLineEdit("Untitled Video Project")
+        self.folder = QLineEdit()
+        self.folder.setPlaceholderText("Automatically detected project folder in Downloads")
+        self.folder.setReadOnly(False)
+        browse = QPushButton("Browse")
+        browse.clicked.connect(self.choose_folder)
+        folderrow = QHBoxLayout()
+        folderrow.addWidget(self.folder, 1)
+        folderrow.addWidget(browse)
+        pl.addWidget(label("Project name", "Muted")); pl.addWidget(self.project_name)
+        pl.addWidget(label("Project folder · auto-detected in Downloads", "Muted")); pl.addLayout(folderrow)
+        self.project_folder_status = label("A matching folder will be reused; otherwise a new folder will be created.", "Muted")
+        pl.addWidget(self.project_folder_status)
+        self.project_name.textChanged.connect(self.update_project_folder_from_name)
+        pl.addWidget(label("Video script", "Muted"))
+        self.script = QTextEdit(); self.script.setPlaceholderText("Paste your complete video script here...")
+        self.script.setMinimumHeight(170); pl.addWidget(self.script)
+        pl.addWidget(label("YouTube source links", "Muted"))
+        self.links = QTextEdit(); self.links.setPlaceholderText("Paste one YouTube URL per line...")
+        self.links.setMaximumHeight(105); pl.addWidget(self.links)
+        ll.addWidget(p)
+        right = QWidget(); rl = QVBoxLayout(right); rl.setContentsMargins(8,0,0,0); rl.setSpacing(12)
+        p2, p2l = panel("Voice & output")
+        self.voice = QComboBox(); self.voice.addItems(["Select an Edge TTS voice", "en-US-GuyNeural", "en-US-JennyNeural", "en-GB-RyanNeural", "en-GB-SoniaNeural"])
+        self.ratio = QComboBox(); self.ratio.addItems(["16:9 — YouTube landscape", "9:16 — Shorts / vertical", "1:1 — Square"])
+        self.quality = QComboBox(); self.quality.addItems(["1080p — Full HD", "1440p — QHD", "2160p — 4K"])
+        for title, widget in [("Voice selection", self.voice), ("Aspect ratio", self.ratio), ("Output resolution", self.quality)]:
+            p2l.addWidget(label(title, "Muted")); p2l.addWidget(widget)
+        rl.addWidget(p2)
+        p3, p3l = panel("First-run behavior")
+        p3l.addWidget(label("Production engines are integrated. Save the project setup before running the pipeline.", "Muted"))
+        p3l.addWidget(label("• No API keys required\n• No media is modified\n• No rendering is started\n• Project settings stay local", "Muted"))
+        rl.addWidget(p3); rl.addStretch()
+        split.addWidget(left); split.addWidget(right); split.setSizes([720, 380])
+        lay.addWidget(split, 1)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        capcut = QPushButton("Open Draft in CapCut")
+        capcut.clicked.connect(self.open_capcut_draft)
+        save = QPushButton("＋  Add to Queue"); save.setObjectName("Primary"); save.setToolTip("Save this project setup and add it to the Job Queue."); save.clicked.connect(self.save_project)
+        actions.addWidget(capcut)
+        actions.addWidget(save)
+        lay.addLayout(actions)
+        return page
+
+    def project_path_from_name(self):
+        name = re.sub(r'[<>:"/\\|?*]+', "_", self.project_name.text().strip()).strip(" .") or "Untitled Video Project"
+        downloads = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Downloads"
+        downloads.mkdir(parents=True, exist_ok=True)
+        # Windows folder matching is case-insensitive; normalize explicitly on every OS.
+        target = name.casefold()
+        for child in downloads.iterdir():
+            if child.is_dir() and child.name.casefold() == target:
+                return child
+        return downloads / name
+
+    def update_project_folder_from_name(self, *_args):
+        path = self.project_path_from_name()
+        self.folder.setText(str(path))
+        self.project_folder_status.setText("Existing matching folder found and will be reused." if path.exists() else "No matching folder found; it will be created when you add the project to the queue.")
+
+    def open_capcut_draft(self):
+        project = Path(self.folder.text().strip()).expanduser()
+        if not project.is_dir() or not (project / "project.json").is_file():
+            QMessageBox.information(self, "Save project first", "Click Add to Queue to save the project before creating its CapCut draft.")
+            return
+        try:
+            draft = project / "CapCut_Draft"
+            assets = draft / "Assets"
+            assets.mkdir(parents=True, exist_ok=True)
+            video_ext = {".mp4", ".mov", ".mkv", ".webm"}
+            image_ext = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+            media = []
+            image_root = project / "Ratio_Studio_Images"
+            if not image_root.is_dir() or not any(image_root.rglob("*")):
+                image_root = project / "Scanned_Images"
+            for root in (image_root, project / "media_clips"):
+                if root.is_dir():
+                    media.extend(f for f in root.rglob("*") if f.is_file() and f.suffix.lower() in video_ext | image_ext)
+            narration_dir = project / "Narration"
+            audio = next((f for f in narration_dir.rglob("*") if f.is_file() and f.suffix.lower() in {".mp3", ".wav", ".m4a"}), None) if narration_dir.is_dir() else None
+            materials, segments = [], []
+            cursor = 0.0
+            for idx, src in enumerate(media):
+                dest = assets / f"{idx+1:04d}_{src.name}"
+                if not dest.exists() or dest.stat().st_mtime < src.stat().st_mtime:
+                    shutil.copy2(src, dest)
+                is_video = dest.suffix.lower() in video_ext
+                duration = 3.0 if is_video else 3.0
+                materials.append({"id": f"material_{idx+1}", "type": "video" if is_video else "photo", "path": str(dest.resolve()), "duration": duration})
+                segments.append({"id": f"segment_{idx+1}", "material_id": f"material_{idx+1}", "target_timerange": {"start": int(cursor*1000000), "duration": int(duration*1000000)}})
+                cursor += duration
+            audio_materials, audio_segments = [], []
+            if audio:
+                audio_dest = assets / audio.name
+                if not audio_dest.exists() or audio_dest.stat().st_mtime < audio.stat().st_mtime:
+                    shutil.copy2(audio, audio_dest)
+                audio_materials.append({"id": "narration_1", "type": "audio", "path": str(audio_dest.resolve())})
+                audio_segments.append({"id": "audio_segment_1", "material_id": "narration_1", "target_timerange": {"start": 0, "duration": int(max(cursor, 1)*1000000)}})
+            content = {"draft_version": "1.0", "draft_name": project.name, "canvas_config": {"width": 1920, "height": 1080, "ratio": "original"}, "materials": {"videos": [m for m in materials if m["type"] == "video"], "photos": [m for m in materials if m["type"] == "photo"], "audios": audio_materials}, "tracks": [{"type": "video", "segments": segments}, {"type": "audio", "segments": audio_segments}]}
+            (draft / "draft_content.json").write_text(json.dumps(content, indent=2), encoding="utf-8")
+            (draft / "draft_meta_info.json").write_text(json.dumps({"draft_name": project.name, "draft_fold_path": str(draft.resolve()), "draft_materials": len(materials)+len(audio_materials)}, indent=2), encoding="utf-8")
+            local = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local")))
+            program_files = Path(os.environ.get("ProgramFiles", "C:/Program Files"))
+            candidates = [local / "CapCut/Apps/CapCut.exe", local / "Programs/CapCut/CapCut.exe",
+                          program_files / "CapCut/Apps/CapCut.exe", program_files / "CapCut/CapCut.exe"]
+            candidates.extend((local / "CapCut/Apps").glob("*/CapCut.exe") if (local / "CapCut/Apps").is_dir() else [])
+            exe = next((candidate for candidate in candidates if candidate.is_file()), None)
+            if exe:
+                subprocess.Popen([str(exe), str(draft)], close_fds=True)
+                QMessageBox.information(self, "CapCut draft created", f"Draft assets and timeline were created here:\n{draft}\n\nCapCut was launched. Draft compatibility can vary by CapCut version; if it does not import, open the draft folder in CapCut manually.")
+            else:
+                QMessageBox.warning(self, "CapCut not found", f"Draft created here:\n{draft}\n\nCapCut was not found in the standard Windows install locations. Install CapCut or open the draft folder manually. Draft format compatibility may vary by version.")
+        except Exception as exc:
+            QMessageBox.critical(self, "CapCut draft failed", str(exc))
+
+    def choose_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, "Choose project folder")
+        if folder:
+            self.folder.setText(folder)
+
+    def save_project(self):
+        if not self.folder.text().strip():
+            self.update_project_folder_from_name()
+        if not self.folder.text().strip():
+            QMessageBox.information(self, "Project folder required", "Enter a project name so its Downloads folder can be detected or created.")
+            return
+        from pathlib import Path
+        import json
+        path = Path(self.folder.text()).expanduser()
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            data = {
+                "project_name": self.project_name.text(),
+                "project_folder": str(path),
+                "script": self.script.toPlainText(),
+                "youtube_links": [x.strip() for x in self.links.toPlainText().splitlines() if x.strip()],
+                "voice": self.voice.currentText(),
+                "aspect_ratio": self.ratio.currentText(),
+                "resolution": self.quality.currentText(),
+                "status": "setup_saved"
+            }
+            (path / "project.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+            if hasattr(self, "pipeline_project_path"):
+                self.pipeline_project_path.setText(str(path.resolve()))
+            if hasattr(self, "render_project_path"):
+                self.render_project_path.setText(str(path.resolve()))
+            added = self.enqueue_project(path, data.get("project_name") or path.name)
+            message = "Project saved and added to the queue." if added else "Project saved; it was already in the queue."
+            QMessageBox.information(self, "Added to Queue", f"{message}\n\n{path}")
+            self.navigate(2)
+        except Exception as e:
+            QMessageBox.critical(self, "Save failed", str(e))
+
+    def enqueue_project(self, folder, project_name=None):
+        resolved = str(Path(folder).resolve())
+        if any(Path(job["folder"]).resolve() == Path(resolved) for job in self.queue_jobs):
+            return False
+        config_path = Path(resolved) / "project.json"
+        if not config_path.is_file():
+            return False
+        if not project_name:
+            try:
+                project_name = json.loads(config_path.read_text(encoding="utf-8")).get("project_name") or Path(resolved).name
+            except Exception:
+                project_name = Path(resolved).name
+        self.queue_jobs.append({"name": project_name, "folder": resolved, "status": "Queued", "progress": "0%"})
+        self.refresh_queue_table()
+        return True
+
+    def make_pipeline(self):
+        page, lay = self.page_shell("Job Queue", "Manage production jobs. Projects added from New Project appear here automatically.")
+        self.queue_jobs = []
+        self.queue_table = QTableWidget(0, 4)
+        self.queue_table.setHorizontalHeaderLabels(["Project", "Folder", "Status", "Progress"])
+        self.queue_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.queue_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.queue_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.queue_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        self.queue_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.queue_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        lay.addWidget(self.queue_table, 1)
+
+        actions = QHBoxLayout()
+        add = QPushButton("＋  Add Project to Queue")
+        add.setObjectName("Primary")
+        add.clicked.connect(self.add_queue_project)
+        remove = QPushButton("Remove Selected")
+        remove.clicked.connect(self.remove_queue_project)
+        self.queue_start_button = QPushButton("Start Queue")
+        self.queue_start_button.setObjectName("Primary")
+        self.queue_start_button.clicked.connect(self.start_queue)
+        view = QPushButton("View Pipeline  ↗")
+        view.clicked.connect(self.open_pipeline_dialog)
+        actions.addWidget(add)
+        actions.addWidget(remove)
+        actions.addStretch()
+        actions.addWidget(self.queue_start_button)
+        actions.addWidget(view)
+        lay.addLayout(actions)
+
+        self.queue_summary = label("0 jobs · Add a saved project folder to begin.", "Muted")
+        lay.addWidget(self.queue_summary)
+
+        # The detailed production pipeline lives in a separate modal window.
+        self.pipeline_dialog = QDialog(self)
+        self.pipeline_dialog.setWindowTitle("Production Pipeline")
+        self.pipeline_dialog.resize(850, 760)
+        dlg_layout = QVBoxLayout(self.pipeline_dialog)
+        dlg_layout.setContentsMargins(22, 20, 22, 20)
+        dlg_layout.setSpacing(12)
+        dlg_layout.addWidget(label("Production Pipeline", "PageTitle"))
+        self.pipeline_project_path = QLineEdit()
+        self.pipeline_project_path.setReadOnly(True)
+        self.pipeline_project_path.setPlaceholderText("No active project")
+        dlg_layout.addWidget(self.pipeline_project_path)
+        controls = QHBoxLayout()
+        self.pipeline_start_button = QPushButton("Start Production Pipeline")
+        self.pipeline_start_button.setObjectName("Primary")
+        self.pipeline_start_button.clicked.connect(self.start_pipeline)
+        self.pipeline_cancel_button = QPushButton("Cancel")
+        self.pipeline_cancel_button.setEnabled(False)
+        self.pipeline_cancel_button.clicked.connect(self.cancel_pipeline)
+        controls.addWidget(self.pipeline_start_button)
+        controls.addWidget(self.pipeline_cancel_button)
+        self.pipeline_overall_status = label("Ready · Select a queued project", "Muted")
+        controls.addWidget(self.pipeline_overall_status, 1)
+        dlg_layout.addLayout(controls)
+        self.pipeline_progress = QProgressBar()
+        self.pipeline_progress.setRange(0, 100)
+        self.pipeline_progress.setValue(0)
+        dlg_layout.addWidget(self.pipeline_progress)
+
+        self.pipeline_stage_labels = {}
+        stages = [
+            ("Project Scanner", "Discover and sequentially rename project images"),
+            ("Ratio Studio", "Process renamed images into the selected ratio output"),
+            ("Voice Generation", "Generate narration with the selected Edge TTS voice"),
+            ("Groq Transcription", "Transcribe narration only · no scene analysis"),
+            ("Clip Extraction", "Extract source clips · show the actual failure reason"),
+            ("Stage 07 – Random Media Assembly & Rendering", "Random images (2–5s) and video clips (maximum 3s), narration audio, no captions"),
+        ]
+        for index, (name, desc) in enumerate(stages, 1):
+            card, card_layout = panel()
+            row = QHBoxLayout()
+            number = label(f"{index:02d}")
+            number.setStyleSheet("color:#6EA2FF;font-weight:700;font-size:14pt;")
+            row.addWidget(number)
+            row.addWidget(label(name, "SectionTitle"))
+            row.addStretch()
+            status = label("Waiting", "Muted")
+            row.addWidget(status)
+            card_layout.addLayout(row)
+            card_layout.addWidget(label(desc, "Muted"))
+            dlg_layout.addWidget(card)
+            self.pipeline_stage_labels[name] = status
+        workers_panel, workers_layout = panel("Worker activity")
+        self.pipeline_worker_activity = label(
+            "Stages 01–03 prepare manually supplied project images; Stage 04 creates narration; Stage 05 transcribes only; Stage 06 extracts clips; Stage 07 assembles and renders without captions.", "Muted")
+        self.pipeline_worker_activity.setWordWrap(True)
+        workers_layout.addWidget(self.pipeline_worker_activity)
+        dlg_layout.addWidget(workers_panel)
+        close = QPushButton("Close")
+        close.clicked.connect(self.pipeline_dialog.hide)
+        dlg_layout.addWidget(close, alignment=Qt.AlignRight)
+        return page
+
+    def add_queue_project(self):
+        folder = QFileDialog.getExistingDirectory(self, "Add saved project to queue")
+        if not folder:
+            return
+        config_path = Path(folder) / "project.json"
+        if not config_path.is_file():
+            QMessageBox.warning(self, "Invalid project", "The selected folder does not contain project.json.")
+            return
+        try:
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            QMessageBox.critical(self, "Invalid project", str(exc))
+            return
+        if not self.enqueue_project(folder, config.get("project_name") or Path(folder).name):
+            QMessageBox.information(self, "Already queued", "This project is already in the queue.")
+
+    def refresh_queue_table(self):
+        self.queue_table.setRowCount(len(self.queue_jobs))
+        for row, job in enumerate(self.queue_jobs):
+            for col, value in enumerate((job["name"], job["folder"], job["status"], job["progress"])):
+                self.queue_table.setItem(row, col, QTableWidgetItem(str(value)))
+        queued = sum(j["status"] == "Queued" for j in self.queue_jobs)
+        running = sum(j["status"] == "Running" for j in self.queue_jobs)
+        done = sum(j["status"] == "Completed" for j in self.queue_jobs)
+        failed = sum(j["status"] == "Failed" for j in self.queue_jobs)
+        self.queue_summary.setText(f"{len(self.queue_jobs)} jobs · {queued} queued · {running} running · {done} completed · {failed} failed")
+
+    def remove_queue_project(self):
+        row = self.queue_table.currentRow()
+        if row < 0 or row >= len(self.queue_jobs):
+            return
+        if self.queue_jobs[row]["status"] == "Running":
+            QMessageBox.warning(self, "Job running", "Cancel the active pipeline before removing this job.")
+            return
+        self.queue_jobs.pop(row)
+        self.refresh_queue_table()
+
+    def start_queue(self):
+        if getattr(self, "queue_running", False):
+            return
+        row = self.queue_table.currentRow()
+        if row >= 0 and row < len(self.queue_jobs) and self.queue_jobs[row]["status"] == "Queued":
+            self.queue_next_index = row
+        else:
+            self.queue_next_index = next((i for i, j in enumerate(self.queue_jobs) if j["status"] == "Queued"), None)
+        if self.queue_next_index is None:
+            QMessageBox.information(self, "Queue empty", "There are no queued jobs to run.")
+            return
+        self.queue_running = True
+        self.run_next_queue_job()
+
+    def run_next_queue_job(self):
+        if self.queue_next_index is None:
+            self.queue_running = False
+            self.queue_start_button.setEnabled(True)
+            self.refresh_queue_table()
+            return
+        index = self.queue_next_index
+        while index < len(self.queue_jobs) and self.queue_jobs[index]["status"] != "Queued":
+            index += 1
+        if index >= len(self.queue_jobs):
+            self.queue_running = False
+            self.queue_start_button.setEnabled(True)
+            self.refresh_queue_table()
+            return
+        self.queue_next_index = index
+        self.active_queue_index = index
+        job = self.queue_jobs[index]
+        job["status"] = "Running"
+        self.pipeline_project_path.setText(job["folder"])
+        self.refresh_queue_table()
+        self.open_pipeline_dialog()
+        self.start_pipeline()
+
+    def open_pipeline_dialog(self):
+        self.pipeline_dialog.show()
+        self.pipeline_dialog.raise_()
+        self.pipeline_dialog.activateWindow()
+
+    def choose_pipeline_project(self):
+        self.add_queue_project()
+
+    def start_pipeline(self):
+        project = self.pipeline_project_path.text().strip()
+        if not project or not Path(project).is_dir():
+            QMessageBox.warning(self, "Project folder required", "Choose the project folder that contains project.json.")
+            return
+        config_path = Path(project) / "project.json"
+        if not config_path.is_file():
+            QMessageBox.warning(self, "Project not saved", "Save Project Setup before starting the pipeline.")
+            return
+        try:
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            QMessageBox.critical(self, "Invalid project", str(exc))
+            return
+        if not str(config.get("script", "")).strip():
+            QMessageBox.warning(self, "Script required", "Add a video script and save the project setup first.")
+            return
+        if not str(config.get("voice", "")).strip() or str(config.get("voice", "")).lower().startswith("select"):
+            QMessageBox.warning(self, "Voice required", "Choose an Edge TTS voice and save the project setup first.")
+            return
+        if not load_groq_key():
+            QMessageBox.warning(self, "Groq API key required", "Configure your Groq API key in Settings before running the pipeline.")
+            return
+        self.pipeline_progress.setValue(0)
+        for status in self.pipeline_stage_labels.values():
+            status.setText("Waiting")
+            status.setStyleSheet("")
+        self.pipeline_overall_status.setText("Starting production pipeline...")
+        self.current_pipeline_stage = None
+        self.pipeline_start_button.setEnabled(False)
+        self.pipeline_cancel_button.setEnabled(True)
+        self.pipeline_thread = QThread(self)
+        self.pipeline_worker = PipelineWorker(
+            project, load_groq_key(), int(self.settings_data.get("parallel_workers", 3)),
+            int(self.settings_data.get("clip_selection_percentage", 60))
+        )
+        self.pipeline_worker.moveToThread(self.pipeline_thread)
+        self.pipeline_thread.started.connect(self.pipeline_worker.run)
+        self.pipeline_worker.progress.connect(self.on_pipeline_progress)
+        self.pipeline_worker.finished.connect(self.on_pipeline_finished)
+        self.pipeline_worker.failed.connect(self.on_pipeline_failed)
+        self.pipeline_worker.finished.connect(self.pipeline_thread.quit)
+        self.pipeline_worker.failed.connect(self.pipeline_thread.quit)
+        self.pipeline_thread.finished.connect(self.pipeline_worker.deleteLater)
+        self.pipeline_thread.finished.connect(self.pipeline_thread.deleteLater)
+        self.pipeline_thread.start()
+
+    def cancel_pipeline(self):
+        if hasattr(self, "pipeline_worker"):
+            self.pipeline_worker.cancel()
+            self.pipeline_overall_status.setText("Cancellation requested...")
+            self.pipeline_cancel_button.setEnabled(False)
+
+    def on_pipeline_progress(self, event):
+        stage = str(event.get("stage", "Pipeline"))
+        self.current_pipeline_stage = stage
+        status = str(event.get("status", "Running")).replace("_", " ").title()
+        label_widget = self.pipeline_stage_labels.get(stage)
+        if label_widget:
+            label_widget.setText(status)
+            label_widget.setStyleSheet("color:#71D6A0;" if status in ("Completed", "Already Downloaded", "Skipped") else "color:#6EA2FF;")
+        done, total = event.get("done"), event.get("total")
+        if isinstance(done, (int, float)) and isinstance(total, (int, float)) and total > 0:
+            self.pipeline_progress.setRange(0, 100)
+            self.pipeline_progress.setValue(max(0, min(99, int(done * 100 / total))))
+        if stage in ("Clip Extraction", "Media JSON"):
+            detail = event.get('error') or event.get('message') or event.get('title') or event.get('status') or 'Processing YouTube clips'
+            self.pipeline_worker_activity.setText(f"Clip extraction · {detail}")
+        self.pipeline_overall_status.setText(f"{stage} · {status}")
+        if hasattr(self, "active_queue_index") and self.active_queue_index < len(self.queue_jobs):
+            if isinstance(done, (int, float)) and isinstance(total, (int, float)) and total > 0:
+                self.queue_jobs[self.active_queue_index]["progress"] = f"{int(done * 100 / total)}%"
+            self.refresh_queue_table()
+
+    def on_pipeline_finished(self, result):
+        self.pipeline_start_button.setEnabled(True)
+        self.pipeline_cancel_button.setEnabled(False)
+        self.pipeline_progress.setRange(0, 100)
+        self.pipeline_progress.setValue(100)
+        for stage, status in self.pipeline_stage_labels.items():
+            if status.text() not in ("Skipped", "Completed", "Already Downloaded"):
+                status.setText("Completed")
+                status.setStyleSheet("color:#71D6A0;")
+        render = result.get("timeline_and_render") or {}
+        preview_file = Path(render.get("output_file", ""))
+        if not preview_file.is_file():
+            self.on_pipeline_failed(f"Preview render was not created: {preview_file}")
+            return
+        final_file = preview_file.parent / "final_video.mp4"
+        self.pipeline_overall_status.setText("Preview ready · waiting for export confirmation")
+        clip_report = result.get("clip_extraction") or {}
+        failures = clip_report.get("failures") or []
+        if failures:
+            details = " | ".join(str(item.get("reason") or item) for item in failures[:3])
+            self.pipeline_worker_activity.setText("Preview ready; some source clips failed: " + details)
+        else:
+            self.pipeline_worker_activity.setText("Review the complete video before confirming export. Captions and subtitles are disabled.")
+
+        def completed(accepted, exported_path=None):
+            if hasattr(self, "active_queue_index") and self.active_queue_index < len(self.queue_jobs):
+                job = self.queue_jobs[self.active_queue_index]
+                job["status"] = "Completed" if accepted else "Cancelled"
+                job["progress"] = "100%" if accepted else "Preview cancelled"
+                self.refresh_queue_table()
+                self.queue_next_index = self.active_queue_index + 1
+                self.run_next_queue_job()
+            elif accepted:
+                QMessageBox.information(self, "Production complete", f"Final MP4 exported successfully:\n{exported_path}")
+            else:
+                self.pipeline_overall_status.setText("Preview closed · export cancelled")
+
+        self.open_export_preview(render, preview_file, final_file, completed)
+
+    def on_pipeline_failed(self, error):
+        self.pipeline_start_button.setEnabled(True)
+        self.pipeline_cancel_button.setEnabled(False)
+        failed_label = self.pipeline_stage_labels.get(getattr(self, "current_pipeline_stage", None))
+        if failed_label:
+            failed_label.setText("Failed / Cancelled")
+            failed_label.setStyleSheet("color:#E6B566;")
+        self.pipeline_overall_status.setText("Pipeline failed or was cancelled · See error details")
+        if hasattr(self, "active_queue_index") and self.active_queue_index < len(self.queue_jobs):
+            self.queue_jobs[self.active_queue_index]["status"] = "Failed"
+            self.refresh_queue_table()
+            self.queue_next_index = self.active_queue_index + 1
+            self.run_next_queue_job()
+        else:
+            QMessageBox.critical(self, "Pipeline failed", error)
+
+    def make_timeline(self):
+        page, lay = self.page_shell("Timeline & Export", "Build the final MP4 from randomly selected images, short clips and narration. Captions are disabled.")
+        p, pl = panel("Master timeline")
+        header = QHBoxLayout()
+        header.addWidget(label("VIDEO / AUDIO TRACKS", "Muted")); header.addStretch()
+        pl.addLayout(header)
+        table = QTableWidget(2, 5)
+        table.setHorizontalHeaderLabels(["Track", "Source", "Timing", "Role", "Status"])
+        rows = [
+            ("V1 · Visuals", "Random images and extracted video clips", "Images 2–5s · clips ≤3s", "Main picture", "Auto-built"),
+            ("A1 · Audio", "Narration/narration.mp3", "Full narration", "Main audio", "Required"),
+        ]
+        for r, vals in enumerate(rows):
+            for c, val in enumerate(vals): table.setItem(r, c, QTableWidgetItem(val))
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        table.verticalHeader().setVisible(False)
+        table.setMinimumHeight(235)
+        pl.addWidget(table)
+        lay.addWidget(p)
+
+        p2, p2l = panel("Final video export")
+        project_row = QHBoxLayout()
+        self.render_project_path = QLineEdit()
+        self.render_project_path.setPlaceholderText("Select the project folder containing Analysis, Narration and media_clips...")
+        if hasattr(self, 'folder') and self.folder.text().strip():
+            self.render_project_path.setText(self.folder.text().strip())
+        choose = QPushButton("Browse")
+        choose.clicked.connect(self.choose_render_project)
+        project_row.addWidget(self.render_project_path, 1); project_row.addWidget(choose)
+        p2l.addWidget(label("Project folder", "Muted")); p2l.addLayout(project_row)
+        controls = QHBoxLayout()
+        self.render_button = QPushButton("Preview & Export")
+        self.render_button.setObjectName("Primary")
+        self.render_button.clicked.connect(self.start_render)
+        controls.addWidget(self.render_button)
+        self.render_status = label("Ready to export", "Muted")
+        controls.addWidget(self.render_status, 1)
+        p2l.addLayout(controls)
+        self.render_progress = QProgressBar(); self.render_progress.setRange(0, 100); self.render_progress.setValue(0)
+        p2l.addWidget(self.render_progress)
+        self.render_output_label = label("Output: Exports/final_video.mp4", "Muted")
+        p2l.addWidget(self.render_output_label)
+        lay.addWidget(p2)
+        lay.addStretch()
+        return page
+
+    def choose_render_project(self):
+        folder = QFileDialog.getExistingDirectory(self, "Choose project folder", self.render_project_path.text().strip())
+        if folder:
+            self.render_project_path.setText(folder)
+
+    def start_render(self):
+        project = self.render_project_path.text().strip()
+        if not project or not Path(project).is_dir():
+            QMessageBox.warning(self, "Project folder required", "Choose a valid project folder first.")
+            return
+        self.render_button.setEnabled(False)
+        self.render_progress.setRange(0, 0)
+        self.render_status.setText("Preparing FFmpeg export...")
+        self.render_thread = QThread(self)
+        self.preview_output = str(Path(project) / "Exports" / ".preview_pending.mp4")
+        self.render_worker = RenderWorker(project, False, self.preview_output)
+        self.render_worker.moveToThread(self.render_thread)
+        self.render_thread.started.connect(self.render_worker.run)
+        self.render_worker.progress.connect(self.on_render_progress)
+        self.render_worker.finished.connect(self.on_render_finished)
+        self.render_worker.failed.connect(self.on_render_failed)
+        self.render_worker.finished.connect(self.render_thread.quit)
+        self.render_worker.failed.connect(self.render_thread.quit)
+        self.render_thread.finished.connect(self.render_worker.deleteLater)
+        self.render_thread.finished.connect(self.render_thread.deleteLater)
+        self.render_thread.start()
+
+    def on_render_progress(self, event):
+        stage = str(event.get("stage", "Rendering"))
+        self.render_status.setText(stage)
+        done, total = event.get("done"), event.get("total")
+        if isinstance(done, (int, float)) and isinstance(total, (int, float)) and total > 0:
+            self.render_progress.setRange(0, 100)
+            self.render_progress.setValue(max(0, min(100, int(done * 100 / total))))
+
+    def on_render_finished(self, result):
+        self.render_button.setEnabled(True)
+        self.render_progress.setRange(0, 100); self.render_progress.setValue(100)
+        preview_file = Path(result.get("output_file", self.preview_output))
+        final_file = preview_file.parent / "final_video.mp4"
+
+        def completed(accepted, exported_path=None):
+            if accepted:
+                self.render_output_label.setText("Output: " + str(exported_path))
+                self.render_status.setText("Export completed")
+                QMessageBox.information(self, "Video exported", f"Final MP4 saved:\n{exported_path}\n\nDuration: {result.get('duration_seconds', 0):.1f} seconds")
+            else:
+                self.render_status.setText("Preview closed · export cancelled")
+        self.open_export_preview(result, preview_file, final_file, completed)
+
+    def open_export_preview(self, result, preview_file, final_file, completion=None):
+        preview_file = Path(preview_file)
+        final_file = Path(final_file)
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Preview before export")
+        dialog.resize(980, 640)
+        layout = QVBoxLayout(dialog)
+        video = QVideoWidget()
+        video.setMinimumSize(850, 470)
+        layout.addWidget(video, 1)
+        controls = QHBoxLayout()
+        player = QMediaPlayer(dialog)
+        audio = QAudioOutput(dialog)
+        player.setAudioOutput(audio)
+        player.setVideoOutput(video)
+        player.setSource(QUrl.fromLocalFile(str(preview_file.resolve())))
+        play = QPushButton("Play")
+        play.clicked.connect(lambda: player.play() if player.playbackState() != QMediaPlayer.PlayingState else player.pause())
+        controls.addWidget(play)
+        player.playbackStateChanged.connect(lambda state: play.setText("Pause" if state == QMediaPlayer.PlayingState else "Play"))
+        controls.addStretch()
+        cancel = QPushButton("Close · Don't Export")
+        confirm = QPushButton("Confirm & Export MP4")
+        confirm.setObjectName("Primary")
+        controls.addWidget(cancel); controls.addWidget(confirm)
+        layout.addLayout(controls)
+        info = label("Review the complete video. The final MP4 is saved only after you confirm.", "Muted")
+        layout.addWidget(info)
+        player.errorOccurred.connect(lambda _error, message: info.setText("Preview playback error: " + str(message)))
+
+        outcome = {"accepted": False, "path": None}
+        def discard():
+            player.stop()
+            dialog.reject()
+        def accept_export():
+            try:
+                player.stop()
+                final_file.parent.mkdir(parents=True, exist_ok=True)
+                if final_file.exists(): final_file.unlink()
+                preview_file.replace(final_file)
+                manifest = final_file.parent / "render_manifest.json"
+                if manifest.is_file():
+                    data = json.loads(manifest.read_text(encoding="utf-8"))
+                    data["output_file"] = str(final_file)
+                    manifest.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                result["output_file"] = str(final_file)
+                outcome["accepted"] = True
+                outcome["path"] = str(final_file)
+                dialog.accept()
+            except Exception as exc:
+                QMessageBox.critical(dialog, "Export failed", str(exc))
+        cancel.clicked.connect(discard)
+        confirm.clicked.connect(accept_export)
+        def cleanup_preview(code):
+            player.stop()
+            if code != QDialog.Accepted:
+                try: preview_file.unlink(missing_ok=True)
+                except Exception: pass
+            if completion:
+                completion(outcome["accepted"], outcome["path"])
+        dialog.finished.connect(cleanup_preview)
+        self.render_status.setText("Preview ready · waiting for export confirmation") if hasattr(self, "render_status") else None
+        dialog.exec()
+
+    def on_render_failed(self, error):
+        self.render_button.setEnabled(True)
+        try: Path(getattr(self, "preview_output", "")).unlink(missing_ok=True)
+        except Exception: pass
+        self.render_progress.setRange(0, 100); self.render_progress.setValue(0)
+        self.render_status.setText("Export failed")
+        QMessageBox.critical(self, "Render failed", error)
+
+    def refresh_engine_status(self):
+        from services.diagnostics import get_engine_diagnostics
+        workers = int(self.worker_count.currentData()) if hasattr(self, "worker_count") else int(self.settings_data.get("parallel_workers", 3))
+        diagnostics = get_engine_diagnostics(load_groq_key(), workers)
+        for item in diagnostics:
+            status_label = self.engine_status_labels.get(item["name"])
+            detail_label = self.engine_detail_labels.get(item["name"])
+            if status_label:
+                status_label.setText(("●  " if item["ok"] else "○  ") + item["status"])
+                status_label.setStyleSheet("color:#71D6A0;" if item["ok"] else "color:#E6B566;")
+            if detail_label:
+                detail_label.setText(item["detail"])
+                detail_label.setToolTip(item["detail"])
+
+    def save_worker_setting(self, value):
+        self.settings_data["parallel_workers"] = int(value)
+        save_settings(self.settings_data)
+        self.refresh_engine_status()
+
+    def save_clip_selection_setting(self, value):
+        self.settings_data["clip_selection_percentage"] = int(value)
+        save_settings(self.settings_data)
+
+    def make_settings(self):
+        page, lay = self.page_shell("Settings", "Application preferences and live engine checks.")
+
+        # Compact application information: retain the original card-based layout.
+        app_panel, app_layout = panel("Application")
+        info_row = QHBoxLayout()
+        info_left = QVBoxLayout()
+        info_left.setSpacing(3)
+        info_left.addWidget(label("Application mode", "Muted"))
+        info_left.addWidget(label("Local desktop application · production engines integrated"))
+        info_right = QVBoxLayout()
+        info_right.setSpacing(3)
+        info_right.addWidget(label("Project configuration", "Muted"))
+        info_right.addWidget(label("Saved as project.json inside each project folder"))
+        info_row.addLayout(info_left, 1)
+        info_row.addLayout(info_right, 1)
+        app_layout.addLayout(info_row)
+        lay.addWidget(app_panel)
+
+        status_panel, status_layout = panel("Engine integration status")
+        self.engine_status_labels = {}
+        self.engine_detail_labels = {}
+        engine_names = [
+            "Project Scanner", "Ratio Studio", "Edge TTS", "Groq API",
+            "Parallel Workers", "JSON Timeline Builder", "FFmpeg Renderer"
+        ]
+        for index, name in enumerate(engine_names):
+            row_widget = QWidget()
+            row_widget.setStyleSheet("background: transparent;")
+            row = QHBoxLayout(row_widget)
+            row.setContentsMargins(0, 2, 0, 2)
+            row.setSpacing(12)
+            name_label = label(name, "SectionTitle")
+            name_label.setMinimumWidth(185)
+            name_label.setMaximumWidth(205)
+            detail = label("Checking...", "Muted")
+            detail.setWordWrap(False)
+            status = label("Checking...", "Muted")
+            status.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            status.setMinimumWidth(185)
+            row.addWidget(name_label)
+            row.addWidget(detail, 1)
+            row.addWidget(status)
+            status_layout.addWidget(row_widget)
+            self.engine_status_labels[name] = status
+            self.engine_detail_labels[name] = detail
+
+        # Worker controls stay inside the status card instead of creating a tall extra card.
+        controls = QHBoxLayout()
+        controls.setContentsMargins(0, 6, 0, 0)
+        controls.addWidget(label("Clip workers", "Muted"))
+        self.worker_count = QComboBox()
+        for count in range(1, 7):
+            self.worker_count.addItem(f"{count} worker" + ("" if count == 1 else "s"), count)
+        saved_workers = max(1, min(6, int(self.settings_data.get("parallel_workers", 3))))
+        self.worker_count.setCurrentIndex(saved_workers - 1)
+        self.worker_count.currentIndexChanged.connect(lambda _index: self.save_worker_setting(self.worker_count.currentData()))
+        self.worker_count.setMaximumWidth(125)
+        controls.addWidget(self.worker_count)
+        controls.addWidget(label("Clip selection", "Muted"))
+        self.clip_selection_percentage = QComboBox()
+        for percentage in range(10, 101, 5):
+            self.clip_selection_percentage.addItem(f"{percentage}%", percentage)
+        saved_percentage = max(10, min(100, int(self.settings_data.get("clip_selection_percentage", 60))))
+        self.clip_selection_percentage.setCurrentIndex((saved_percentage - 10) // 5)
+        self.clip_selection_percentage.currentIndexChanged.connect(
+            lambda _index: self.save_clip_selection_setting(self.clip_selection_percentage.currentData())
+        )
+        self.clip_selection_percentage.setMaximumWidth(100)
+        controls.addWidget(self.clip_selection_percentage)
+        controls.addWidget(label("Auto clip count from script length; percentage controls target coverage.", "Muted"), 1)
+        refresh = QPushButton("Refresh checks")
+        refresh.clicked.connect(self.refresh_engine_status)
+        controls.addWidget(refresh)
+        configure = QPushButton("Configure API Key")
+        configure.setObjectName("Primary")
+        configure.clicked.connect(self.open_groq_settings)
+        controls.addWidget(configure)
+        status_layout.addLayout(controls)
+        status_layout.addWidget(label("Groq key storage uses Windows DPAPI. A saved key is not connection-tested until an API request succeeds.", "Muted"))
+        lay.addWidget(status_panel)
+        lay.addStretch()
+        self.refresh_engine_status()
+        return page
+
+
+    def make_windows_mcp(self):
+        page, lay = self.page_shell(
+            "Windows MCP & Automation",
+            "PowerShell, desktop control, browser automation, diagnostics and secure tunnel controls in the same studio."
+        )
+
+        local_panel, local_layout = panel("Local MCP server")
+        local_layout.addWidget(label(
+            "The MCP server runs through the connected host (Codex/compatible MCP client) using STDIO. "
+            "This studio tests and registers it; it does not auto-start it.", "Muted"
+        ))
+        server_row = QHBoxLayout()
+        server_row.addWidget(label("Server name", "Muted"))
+        self.mcp_server_name_input = QLineEdit("powershell")
+        self.mcp_server_name_input.setMaximumWidth(180)
+        server_row.addWidget(self.mcp_server_name_input)
+        server_row.addWidget(label("Python", "Muted"))
+        server_row.addWidget(label(sys.executable, "Muted"), 1)
+        local_layout.addLayout(server_row)
+        config_path = Path.home() / ".codex" / "config.toml"
+        self.mcp_config_path_label = label(f"Codex config: {config_path}", "Muted")
+        self.mcp_config_path_label.setWordWrap(True)
+        local_layout.addWidget(self.mcp_config_path_label)
+        local_actions = QHBoxLayout()
+        detect = QPushButton("Detect environment")
+        detect.clicked.connect(self._detect_mcp_environment)
+        test = QPushButton("Test MCP server")
+        test.clicked.connect(self._test_mcp_server)
+        register = QPushButton("Register in Codex")
+        register.setObjectName("Primary")
+        register.clicked.connect(self._register_mcp_server)
+        local_actions.addWidget(detect)
+        local_actions.addWidget(test)
+        local_actions.addStretch()
+        local_actions.addWidget(register)
+        local_layout.addLayout(local_actions)
+        self.mcp_server_status_label = label("Status: Not tested", "Muted")
+        local_layout.addWidget(self.mcp_server_status_label)
+        lay.addWidget(local_panel)
+
+        tunnel_panel, tunnel_layout = panel("Authenticated web tunnel")
+        tunnel_layout.addWidget(label(
+            "Optional: connect the local MCP server to ChatGPT Web through your authenticated outbound tunnel. "
+            "The tunnel stays stopped until you press Start.", "Muted"
+        ))
+        self.tunnel_exe_input = QLineEdit(self.mcp_settings.get("tunnel_exe") or "")
+        self.tunnel_exe_input.setPlaceholderText("Path to tunnel-client.exe")
+        exe_row = QHBoxLayout()
+        exe_row.addWidget(label("Tunnel client", "Muted"))
+        exe_row.addWidget(self.tunnel_exe_input, 1)
+        browse_exe = QPushButton("Browse")
+        browse_exe.clicked.connect(self._browse_mcp_tunnel_exe)
+        exe_row.addWidget(browse_exe)
+        tunnel_layout.addLayout(exe_row)
+
+        profile_row = QHBoxLayout()
+        profile_row.addWidget(label("Profile", "Muted"))
+        self.tunnel_profile_input = QLineEdit(self.mcp_settings.get("profile", "powershell-win"))
+        self.tunnel_profile_input.setMaximumWidth(220)
+        profile_row.addWidget(self.tunnel_profile_input)
+        profile_row.addWidget(label("Runtime API key", "Muted"))
+        self.tunnel_api_key_input = QLineEdit()
+        self.tunnel_api_key_input.setEchoMode(QLineEdit.Password)
+        self.tunnel_api_key_input.setPlaceholderText("Enter key or use saved DPAPI key")
+        profile_row.addWidget(self.tunnel_api_key_input, 1)
+        tunnel_layout.addLayout(profile_row)
+
+        key_row = QHBoxLayout()
+        self.tunnel_remember_key = QCheckBox("Remember API key securely on this PC (Windows DPAPI)")
+        self.tunnel_remember_key.setChecked(bool(self.mcp_settings.get("remember_key", True)))
+        key_row.addWidget(self.tunnel_remember_key, 1)
+        save_key = QPushButton("Save Key")
+        save_key.clicked.connect(self._save_mcp_api_key)
+        forget_key = QPushButton("Forget Saved Key")
+        forget_key.clicked.connect(self._forget_mcp_api_key)
+        key_row.addWidget(save_key)
+        key_row.addWidget(forget_key)
+        tunnel_layout.addLayout(key_row)
+        from services.powershell_mcp_control import saved_api_key_exists
+        self.mcp_saved_key_label = label(
+            "Encrypted DPAPI key found." if saved_api_key_exists() else "No saved Runtime API key.", "Muted"
+        )
+        tunnel_layout.addWidget(self.mcp_saved_key_label)
+
+        tunnel_actions = QHBoxLayout()
+        self.mcp_start_tunnel_button = QPushButton("Start Tunnel")
+        self.mcp_start_tunnel_button.setObjectName("Primary")
+        self.mcp_start_tunnel_button.clicked.connect(self._start_mcp_tunnel)
+        self.mcp_stop_tunnel_button = QPushButton("Stop Tunnel")
+        self.mcp_stop_tunnel_button.clicked.connect(self._stop_mcp_tunnel)
+        self.mcp_doctor_button = QPushButton("Run Doctor")
+        self.mcp_doctor_button.clicked.connect(self._run_mcp_doctor)
+        self.mcp_dashboard_button = QPushButton("Open Dashboard")
+        self.mcp_dashboard_button.clicked.connect(self._open_mcp_dashboard)
+        tunnel_actions.addWidget(self.mcp_start_tunnel_button)
+        tunnel_actions.addWidget(self.mcp_stop_tunnel_button)
+        tunnel_actions.addWidget(self.mcp_doctor_button)
+        tunnel_actions.addStretch()
+        tunnel_actions.addWidget(self.mcp_dashboard_button)
+        tunnel_layout.addLayout(tunnel_actions)
+        self.mcp_tunnel_status_label = label("Tunnel status: Stopped", "Muted")
+        tunnel_layout.addWidget(self.mcp_tunnel_status_label)
+        lay.addWidget(tunnel_panel)
+
+        log_panel, log_layout = panel("MCP activity log")
+        self.mcp_log = QTextEdit()
+        self.mcp_log.setReadOnly(True)
+        self.mcp_log.setMinimumHeight(150)
+        self.mcp_log.setFont(QFont("Consolas", 9))
+        log_layout.addWidget(self.mcp_log)
+        log_actions = QHBoxLayout()
+        clear_log = QPushButton("Clear log")
+        clear_log.clicked.connect(self.mcp_log.clear)
+        save_settings_button = QPushButton("Save MCP Settings")
+        save_settings_button.clicked.connect(self._save_mcp_settings)
+        log_actions.addWidget(clear_log)
+        log_actions.addStretch()
+        log_actions.addWidget(save_settings_button)
+        log_layout.addLayout(log_actions)
+        lay.addWidget(log_panel)
+        lay.addWidget(label(
+            "Security: PowerShell commands run with your Windows account permissions. Keep MCP access restricted "
+            "to trusted clients and leave tool approval prompts enabled. Never expose the MCP server directly to the public internet.",
+            "Muted"
+        ))
+        lay.addStretch()
+        self._refresh_mcp_controls()
+        self._append_mcp_log("Windows MCP controls ready. No server or tunnel is auto-started.")
+        return page
+
+    def _append_mcp_log(self, message):
+        if hasattr(self, "mcp_log"):
+            self.mcp_log.append(str(message))
+
+    def _save_mcp_settings(self):
+        self.mcp_settings = {
+            "tunnel_exe": self.tunnel_exe_input.text().strip(),
+            "profile": self.tunnel_profile_input.text().strip() or "powershell-win",
+            "remember_key": self.tunnel_remember_key.isChecked(),
+        }
+        self.settings_data["powershell_mcp"] = self.mcp_settings
+        save_settings(self.settings_data)
+        self._append_mcp_log("MCP settings saved. API key is not stored in settings.json.")
+
+    def _detect_mcp_environment(self):
+        from services.powershell_mcp_control import detect_tunnel_client
+        found = detect_tunnel_client()
+        if found:
+            self.tunnel_exe_input.setText(found)
+            self._append_mcp_log(f"Detected tunnel client: {found}")
+        else:
+            self._append_mcp_log("Tunnel client was not found automatically. Use Browse to select tunnel-client.exe.")
+        self._save_mcp_settings()
+
+    def _browse_mcp_tunnel_exe(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Select tunnel-client.exe", "", "Executable (*.exe);;All files (*)")
+        if path:
+            self.tunnel_exe_input.setText(path)
+            self._save_mcp_settings()
+
+    def _test_mcp_server(self):
+        from services.powershell_mcp_control import test_server_import
+        self.mcp_server_status_label.setText("Status: Testing…")
+        self._append_mcp_log("Testing PowerShell MCP import and tool registration…")
+        ok, output = test_server_import(sys.executable, str(APP_DIR))
+        if ok:
+            self.mcp_server_status_label.setText("Status: Ready · MCP module imports successfully")
+            self.mcp_server_status_label.setStyleSheet("color:#71D6A0;")
+            self._append_mcp_log("PASS: PowerShell MCP server imported successfully.")
+        else:
+            self.mcp_server_status_label.setText("Status: Test failed · check dependencies")
+            self.mcp_server_status_label.setStyleSheet("color:#E6B566;")
+            self._append_mcp_log("FAIL: " + (output or "No diagnostic output."))
+            QMessageBox.warning(self, "MCP server test failed", (output or "No diagnostic output.")[-4000:])
+
+    def _register_mcp_server(self):
+        from services.powershell_mcp_control import register_codex_server, test_server_import
+        name = self.mcp_server_name_input.text().strip()
+        ok, output = test_server_import(sys.executable, str(APP_DIR))
+        if not ok:
+            QMessageBox.warning(self, "MCP server not ready", (output or "Install the application requirements first.")[-4000:])
+            return
+        try:
+            config = register_codex_server(name, sys.executable, str(APP_DIR))
+            self.mcp_config_path_label.setText(f"Codex config: {config}")
+            self.mcp_server_status_label.setText(f"Status: Registered as '{name}' · restart Codex to load it")
+            self.mcp_server_status_label.setStyleSheet("color:#71D6A0;")
+            self._append_mcp_log(f"Registered local STDIO MCP server in {config}. Existing config backed up as .bak when applicable.")
+            QMessageBox.information(self, "MCP registered", f"PowerShell MCP was registered in:\n{config}\n\nRestart Codex to load the server.")
+        except Exception as exc:
+            QMessageBox.critical(self, "Registration failed", str(exc))
+
+    def _save_mcp_api_key(self):
+        from services.powershell_mcp_control import save_api_key_encrypted
+        key = self.tunnel_api_key_input.text().strip()
+        if not key:
+            QMessageBox.information(self, "API key required", "Enter the Runtime API key first.")
+            return
+        if not self.tunnel_remember_key.isChecked():
+            QMessageBox.warning(self, "Secure remembering disabled", "Enable the DPAPI checkbox before saving the key.")
+            return
+        try:
+            save_api_key_encrypted(key)
+            self.tunnel_api_key_input.clear()
+            self.mcp_saved_key_label.setText("Encrypted DPAPI key found.")
+            self._append_mcp_log("Runtime API key saved using Windows DPAPI. Plaintext was not written to settings or logs.")
+        except Exception as exc:
+            QMessageBox.critical(self, "Could not save API key", str(exc))
+
+    def _forget_mcp_api_key(self):
+        from services.powershell_mcp_control import forget_saved_api_key, saved_api_key_exists
+        if not saved_api_key_exists():
+            self.mcp_saved_key_label.setText("No saved Runtime API key.")
+            return
+        answer = QMessageBox.question(self, "Forget saved key", "Delete the encrypted Runtime API key from this Windows account?")
+        if answer != QMessageBox.Yes:
+            return
+        try:
+            forget_saved_api_key()
+            self.mcp_saved_key_label.setText("No saved Runtime API key.")
+            self._append_mcp_log("Encrypted Runtime API key deleted at user request.")
+        except Exception as exc:
+            QMessageBox.critical(self, "Could not delete key", str(exc))
+
+    def _runtime_mcp_key(self):
+        from services.powershell_mcp_control import resolve_runtime_api_key
+        return resolve_runtime_api_key(self.tunnel_api_key_input.text(), self.tunnel_remember_key.isChecked())
+
+    def _validate_mcp_tunnel(self):
+        from services.powershell_mcp_control import profile_path
+        exe = Path(self.tunnel_exe_input.text().strip().strip('"'))
+        if not exe.is_file():
+            raise FileNotFoundError("Select a valid tunnel-client.exe file.")
+        profile = self.tunnel_profile_input.text().strip()
+        profile_file = profile_path(profile)
+        if not profile_file.is_file():
+            raise FileNotFoundError(f"Tunnel profile not found:\n{profile_file}\n\nCreate it first with tunnel-client init.")
+        key = self._runtime_mcp_key()
+        if not key:
+            raise ValueError("Runtime API key is required. Enter it or save it securely first.")
+        return exe, profile, key
+
+    def _start_mcp_tunnel(self):
+        if self.mcp_tunnel_process.state() != QProcess.NotRunning:
+            return
+        try:
+            exe, profile, key = self._validate_mcp_tunnel()
+            env = QProcessEnvironment.systemEnvironment()
+            env.insert("CONTROL_PLANE_API_KEY", key)
+            self.mcp_tunnel_process.setProcessEnvironment(env)
+            self.mcp_tunnel_process.setWorkingDirectory(str(exe.parent))
+            self.mcp_tunnel_process.setProgram(str(exe))
+            self.mcp_tunnel_process.setArguments(["run", "--profile", profile])
+            self._save_mcp_settings()
+            self.tunnel_api_key_input.clear()
+            key = ""
+            self.mcp_tunnel_status_label.setText("Tunnel status: Starting…")
+            self._append_mcp_log(f"Starting authenticated tunnel profile '{profile}'…")
+            self.mcp_tunnel_process.start()
+            self._refresh_mcp_controls()
+        except Exception as exc:
+            QMessageBox.warning(self, "Could not start tunnel", str(exc))
+
+    def _on_mcp_tunnel_started(self):
+        # Clear the key from the QProcess object's retained launch environment;
+        # the already-started child keeps its inherited environment.
+        self.mcp_tunnel_process.setProcessEnvironment(QProcessEnvironment.systemEnvironment())
+        self.mcp_tunnel_status_label.setText("Tunnel status: Running")
+        self.mcp_tunnel_status_label.setStyleSheet("color:#71D6A0;")
+        self._append_mcp_log("Tunnel process started. Check readiness messages below.")
+        self._refresh_mcp_controls()
+
+    def _read_mcp_tunnel_output(self):
+        data = bytes(self.mcp_tunnel_process.readAllStandardOutput()).decode("utf-8", errors="replace")
+        for line in data.splitlines():
+            self._append_mcp_log(line)
+
+    def _on_mcp_tunnel_finished(self, code, exit_status):
+        self.mcp_tunnel_status_label.setText(f"Tunnel status: Stopped · exit {code}")
+        self.mcp_tunnel_status_label.setStyleSheet("color:#E6B566;")
+        self._append_mcp_log(f"Tunnel process exited with code {code}.")
+        self._refresh_mcp_controls()
+
+    def _on_mcp_tunnel_error(self, error):
+        self.mcp_tunnel_process.setProcessEnvironment(QProcessEnvironment.systemEnvironment())
+        if self.mcp_tunnel_process.state() == QProcess.NotRunning:
+            self.mcp_tunnel_status_label.setText("Tunnel status: Could not start")
+            self.mcp_tunnel_status_label.setStyleSheet("color:#E6B566;")
+            self._append_mcp_log("Tunnel process error: " + self.mcp_tunnel_process.errorString())
+            self._refresh_mcp_controls()
+
+    def _stop_mcp_tunnel(self):
+        if self.mcp_tunnel_process.state() == QProcess.NotRunning:
+            return
+        self.mcp_tunnel_status_label.setText("Tunnel status: Stopping…")
+        self._append_mcp_log("Graceful tunnel stop requested.")
+        self.mcp_tunnel_process.terminate()
+        QTimer.singleShot(8000, self._force_stop_mcp_tunnel)
+        self._refresh_mcp_controls()
+
+    def _force_stop_mcp_tunnel(self):
+        if self.mcp_tunnel_process.state() != QProcess.NotRunning:
+            self._append_mcp_log("Graceful stop timed out; terminating tunnel process.")
+            self.mcp_tunnel_process.kill()
+
+    def _run_mcp_doctor(self):
+        if self.mcp_tunnel_process.state() != QProcess.NotRunning:
+            QMessageBox.information(self, "Tunnel running", "Stop the tunnel before running Doctor.")
+            return
+        if self.mcp_doctor_process.state() != QProcess.NotRunning:
+            return
+        try:
+            exe, profile, key = self._validate_mcp_tunnel()
+            env = QProcessEnvironment.systemEnvironment()
+            env.insert("CONTROL_PLANE_API_KEY", key)
+            self.mcp_doctor_process.setProcessEnvironment(env)
+            self.mcp_doctor_process.setWorkingDirectory(str(exe.parent))
+            self.mcp_doctor_process.setProgram(str(exe))
+            self.mcp_doctor_process.setArguments(["doctor", "--profile", profile, "--explain"])
+            self.tunnel_api_key_input.clear()
+            key = ""
+            self._append_mcp_log("Running tunnel-client Doctor…")
+            self.mcp_doctor_process.start()
+            self._refresh_mcp_controls()
+        except Exception as exc:
+            QMessageBox.warning(self, "Doctor could not start", str(exc))
+
+    def _on_mcp_doctor_started(self):
+        self.mcp_doctor_process.setProcessEnvironment(QProcessEnvironment.systemEnvironment())
+
+    def _read_mcp_doctor_output(self):
+        data = bytes(self.mcp_doctor_process.readAllStandardOutput()).decode("utf-8", errors="replace")
+        for line in data.splitlines():
+            self._append_mcp_log("[doctor] " + line)
+
+    def _on_mcp_doctor_finished(self, code, exit_status):
+        self.mcp_doctor_process.setProcessEnvironment(QProcessEnvironment.systemEnvironment())
+        self._append_mcp_log(f"Doctor finished with exit code {code}.")
+        if code == 0:
+            self.mcp_tunnel_status_label.setText("Tunnel status: Doctor passed")
+            self.mcp_tunnel_status_label.setStyleSheet("color:#71D6A0;")
+        else:
+            self.mcp_tunnel_status_label.setText(f"Tunnel status: Doctor failed · exit {code}")
+            self.mcp_tunnel_status_label.setStyleSheet("color:#E6B566;")
+        self._refresh_mcp_controls()
+
+    def _on_mcp_doctor_error(self, error):
+        self.mcp_doctor_process.setProcessEnvironment(QProcessEnvironment.systemEnvironment())
+        self._append_mcp_log("Doctor process error: " + self.mcp_doctor_process.errorString())
+        self.mcp_tunnel_status_label.setText("Tunnel status: Doctor could not start")
+        self.mcp_tunnel_status_label.setStyleSheet("color:#E6B566;")
+        self._refresh_mcp_controls()
+
+    def _open_mcp_dashboard(self):
+        from services.powershell_mcp_control import DASHBOARD_URL
+        from PySide6.QtGui import QDesktopServices
+        if self.mcp_tunnel_process.state() == QProcess.NotRunning:
+            QMessageBox.information(self, "Tunnel stopped", "Start the tunnel before opening its dashboard.")
+            return
+        QDesktopServices.openUrl(QUrl(DASHBOARD_URL))
+
+    def _refresh_mcp_controls(self):
+        if not hasattr(self, "mcp_start_tunnel_button"):
+            return
+        running = self.mcp_tunnel_process.state() != QProcess.NotRunning
+        doctor_running = self.mcp_doctor_process.state() != QProcess.NotRunning
+        self.mcp_start_tunnel_button.setEnabled(not running and not doctor_running)
+        self.mcp_stop_tunnel_button.setEnabled(running)
+        self.mcp_doctor_button.setEnabled(not running and not doctor_running)
+        self.mcp_dashboard_button.setEnabled(running)
+
+    def closeEvent(self, event):
+        tunnel_running = self.mcp_tunnel_process.state() != QProcess.NotRunning
+        doctor_running = self.mcp_doctor_process.state() != QProcess.NotRunning
+        if tunnel_running:
+            answer = QMessageBox.question(
+                self, "Tunnel is running",
+                "The authenticated MCP tunnel is still running. Stop it and close HyperFame Studio?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes
+            )
+            if answer != QMessageBox.Yes:
+                event.ignore()
+                return
+            self.mcp_tunnel_process.terminate()
+            if not self.mcp_tunnel_process.waitForFinished(5000):
+                self.mcp_tunnel_process.kill()
+                self.mcp_tunnel_process.waitForFinished(2000)
+        if doctor_running:
+            self.mcp_doctor_process.kill()
+            self.mcp_doctor_process.waitForFinished(2000)
+        event.accept()
+
+    def open_groq_settings(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Groq API Settings")
+        dialog.setMinimumWidth(470)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(label("Connect Groq", "SectionTitle"))
+        layout.addWidget(label("Enter your Groq API key. It will be encrypted and saved on this Windows account.", "Muted"))
+        form = QFormLayout()
+        key_input = QLineEdit()
+        key_input.setEchoMode(QLineEdit.Password)
+        key_input.setPlaceholderText("gsk_...")
+        key_input.setText(load_groq_key())
+        form.addRow("API key", key_input)
+        layout.addLayout(form)
+        show_key = QCheckBox("Show API key")
+        show_key.toggled.connect(lambda checked: key_input.setEchoMode(QLineEdit.Normal if checked else QLineEdit.Password))
+        layout.addWidget(show_key)
+        help_text = label("Get a key from console.groq.com. Your key is never written to project.json.", "Muted")
+        layout.addWidget(help_text)
+        buttons = QDialogButtonBox()
+        save_button = buttons.addButton("Save API Key", QDialogButtonBox.AcceptRole)
+        remove_button = buttons.addButton("Remove Key", QDialogButtonBox.DestructiveRole)
+        cancel_button = buttons.addButton(QDialogButtonBox.Cancel)
+
+        def save_key():
+            value = key_input.text().strip()
+            if not value:
+                QMessageBox.warning(dialog, "API key required", "Paste your Groq API key, or use Remove Key to clear the saved key.")
+                return
+            try:
+                save_groq_key(value)
+                QMessageBox.information(dialog, "Saved", "Groq API key was encrypted and saved successfully.")
+                dialog.accept()
+            except Exception as exc:
+                QMessageBox.critical(dialog, "Could not save key", str(exc))
+
+        def remove_key():
+            answer = QMessageBox.question(dialog, "Remove Groq key", "Remove the saved Groq API key from this computer?")
+            if answer == QMessageBox.Yes:
+                try:
+                    save_groq_key("")
+                    QMessageBox.information(dialog, "Removed", "Saved Groq API key removed.")
+                    dialog.accept()
+                except Exception as exc:
+                    QMessageBox.critical(dialog, "Could not remove key", str(exc))
+
+        save_button.clicked.connect(save_key)
+        remove_button.clicked.connect(remove_key)
+        cancel_button.clicked.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    app.setStyleSheet(STYLE)
+    font = QFont("Segoe UI", 10)
+    app.setFont(font)
+    win = MainWindow()
+    win.show()
+    sys.exit(app.exec())
+
+if __name__ == "__main__":
+    main()
