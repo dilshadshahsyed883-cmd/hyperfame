@@ -198,27 +198,28 @@ class MainWindow(QMainWindow):
         return footer
 
     def navigate(self, page_name: str) -> None:
-        if page_name not in self._pages:
-            if page_name in {"AI Video Studio", "PowerShell MCP"}:
-                # Preserve the original production workspace and manual MCP controls
-                # inside the redesigned shell instead of substituting sample-only pages.
-                host = getattr(self, "_ai_studio_host", None)
-                if host is None:
-                    host = AIStudioHost()
-                    self._ai_studio_host = host
-                    self._pages["AI Video Studio"] = host
-                    self._pages["PowerShell MCP"] = host
-                    self.stack.addWidget(host)
-                host.navigate(0 if page_name == "AI Video Studio" else 5)
-            else:
-                page = build_page(page_name, self.navigate)
-                scroll = QScrollArea()
-                scroll.setWidgetResizable(True)
-                scroll.setFrameShape(QFrame.Shape.NoFrame)
-                scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-                scroll.setWidget(page)
-                self._pages[page_name] = scroll
-                self.stack.addWidget(scroll)
+        if page_name in {"AI Video Studio", "PowerShell MCP"}:
+            # Preserve the original production workspace and manual MCP controls
+            # inside the redesigned shell instead of substituting sample-only pages.
+            host = getattr(self, "_ai_studio_host", None)
+            if host is None:
+                host = AIStudioHost()
+                self._ai_studio_host = host
+                self._pages["AI Video Studio"] = host
+                self._pages["PowerShell MCP"] = host
+                self.stack.addWidget(host)
+            # Both navigation destinations share one embedded workspace; select the
+            # appropriate original inner page on every navigation event.
+            host.navigate(0 if page_name == "AI Video Studio" else 5)
+        elif page_name not in self._pages:
+            page = build_page(page_name, self.navigate)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            scroll.setWidget(page)
+            self._pages[page_name] = scroll
+            self.stack.addWidget(scroll)
         self.stack.setCurrentWidget(self._pages[page_name])
         for name, button in self._nav_buttons.items():
             button.setChecked(name == page_name)
