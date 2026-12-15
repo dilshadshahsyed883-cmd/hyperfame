@@ -126,6 +126,7 @@ class BrowserPreviewPanel(QWidget):
         self._poller.timeout.connect(self._poll_playback)
         self._poller.start()
         self.project_context.projectChanged.connect(self._on_project_changed)
+        self.project_context.projectUpdated.connect(self._on_project_changed)
         if self.hyperframes_workspace is not None:
             self.hyperframes_workspace.previewReady.connect(self._on_hyperframes_preview_ready)
             self.hyperframes_workspace.previewError.connect(self._on_hyperframes_preview_error)
