@@ -300,7 +300,15 @@ class GPUWorkerPage(QWidget):
         error = str(status.get("error", ""))
         message = str(status.get("message") or status.get("state") or "Remote job accepted")
         store_id = f"gpu-worker:{job_id}"
-        if self.render_jobs.get(store_id) is None:
+        existing = self.render_jobs.get(store_id)
+        if state in {"unavailable", "unknown"} and existing is not None:
+            self.render_jobs.update(
+                store_id,
+                message="Remote status temporarily unavailable",
+                error=error or message,
+            )
+            return
+        if existing is None:
             self.render_jobs.create(
                 "gpu_worker", "remote render", str(root or ""), job_id=store_id,
                 external_id=job_id, status=normalized, message=message,
