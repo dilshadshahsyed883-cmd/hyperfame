@@ -77,6 +77,9 @@ class AIStudioHost(QWidget):
             message.setWordWrap(True)
             message.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.studio_widget.addTab(message, "Production unavailable")
+            self.export_widget = QLabel("The FFmpeg export panel is unavailable until the AI Video Studio module loads.")
+            self.settings_widget = QWidget(self)
+            self.automation_control_widget = QWidget(self)
 
     def _build_automation_controls(self, original_panel: QWidget) -> None:
         wrapper = QWidget(self)
