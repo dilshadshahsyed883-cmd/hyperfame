@@ -173,6 +173,10 @@ class HyperFramesWorkspace(QWidget):
         if not status.enabled or not status.installed:
             return False
         workspace = self.current_project_root / ".hyperfame" / "hyperframes"
+        try:
+            workspace.resolve().relative_to(self.current_project_root.resolve())
+        except (OSError, ValueError):
+            return False
         from hyperfame.integrations.hyperframes.project_sync import is_current_sync
         return is_current_sync(workspace, self.current_project)
 
