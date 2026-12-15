@@ -102,8 +102,8 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.home_project_status)
         layout.addWidget(
             QLabel(
-                "AI Video Studio, C Builder and PowerShell MCP are shown as "
-                "integration targets until their original source modules are ported."
+                "AI Video Studio production workflows and PowerShell MCP are integrated "
+                "from their original source packages. C Builder remains a separate migration module."
             )
         )
         layout.addStretch(1)
@@ -911,3 +911,12 @@ class MainWindow(QMainWindow):
     def _process_error(self, _error: QProcess.ProcessError) -> None:
         self.hf_output.appendPlainText(f"[Process error: {self.process.errorString()}]")
         self._refresh_hyperframes_status()
+
+
+    def closeEvent(self, event) -> None:
+        """Honor the embedded studio's tunnel shutdown confirmation."""
+        workspace = self.ai_studio_host.workspace
+        if workspace is not None and not workspace.close():
+            event.ignore()
+            return
+        super().closeEvent(event)

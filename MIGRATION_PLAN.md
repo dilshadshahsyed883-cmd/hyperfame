@@ -2,7 +2,7 @@
 
 ## Stage 1 — merged Python foundation
 
-Status: Python application shell and shared project/media/narration/timeline foundations are committed. The original AI Video Studio and PowerShell MCP source implementations have not yet been imported into this repository; the earlier ZIP handoff is not currently available as a mounted source archive in this workspace.
+Status: Python application shell and shared project/media/narration/timeline foundations are committed. The uploaded AI Video Studio source snapshot is present under `source_import/AI_Video_Studio/` and integrated as a native package under `src/hyperfame/modules/ai_video_studio/`. The original PowerShell MCP server and its manual controls are retained.
 
 - Keep the existing AI Video Studio PySide6 desktop shell and production pipeline.
 - Bring the PowerShell MCP server into the same Python application environment.
@@ -38,4 +38,4 @@ Status: Python application shell and shared project/media/narration/timeline fou
 
 ## Scope boundary
 
-The original AI Video Studio and PowerShell MCP ZIPs are required for faithful source import. The full Scene Builder source tree is separately required for C Builder parity. The official HyperFrames repository is now declared as an optional, pinned Git submodule at `vendor/hyperframes`; it is not a prerequisite for the base app.
+The original AI Video Studio and PowerShell MCP source snapshot is already committed and integrated. The full Scene Builder source tree is separately required for C Builder parity. The official HyperFrames repository is now declared as an optional, pinned Git submodule at `vendor/hyperframes`; it is not a prerequisite for the base app.

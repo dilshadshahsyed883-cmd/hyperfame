@@ -5,6 +5,11 @@
 This status reflects committed source files, not a test or build report.
 
 ### Added
+- Original AI Video Studio PySide6 production workspace embedded through an isolated host.
+- Original AI Video Studio services and engines integrated as package-relative modules: Project Scanner, Ratio Studio, Edge TTS, Groq transcription, NFL clip extraction and FFmpeg rendering.
+- Original PowerShell MCP FastMCP server, capability manifest and registered tool implementations integrated as a native subpackage.
+- Original Windows MCP controls retained for Codex STDIO registration, DPAPI key management, tunnel Doctor, manual Start/Stop and dashboard access.
+- MCP audit logging omits PowerShell command bodies and browser URL query strings to avoid recording secrets.
 - Initial Python package under `src/hyperfame`.
 - PySide6 desktop shell and module navigation.
 - JSON settings store.
@@ -26,13 +31,11 @@ This status reflects committed source files, not a test or build report.
 - Official HyperFrames repository declared as an optional Git submodule pinned to `3a8ff7f672d9ccc7424709f274f2520235af7ee9`.
 
 ### Not yet ported
-- Original AI Video Studio implementation.
-- Original PowerShell MCP implementation.
 - Scene Builder C Builder engine and media-selection workflow.
 - Full native HyperFame timeline/editor.
 - AI narration analysis and AI-assisted editorial planning (the current keyword planner is heuristic-only).
 
-The original source archives are required to port AI Video Studio and PowerShell MCP faithfully. The complete Scene Builder source is required for a faithful C Builder migration. Their navigation pages remain placeholders and must not be mistaken for completed features.
+The original AI Video Studio and PowerShell MCP source snapshot is retained under `source_import/AI_Video_Studio/` and integrated under `src/hyperfame/modules/ai_video_studio/`. The complete Scene Builder source is required for a faithful C Builder migration.
 
 ## HyperFrames dependency policy
 

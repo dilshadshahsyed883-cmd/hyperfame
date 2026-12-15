@@ -1,0 +1,26 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.env.*
+*.log
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+
+# User-generated project media and exports
+Projects/
+Scanned_Images/
+Ratio_Studio_Images/
+media_clips/
+Narration/
+Analysis/
+Exports/
+ratio_output/
+
+# Never commit user API keys or app settings
+settings.json
+*.dpapi
+secrets/

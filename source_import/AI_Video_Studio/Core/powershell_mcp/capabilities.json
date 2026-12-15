@@ -1,0 +1,53 @@
+{
+  "name": "PowerShell MCP Advanced Windows AI Operator",
+  "version": "0.2.0",
+  "base": "PowerShell MCP Start/Stop + Windows DPAPI key storage",
+  "capabilities": {
+    "ui_automation": [
+      "list_ui_elements",
+      "click_ui_element",
+      "set_ui_text"
+    ],
+    "browser_automation": [
+      "browser_launch",
+      "browser_navigate",
+      "browser_snapshot",
+      "browser_click",
+      "browser_fill",
+      "browser_screenshot",
+      "browser_list_tabs",
+      "browser_switch_tab",
+      "browser_close"
+    ],
+    "visual_intelligence": [
+      "ocr_screenshot"
+    ],
+    "system_diagnostics": [
+      "get_system_diagnostics"
+    ],
+    "autonomous_tasks": [
+      "run_verified_workflow (up to 12 allowlisted sequential actions)",
+      "UI inspection and interaction steps",
+      "browser navigation, inspection, click and fill steps",
+      "system diagnostics and OCR steps",
+      "confirmed file-operation steps"
+    ],
+    "advanced_file_management": [
+      "get_file_metadata",
+      "search_files",
+      "copy_file",
+      "move_file",
+      "rename_file",
+      "create_zip_archive",
+      "extract_zip_archive"
+    ]
+  },
+  "security": {
+    "api_key_storage": "Windows DPAPI",
+    "file_modifications_require_confirmation": true,
+    "zip_extraction_blocks_path_traversal": true,
+    "workflow_step_limit": 12,
+    "workflow_allowlist_only": true,
+    "permanent_delete_tool": false
+  }
+}

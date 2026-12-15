@@ -1,0 +1,22 @@
+name: Python smoke tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  smoke-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile Python sources
+        run: python -m compileall -q Core
+      - name: PowerShell MCP safe-operation tests
+        working-directory: Core
+        run: python tests/powershell_mcp_self_test.py
+      - name: MCP control helper tests
+        working-directory: Core
+        run: python tests/test_mcp_control_helpers.py
