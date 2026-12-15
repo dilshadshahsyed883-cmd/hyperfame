@@ -24,8 +24,8 @@ class StudioWorkspace(QWidget):
 
         self.ai_video_studio = AIStudioHost(project_context, settings, self)
         self.c_builder = CBuilderHost(settings, project_context=project_context, parent=self)
-        self.browser_preview = BrowserPreviewPanel(project_context, self)
         self.hyperframes = HyperFramesWorkspace(settings, project_context=project_context, parent=self)
+        self.browser_preview = BrowserPreviewPanel(project_context, self.hyperframes, self)
         self.gpu_worker = GPUWorkerWorkspace(settings, project_context=project_context, parent=self)
 
         self.workspace_tabs = QTabWidget(self)
