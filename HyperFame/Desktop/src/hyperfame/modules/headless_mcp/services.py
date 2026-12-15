@@ -1026,7 +1026,7 @@ class MediaService:
                     already_portable = False
             if existing_asset and (not copy_to_project or already_portable):
                 return {
-                    "createdId": existing_asset.get("id"), "asset": existing_asset,
+                    "createdId": existing_asset.get("asset_id"), "asset": existing_asset,
                     "revision": self.projects.revisions.read(session.path, session.document),
                     "alreadyImported": True,
                 }
@@ -1089,7 +1089,6 @@ class MediaService:
         with self.projects._lock:
             if existing_asset is not None:
                 # Upgrade a previously linked asset to a portable project-local copy.
-                asset["id"] = existing_asset["id"]
                 existing_asset.update(asset)
                 asset = existing_asset
             else:
