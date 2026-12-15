@@ -503,7 +503,8 @@ class WorkspaceService:
         folders = files = skipped = processed = 0
         total_bytes = 0
         entries: list[dict[str, Any]] = []
-        target = offset + max_entries
+        page_start = scan_offset if resume else offset
+        target = scan_offset + max_entries
         more = False
         for current, directories, filenames in self._walk(root, max_depth):
             for name in list(directories) + filenames:
@@ -525,8 +526,11 @@ class WorkspaceService:
                     else:
                         skipped += 1
                         continue
-                    if not counts_only and processed > offset and len(entries) < limit:
+                    if not counts_only and processed > page_start and len(entries) < limit:
                         entries.append(self.metadata(str(item)))
+                        if len(entries) >= limit:
+                            more = True
+                            break
                 except OSError:
                     skipped += 1
             if more:
@@ -596,14 +600,18 @@ class WorkspaceService:
                         if needle not in text.lower():
                             continue
                     matched += 1
-                    if matched > offset and len(matches) < limit:
+                    if visited > scan_offset and matched > offset and len(matches) < limit:
                         matches.append(self.metadata(str(item)))
+                        if len(matches) >= limit:
+                            more = True
+                            break
                 except (OSError, HeadlessMCPError):
                     skipped += 1
             if more:
                 break
         cursor = self._cursor("search", root, options, visited) if more and resume else None
         return {"path": str(root), "matches": matches, "totalMatches": matched, "offset": offset,
+                "nextOffset": None if resume or not more else offset + len(matches),
                 "visitedEntries": visited, "skipped": skipped, "partial": more, "nextScanCursor": cursor}
 
     def trash_project(self, path: Path, expected_name: str) -> dict[str, Any]:
