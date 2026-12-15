@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from hyperfame.core.editorial_planner import build_visual_plan, plan_to_dict
 from hyperfame.core.media_library import MediaAsset, scan_media_folder
 from hyperfame.core.project import (
     PROJECT_FILENAME,
@@ -52,6 +53,8 @@ class MainWindow(QMainWindow):
         self.current_project_root: Path | None = None
         self.current_project: dict | None = None
         self.media_assets: list[MediaAsset] = []
+        self.transcript_cues = []
+        self.visual_plan = []
 
         self.setWindowTitle("HyperFame Studio")
         self.resize(1240, 820)
@@ -62,6 +65,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._projects_page(), "Projects")
         self.tabs.addTab(self._media_page(), "Media Library")
         self.tabs.addTab(self._narration_page(), "Narration")
+        self.tabs.addTab(self._visual_plan_page(), "Visual Plan")
         self.tabs.addTab(self._timeline_page(), "Timeline")
         self.tabs.addTab(self._planned_page("AI Video Studio"), "AI Video Studio")
         self.tabs.addTab(self._planned_page("C Builder"), "C Builder")
@@ -185,6 +189,40 @@ class MainWindow(QMainWindow):
         self.transcript_table.setSortingEnabled(False)
         self.transcript_table.horizontalHeader().setStretchLastSection(True)
         layout.addWidget(self.transcript_table, 1)
+        return page
+
+    def _visual_plan_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.addWidget(QLabel("Narration-driven media shortlist"))
+        controls = QHBoxLayout()
+        self.video_mix = QDoubleSpinBox()
+        self.video_mix.setRange(0.0, 100.0)
+        self.video_mix.setDecimals(1)
+        self.video_mix.setValue(70.0)
+        generate = QPushButton("Generate Visual Plan")
+        generate.clicked.connect(self._generate_visual_plan)
+        controls.addWidget(QLabel("Video share (%)"))
+        controls.addWidget(self.video_mix)
+        controls.addWidget(QLabel("Image share (%)"))
+        self.image_mix_label = QLabel("30.0%")
+        self.video_mix.valueChanged.connect(
+            lambda value: self.image_mix_label.setText(f"{100.0 - value:.1f}%")
+        )
+        controls.addWidget(self.image_mix_label)
+        controls.addWidget(generate)
+        controls.addStretch(1)
+        layout.addLayout(controls)
+        self.visual_plan_status = QLabel(
+            "Import a transcript and scan a media folder before generating a visual plan."
+        )
+        layout.addWidget(self.visual_plan_status)
+        self.visual_plan_table = QTableWidget(0, 6)
+        self.visual_plan_table.setHorizontalHeaderLabels(
+            ["Cue", "Start", "Media type", "Selected asset", "Match", "Keywords"]
+        )
+        self.visual_plan_table.horizontalHeader().setStretchLastSection(True)
+        layout.addWidget(self.visual_plan_table, 1)
         return page
 
     def _timeline_page(self) -> QWidget:
@@ -415,6 +453,52 @@ class MainWindow(QMainWindow):
             except (OSError, ValueError) as exc:
                 QMessageBox.warning(self, "Narration", f"Transcript loaded but not saved: {exc}")
         self.transcript_status.setText(f"Imported {len(cues)} transcript cues from {filename}")
+
+    def _generate_visual_plan(self) -> None:
+        if not self.transcript_cues:
+            QMessageBox.information(self, "Visual Plan", "Import a transcript first.")
+            return
+        if not self.media_assets:
+            QMessageBox.information(self, "Visual Plan", "Scan a media folder first.")
+            return
+        video_percent = self.video_mix.value()
+        image_percent = 100.0 - video_percent
+        try:
+            items = build_visual_plan(
+                self.transcript_cues,
+                self.media_assets,
+                video_percent=video_percent,
+                image_percent=image_percent,
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Visual Plan", str(exc))
+            return
+        self.visual_plan = plan_to_dict(items)
+        self.visual_plan_table.setRowCount(len(items))
+        missing = 0
+        for row, item in enumerate(items):
+            if item.asset_id is None:
+                missing += 1
+            values = [
+                str(item.cue_index),
+                self._format_time(item.start),
+                item.media_type or "Needs visual",
+                Path(item.asset_path).name if item.asset_path else "No match",
+                f"{item.match_score:.0%}" if item.asset_id else "—",
+                ", ".join(item.keywords),
+            ]
+            for column, value in enumerate(values):
+                self.visual_plan_table.setItem(row, column, QTableWidgetItem(value))
+        if self.current_project is not None and self.current_project_root is not None:
+            self.current_project.setdefault("metadata", {})["visual_plan"] = self.visual_plan
+            try:
+                save_project(self.current_project_root, self.current_project)
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(self, "Visual Plan", f"Plan generated but not saved: {exc}")
+        self.visual_plan_status.setText(
+            f"Created {len(items)} visual slots; {missing} need manual visual selection. "
+            "This is deterministic filename/keyword matching, not AI-generated editorial judgment."
+        )
 
     def _refresh_timeline(self) -> None:
         if self.current_project is None:
