@@ -1,3 +1,7 @@
 [submodule "vendor/hyperframes"]
 	path = vendor/hyperframes
 	url = https://github.com/heygen-com/hyperframes.git
+
+[submodule "vendor/scenebuilder"]
+	path = vendor/scenebuilder
+	url = https://github.com/dilshadshahsyed883-cmd/scenebuilder.git

@@ -9,13 +9,14 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QButtonGroup, QComboBox, QFrame, QHBoxLayout, QLabel, QMainWindow,
-    QMessageBox, QPushButton, QScrollArea, QSizeGrip, QStackedWidget,
+    QMessageBox, QPushButton, QScrollArea, QSizeGrip, QStackedWidget, QTabWidget,
     QVBoxLayout, QWidget
 )
 
 from hyperfame.ui.pages import build_page
 from hyperfame.ui.theme import APP_STYLESHEET
 from hyperfame.modules.ai_video_studio.host import AIStudioHost
+from hyperfame.core.settings import SettingsStore
 
 
 class MainWindow(QMainWindow):
@@ -212,7 +213,18 @@ class MainWindow(QMainWindow):
             # appropriate original inner page on every navigation event.
             host.navigate(0 if page_name == "AI Video Studio" else 5)
         elif page_name not in self._pages:
-            page = build_page(page_name, self.navigate)
+            if page_name == "Render & Export":
+                # Keep the existing export UI and expose the original GPU worker
+                # as a dedicated tab within the same production destination.
+                tabs = QTabWidget()
+                tabs.addTab(build_page(page_name, self.navigate), "Export Settings")
+                from hyperfame.ui.gpu_worker_host import GPUWorkerWorkspace
+                worker_settings = self.settings if self.settings is not None else SettingsStore()
+                self._gpu_worker_host = GPUWorkerWorkspace(worker_settings)
+                tabs.addTab(self._gpu_worker_host, "Scene Builder GPU Worker")
+                page = tabs
+            else:
+                page = build_page(page_name, self.navigate)
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QFrame.Shape.NoFrame)
