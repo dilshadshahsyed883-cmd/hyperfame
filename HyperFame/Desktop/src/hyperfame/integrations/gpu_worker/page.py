@@ -74,6 +74,11 @@ class GPUWorkerPage(QWidget):
             key: project.get(key)
             for key in ("schema_version", "settings", "assets", "timeline")
         }
+        metadata = project.get("metadata", {})
+        if isinstance(metadata, dict):
+            render_inputs["metadata"] = {
+                key: metadata.get(key) for key in ("concat_bridge", "c_builder")
+            }
         payload = json.dumps(render_inputs, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
