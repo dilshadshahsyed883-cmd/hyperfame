@@ -1,13 +1,16 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QCoreApplication
+import os
+
+from PySide6.QtWidgets import QApplication
 
 from hyperfame.core.project_context import ProjectContext
 from hyperfame.core.settings import SettingsStore
 
 
 def test_project_context_shares_and_persists_one_active_project(tmp_path):
-    app = QCoreApplication.instance() or QCoreApplication([])
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
     settings = SettingsStore(tmp_path / "settings.json")
     context = ProjectContext(settings)
     changes = []
