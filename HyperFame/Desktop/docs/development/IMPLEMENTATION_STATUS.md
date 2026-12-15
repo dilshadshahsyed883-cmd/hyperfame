@@ -9,7 +9,8 @@ The approved target is one HyperFame desktop application with one unified Studio
 Key decisions:
 
 - No separate user-facing AI Video Studio, C Builder, HyperFrames or GPU Worker applications/workspaces.
-- No visible multitrack Timeline Editor. Internal timing models may remain for project and engine interoperability.
+- HyperFame-owned native editing and keyframe animation are the default for ordinary projects; HyperFrames is optional and reserved for advanced HTML-based composition/animation workflows.
+- No visible multitrack Timeline Editor. Internal timing models and selected-object keyframe controls may remain for editing and engine interoperability.
 - One embedded browser preview inside the HyperFame window, showing the active project's actual composition/assets.
 - One Studio render/export flow with engine adapters for the existing AI Video Studio/FFmpeg workflow, optional HyperFrames and remote GPU Worker.
 - PowerShell MCP is a background automation service controlled only under Settings → Automation Control.
@@ -52,7 +53,8 @@ These are approved requirements, not claims that the UI refactor or browser prev
 - Shared active-project context across Studio tools and render adapters.
 - Unified render/export queue across existing AI Studio/FFmpeg, HyperFrames and remote GPU Worker adapters.
 - Full parity with the original Scene Builder/Concat C Builder engine and production workflows; see the C Builder Port document.
-- Full native HyperFame project editing and live preview integration.
+- Complete native simple-editing workflow and selected-object keyframe editor (position, scale, rotation, opacity, interpolation and easing); the existing timing models are only a foundation, not proof that this editor is implemented.
+- Live preview integration for native project edits and keyframe animation.
 - AI narration analysis and AI-assisted editorial planning (the current keyword planner is heuristic-only).
 
 The original AI Video Studio and PowerShell MCP source snapshot is retained under Source/AI-Video-Studio/ and integrated under src/hyperfame/modules/ai_video_studio/. The pinned Scene Builder source remains the reference for completing the remaining C Builder parity work.
@@ -63,7 +65,7 @@ C Builder is integrated as an isolated module under src/hyperfame/modules/c_buil
 
 ## HyperFrames dependency policy
 
-HyperFrames is optional. Its source is available as the vendor/HyperFrames Git submodule, pinned to a specific upstream commit; users do not need to initialize that submodule to launch the base app. The base HyperFame application must launch without the HyperFrames CLI, Node.js or its browser runtime. Enabling the engine activates its own dependency checks.
+HyperFrames is optional and is not the default editing or animation system. HyperFame's own native editor and keyframe model handle ordinary projects. HyperFrames is reserved for users who explicitly choose its advanced HTML composition/animation capabilities. Its source is available as the vendor/HyperFrames Git submodule, pinned to a specific upstream commit; users do not need to initialize that submodule to launch or use the native editor. The base HyperFame application must launch without the HyperFrames CLI, Node.js or its browser runtime. Enabling the engine activates its own dependency checks.
 
 HyperFrames preview should be presented inside the shared Studio browser preview, not as a separate creative application or external browser window. See the HyperFrames engine integration document.
 
@@ -80,42 +82,46 @@ This implementation status is based on committed source inspection. It is not a 
 
 ---
 
-## Unified Studio + Browser Preview branch update
+## Unified Studio + Browser Preview branch implementation update
 
 **Working branch:** `agent/unified-studio-browser-preview`  
-**Status:** implementation in progress; Windows GUI acceptance is not yet verified.
+**Status:** implementation in progress; the Windows GUI acceptance criteria are not yet verified.
 
 ### Implemented in this branch
 
-- Replaced the twelve-destination shell with app-level Projects, Studio, Settings and Logs navigation.
-- Added a shared `ProjectContext` for project open/create/save notifications and recent-project restoration.
-- Reused the original AI Video Studio production pages as panels inside Studio rather than displaying its second navigation shell.
-- Moved the original FFmpeg export panel into the unified engine selector.
-- Moved PowerShell MCP controls to Settings → Automation Control, with an enable/disable control. The original manual server/tunnel controls and DPAPI-backed credential implementation are retained.
-- Integrated C Builder against the shared project context. Its visible editing surface is a scene list and scene properties; internal timing/track data remains for engine interoperability.
-- Added an embedded Qt WebEngine preview panel with play/pause, seek, fullscreen and refresh controls.
-- Added an ephemeral loopback-only preview server. Native media is served through opaque project asset IDs; synchronized HyperFrames files are confined to the project's generated workspace; byte-range requests are supported for media seeking.
-- Added preview modes for native scene compositions, synchronized official HyperFrames compositions and the latest available AI Video Studio FFmpeg output.
-- Added a single Studio Render & Export engine selector for AI Video Studio/FFmpeg, optional HyperFrames and the remote GPU Worker.
+- Replaced the separate creative destinations with Projects, Studio, Settings and Logs at the application level.
+- Added one shared `ProjectContext` for project creation/opening, recent-project restoration and change notifications.
+- Embedded the original AI Video Studio workflow as production panels in the unified Studio instead of showing a second application window.
+- Connected the original AI Video Studio project setup/save workflow to the shared project metadata and refreshed preview after FFmpeg output.
+- Integrated C Builder with the shared project. Its visible editor uses a scene list, scene ordering, scene properties and a selected-scene Motion & Keyframes panel; no multitrack editor is exposed.
+- Added a renderer-neutral keyframe model with validation and linear, hold, ease-in, ease-out and ease-in-out interpolation.
+- Added native browser-preview interpolation for position X/Y, scale X/Y, rotation, opacity and audio volume.
+- Added an embedded Qt WebEngine panel with native scene playback/seek/fullscreen/refresh controls and FFmpeg rendered-output playback.
+- Native preview assets are served by opaque project asset IDs from a loopback-only server with range support and path restrictions.
+- Official HyperFrames preview now runs through the pinned upstream CLI using `preview --foreground --no-open --json`; its returned loopback Studio URL is loaded in the embedded browser. Generated composition HTML is not misrepresented as the official runtime.
+- HyperFrames preview synchronization includes a native-project fingerprint so stale synchronized output is not selected; the generated workspace is checked against symlink/path escapes.
+- Added one Studio Render & Export engine selector for the original AI Video Studio/FFmpeg workflow, optional HyperFrames and remote GPU Worker.
+- Moved PowerShell MCP controls into Settings → Automation Control. MCP/tunnel startup remains manual; disabling the integration stops the tunnel. Existing DPAPI credential protection is retained.
 - Bound HyperFrames and GPU Worker UI hosts to the shared active project.
-- Kept the official HyperFrames submodule, original GPU Worker bundle/client implementation and independent website outside the scope of this UI refactor.
+- The original GPU Worker bundle/client and independent website were not rewritten.
 
-### Verification added
+### Verification
 
-- Added desktop tests for loopback preview serving, asset allow-listing, path traversal rejection, media byte ranges, shared project persistence and navigation policy.
-- Added a GitHub Actions desktop smoke workflow to compile the package and run those tests.
+- Added a desktop smoke workflow that runs `compileall` and the desktop pytest suite.
+- Added tests for shared project persistence, loopback preview asset access/range requests/path traversal, rendered-output preview, HyperFrames sync freshness, no-open CLI arguments, native keyframe interpolation and navigation/editor boundaries.
+- Record the latest Actions result from this branch before claiming a final passing test count.
 
-**Test status:** the workflow has been added, but no successful workflow run or Windows desktop launch is claimed in this status update. Check the branch's Actions results before treating these changes as verified.
+**Not verified:** launching the actual Windows application, Qt WebEngine playback/fullscreen on Windows, and live rendering against a deployed GPU Worker. No real-application screenshots are available from this environment.
 
 ### Remaining work
 
-- Execute the desktop smoke workflow and resolve any failures.
-- Run the application on Windows and validate Qt WebEngine deployment, actual playback, seek, fullscreen, project switching and preview shutdown.
-- Capture screenshots from the real Windows application.
-- Finish a common render-job queue contract across all engines, including consistent preflight/capability reporting, progress, cancellation, errors and output history. The current engine selector hosts the original engine-specific controls; it is not yet a fully unified job queue.
-- Complete C Builder parity with the original Scene Builder/Concat workflows and validate all scene, caption, typography and media operations against real projects.
-- Validate the official HyperFrames synchronized preview against its pinned upstream runtime.
-- Test GPU Worker ZIP round-trip compatibility against the original source package and a live worker; the worker itself must remain unchanged.
-- Verify base application startup on Windows with HyperFrames and the remote GPU Worker unavailable.
+- Implement and test the native FFmpeg export path so exported videos interpret the native keyframe data; current native keyframes are stored and previewed but are not yet rendered by the original random-media AI Video Studio renderer.
+- Finish a common render-job queue with consistent preflight/capability reporting, progress, cancellation, logs, output history and final results across the three export adapters. The current selector hosts engine-specific controls and is not yet a complete unified job queue.
+- Complete C Builder parity for transitions, overlays, typography, captions, trimming and duration controls while keeping the UI scene/object-oriented.
+- Add granular MCP capability permission controls; the current Settings panel reports the prompt-approval default and existing allowlisted workflow/security behavior.
+- Validate the official HyperFrames Studio preview against the pinned upstream runtime on Windows.
+- Validate the original GPU Worker ZIP round-trip and live remote upload/render flow without modifying the worker.
+- Test base application startup with optional HyperFrames and remote GPU Worker unavailable.
+- Capture screenshots from the actual Windows application after GUI validation.
 
-This branch update records code changes and newly added tests, not production readiness or completion of every acceptance criterion.
+This branch update records implementation and automated checks, not production readiness or completion of all acceptance criteria.
