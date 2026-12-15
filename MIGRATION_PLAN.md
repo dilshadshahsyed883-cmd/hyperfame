@@ -2,16 +2,20 @@
 
 ## Stage 1 — merged Python foundation
 
-Status: implemented in the separately delivered `HyperFame_Studio_Python_MCP_Merged.zip` bundle.
+Status: Python application shell and shared project/media/narration/timeline foundations are committed. The original AI Video Studio and PowerShell MCP source implementations have not yet been imported into this repository; the earlier ZIP handoff is not currently available as a mounted source archive in this workspace.
 
 - Keep the existing AI Video Studio PySide6 desktop shell and production pipeline.
 - Bring the PowerShell MCP server into the same Python application environment.
 - Replace the separate Tkinter MCP control panel with a PySide6 Windows MCP page.
 - Preserve manual Start/Stop behavior; do not auto-start the MCP server or authenticated tunnel.
 - Preserve DPAPI key storage, Codex STDIO registration, tunnel Doctor, logs and dashboard access.
-- Run Python compilation, MCP safe-operation tests and config-helper tests.
+- Preserve a source-only development cadence until the user requests testing or builds.
 
-## Stage 2 — Scene Builder migration audit
+## Stage 2 — source import and Scene Builder migration audit
+
+- Import the original AI Video Studio and PowerShell MCP source archives without replacing the current foundation.
+- Resolve their dependency overlap and preserve manual MCP/tunnel startup.
+- Import the actual Scene Builder repository/source snapshot and inventory its editor modules.
 
 - Import the actual Scene Builder repository/source snapshot and inventory its editor modules.
 - Map project format, timeline model, tracks, clips, media assets, preview, audio, transitions, effects and export paths.
@@ -20,7 +24,7 @@ Status: implemented in the separately delivered `HyperFame_Studio_Python_MCP_Mer
 
 ## Stage 3 — native desktop timeline and preview
 
-- Implement a PySide6 timeline model and editor incrementally.
+- Extend the committed renderer-neutral timeline model into a PySide6 timeline editor incrementally.
 - Connect HyperFrames composition preview through a dedicated adapter rather than rewriting HyperFrames itself.
 - Keep the existing rendering path available until the new path passes parity tests.
 - Add multi-track editing, scrubbing, audio waveforms, keyframes, typography, transitions and project persistence in separate milestones.
@@ -34,4 +38,4 @@ Status: implemented in the separately delivered `HyperFame_Studio_Python_MCP_Mer
 
 ## Scope boundary
 
-The two initial ZIPs contain AI Video Studio and PowerShell MCP. They do not contain the full Scene Builder source tree or HyperFrames upstream source, so Stage 2 requires those sources before a truthful feature-by-feature conversion can begin.
+The original AI Video Studio and PowerShell MCP ZIPs are required for faithful source import. The full Scene Builder source tree is separately required for C Builder parity. The official HyperFrames repository is now declared as an optional, pinned Git submodule at `vendor/hyperframes`; it is not a prerequisite for the base app.
