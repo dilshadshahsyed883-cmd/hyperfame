@@ -279,6 +279,9 @@ class PreviewServer:
                     root / "Exports" / ".preview_pending.mp4",
                     root / "Exports" / "final_video.mp4",
                     root / "Exports" / ".pipeline_preview_pending.mp4",
+                    root / "exports" / ".preview_pending.mp4",
+                    root / "exports" / "final_video.mp4",
+                    root / "exports" / ".pipeline_preview_pending.mp4",
                 ):
                     if candidate.is_file():
                         try:
