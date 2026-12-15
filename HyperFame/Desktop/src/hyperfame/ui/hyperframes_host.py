@@ -317,7 +317,7 @@ class HyperFramesWorkspace(QWidget):
                 f"{result.copied_assets} media files copied]"
             )
             self.hf_output.appendPlainText(f"[Composition: {result.composition_file}]")
-            self.project_context.refresh()
+            self.project_context.replace_document(self.current_project, persist=False)
         except (OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
             QMessageBox.warning(self, "HyperFrames Sync", str(exc))
 
