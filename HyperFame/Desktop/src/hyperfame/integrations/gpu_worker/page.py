@@ -45,9 +45,10 @@ class _TaskRunner(QThread):
 
 
 class GPUWorkerPage(QWidget):
-    def __init__(self, settings: SettingsStore, project_provider: Callable, parent=None) -> None:
+    def __init__(self, settings: SettingsStore, project_provider: Callable, parent=None, render_jobs=None) -> None:
         super().__init__(parent)
         self.settings = settings
+        self.render_jobs = render_jobs
         self.project_provider = project_provider
         self._task: _TaskRunner | None = None
         self.bundle_path = str(settings.get("gpu_worker.last_bundle", "") or "")
@@ -269,6 +270,7 @@ class GPUWorkerPage(QWidget):
             self.settings.set("gpu_worker.pending_bundle", "")
             self.bundle_status.setText("Worker validation passed; resumable upload completed.")
             self._log(f"Job {job_id}: {result.get('state', 'accepted')}")
+            self._record_shared_remote_job(job_id, result)
             self._refresh_jobs_table({job_id: result})
         self._run_task(operation, success)
 
@@ -278,6 +280,37 @@ class GPUWorkerPage(QWidget):
             return None
         return self.jobs_table.item(row, 0).text()
 
+    def _record_shared_remote_job(self, job_id: str, status: dict) -> None:
+        if self.render_jobs is None:
+            return
+        root, _project = self.project_provider()
+        state = str(status.get("state", "queued")).casefold()
+        state_map = {
+            "accepted": "queued", "pending": "queued", "queued": "queued",
+            "running": "running", "processing": "running",
+            "completed": "completed", "complete": "completed",
+            "failed": "failed", "error": "failed",
+            "cancelled": "cancelled", "canceled": "cancelled",
+        }
+        normalized = state_map.get(state, "queued")
+        progress = status.get("progress_percent", status.get("progress"))
+        if not isinstance(progress, (int, float)):
+            progress = None
+        error = str(status.get("error", ""))
+        message = str(status.get("message") or status.get("state") or "Remote job accepted")
+        store_id = f"gpu-worker:{job_id}"
+        if self.render_jobs.get(store_id) is None:
+            self.render_jobs.create(
+                "gpu_worker", "remote render", str(root or ""), job_id=store_id,
+                external_id=job_id, status=normalized, message=message,
+            )
+        changes = {"status": normalized, "message": message, "error": error}
+        if progress is not None:
+            changes["progress"] = max(0.0, min(100.0, float(progress)))
+        output_path = status.get("output_path") or status.get("output_file")
+        if output_path:
+            changes["output_path"] = str(output_path)
+        self.render_jobs.update(store_id, **changes)
     def _refresh_jobs_table(self, statuses: dict | None = None) -> None:
         statuses = statuses or {}
         self.jobs_table.setRowCount(len(self.jobs))
@@ -324,6 +357,7 @@ class GPUWorkerPage(QWidget):
         def success(result):
             self._refresh_jobs_table(result)
             for job_id, status in result.items():
+                self._record_shared_remote_job(job_id, status)
                 state = status.get("state", "unknown")
                 self._log(f"Job {job_id}: {state}" + (f" — {status['error']}" if status.get("error") else ""))
         self._run_task(operation, success)
@@ -339,6 +373,7 @@ class GPUWorkerPage(QWidget):
             QMessageBox.warning(self, "GPU Worker", str(exc))
             return
         def success(result):
+            self._record_shared_remote_job(job_id, result)
             self._refresh_jobs_table({job_id: result})
             self._log(f"Job {job_id}: {result.get('state', 'cancellation requested')}")
         self._run_task(lambda _progress: client.cancel_job(job_id), success)
@@ -362,6 +397,10 @@ class GPUWorkerPage(QWidget):
             QMessageBox.warning(self, "GPU Worker", str(exc))
             return
         def success(result):
+            if self.render_jobs is not None:
+                store_id = f"gpu-worker:{job_id}"
+                if self.render_jobs.get(store_id) is not None:
+                    self.render_jobs.update(store_id, status="completed", progress=100, output_path=str(result), message="Remote render downloaded")
             self._log(f"Rendered MP4 downloaded: {result}")
             QMessageBox.information(self, "GPU Worker", f"Output saved to:\n{result}")
         self._run_task(lambda _progress: client.download_output(job_id, destination), success)
