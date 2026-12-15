@@ -201,8 +201,8 @@ class HyperFramesWorkspace(QWidget):
     def _read_preview_stdout(self) -> None:
         chunk = bytes(self.preview_process.readAllStandardOutput()).decode("utf-8", errors="replace")
         self._preview_stdout_buffer += chunk
-        while "\\n" in self._preview_stdout_buffer:
-            line, self._preview_stdout_buffer = self._preview_stdout_buffer.split("\\n", 1)
+        while "\n" in self._preview_stdout_buffer:
+            line, self._preview_stdout_buffer = self._preview_stdout_buffer.split("\n", 1)
             line = line.strip()
             if not line:
                 continue
@@ -232,6 +232,7 @@ class HyperFramesWorkspace(QWidget):
     def _preview_start_timeout(self) -> None:
         if self.preview_process.state() != QProcess.ProcessState.NotRunning and not self._preview_url:
             self.previewError.emit("Official HyperFrames preview did not become ready within 20 seconds.")
+
     def _preview_process_finished(self, exit_code: int, _exit_status: QProcess.ExitStatus) -> None:
         was_stopping = self._preview_stopping
         self._preview_stopping = False
@@ -256,6 +257,7 @@ class HyperFramesWorkspace(QWidget):
     def _kill_preview_if_running(self) -> None:
         if self.preview_process.state() != QProcess.ProcessState.NotRunning:
             self.preview_process.kill()
+
     def _refresh_hyperframes_status(self) -> None:
         status = self.feature.status()
         self.hyperframes_status.setText(status.message)
