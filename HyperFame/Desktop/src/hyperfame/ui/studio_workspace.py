@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
-    QComboBox, QLabel, QStackedWidget, QTabWidget, QVBoxLayout, QWidget
+    QComboBox, QLabel, QMessageBox, QStackedWidget, QTabWidget, QVBoxLayout, QWidget
 )
 
 from hyperfame.core.render_jobs import RenderJobStore
@@ -136,6 +136,13 @@ class StudioWorkspace(QWidget):
         return self.ai_video_studio.settings_widget
 
     def closeEvent(self, event) -> None:
+        if self.gpu_worker.worker_page.is_busy:
+            QMessageBox.information(
+                self, "GPU Worker operation in progress",
+                "Wait for the current upload, validation, download or packaging task to finish before closing HyperFame.",
+            )
+            event.ignore()
+            return
         if not self.ai_video_studio.close():
             event.ignore()
             return
