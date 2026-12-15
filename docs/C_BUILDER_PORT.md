@@ -37,7 +37,7 @@ Supporting inserts are limited to 500 per generation and use a narration-clock a
 
 These features are intentionally not represented as complete:
 
-- Native Concat concat.json import/export and full project-bundle compatibility.
+- Full native Concat project-bundle compatibility beyond the active-timeline JSON import/export bridge.
 - AI-authored complete native timeline plans, revision-bound inventory validation and contact-sheet visual review.
 - Persistent media scan cache, learned keyword rules, selection-budget redistribution and journaled used/ archival.
 - Full native project-bundle packaging and media relocation/copying.
