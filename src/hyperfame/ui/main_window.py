@@ -206,7 +206,9 @@ class MainWindow(QMainWindow):
         self.video_mix.setDecimals(1)
         self.video_mix.setValue(70.0)
         generate = QPushButton("Generate Visual Plan")
+        apply_plan = QPushButton("Apply Plan to Timeline")
         generate.clicked.connect(self._generate_visual_plan)
+        apply_plan.clicked.connect(self._apply_visual_plan_to_timeline)
         controls.addWidget(QLabel("Video share (%)"))
         controls.addWidget(self.video_mix)
         controls.addWidget(QLabel("Image share (%)"))
@@ -216,6 +218,7 @@ class MainWindow(QMainWindow):
         )
         controls.addWidget(self.image_mix_label)
         controls.addWidget(generate)
+        controls.addWidget(apply_plan)
         controls.addStretch(1)
         layout.addLayout(controls)
         self.visual_plan_status = QLabel(
@@ -592,6 +595,50 @@ class MainWindow(QMainWindow):
             f"Created {len(items)} visual slots; {missing} need manual visual selection. "
             "This is deterministic filename/keyword matching, not AI-generated editorial judgment."
         )
+
+    def _apply_visual_plan_to_timeline(self) -> None:
+        if self.current_project is None or self.current_project_root is None:
+            QMessageBox.information(self, "Visual Plan", "Open a project first.")
+            return
+        if not self.visual_plan:
+            QMessageBox.information(self, "Visual Plan", "Generate a visual plan first.")
+            return
+        assets = {asset.asset_id: asset for asset in self.media_assets}
+        try:
+            timeline = TimelineDocument.from_dict(self.current_project.get("timeline", {}))
+            tracks = {track.kind: track for track in timeline.tracks}
+            added = 0
+            for item in self.visual_plan:
+                asset = assets.get(item.get("asset_id"))
+                if asset is None:
+                    continue
+                track = tracks.get(asset.media_type)
+                if track is None:
+                    track = add_track(
+                        timeline,
+                        f"{asset.media_type.title()} 1",
+                        kind=asset.media_type,
+                    )
+                    tracks[asset.media_type] = track
+                clip = TimelineClip(
+                    asset_id=asset.asset_id,
+                    track_id=track.track_id,
+                    start=float(item["start"]),
+                    duration=float(item["duration"]),
+                    kind=asset.media_type,
+                    label=asset.filename,
+                )
+                add_clip(timeline, clip)
+                added += 1
+            self.current_project["timeline"] = timeline.to_dict()
+            save_project(self.current_project_root, self.current_project)
+            self._refresh_timeline()
+            self.timeline_status.setText(
+                f"Applied {added} planned visuals to the timeline. "
+                "Unmatched narration cues remain available for manual coverage."
+            )
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            QMessageBox.warning(self, "Visual Plan", str(exc))
 
     def _refresh_timeline(self) -> None:
         if self.current_project is None:
