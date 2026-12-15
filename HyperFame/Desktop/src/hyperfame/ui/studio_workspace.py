@@ -6,12 +6,14 @@ from PySide6.QtWidgets import (
     QComboBox, QLabel, QStackedWidget, QTabWidget, QVBoxLayout, QWidget
 )
 
+from hyperfame.core.render_jobs import RenderJobStore
 from hyperfame.core.settings import SettingsStore
 from hyperfame.modules.ai_video_studio.host import AIStudioHost
 from hyperfame.modules.c_builder.host import CBuilderHost
 from hyperfame.ui.browser_preview import BrowserPreviewPanel
 from hyperfame.ui.gpu_worker_host import GPUWorkerWorkspace
 from hyperfame.ui.hyperframes_host import HyperFramesWorkspace
+from hyperfame.ui.render_jobs import RenderJobsPanel
 
 
 class StudioWorkspace(QWidget):
@@ -21,12 +23,13 @@ class StudioWorkspace(QWidget):
         super().__init__(parent)
         self.settings = settings
         self.project_context = project_context
+        self.render_jobs = RenderJobStore(self)
 
-        self.ai_video_studio = AIStudioHost(project_context, settings, self)
+        self.ai_video_studio = AIStudioHost(project_context, settings, self, render_jobs=self.render_jobs)
         self.c_builder = CBuilderHost(settings, project_context=project_context, parent=self)
-        self.hyperframes = HyperFramesWorkspace(settings, project_context=project_context, parent=self)
+        self.hyperframes = HyperFramesWorkspace(settings, project_context=project_context, parent=self, render_jobs=self.render_jobs)
         self.browser_preview = BrowserPreviewPanel(project_context, self.hyperframes, self)
-        self.gpu_worker = GPUWorkerWorkspace(settings, project_context=project_context, parent=self)
+        self.gpu_worker = GPUWorkerWorkspace(settings, project_context=project_context, parent=self, render_jobs=self.render_jobs)
 
         self.workspace_tabs = QTabWidget(self)
         self.workspace_tabs.setDocumentMode(True)
@@ -65,8 +68,33 @@ class StudioWorkspace(QWidget):
         self.engine_pages.addWidget(self.gpu_worker)
         self.engine_selector.currentIndexChanged.connect(self.engine_pages.setCurrentIndex)
         layout.addWidget(self.engine_pages, 1)
+
+        self.render_jobs_panel = RenderJobsPanel(self.render_jobs, page)
+        self.render_jobs_panel.cancelRequested.connect(self._cancel_render_job)
+        layout.addWidget(self.render_jobs_panel)
         return page
 
+    def _cancel_render_job(self, job_id: str) -> None:
+        job = self.render_jobs.get(job_id)
+        if job is None:
+            return
+        if job.engine == "ffmpeg" and job.operation == "production pipeline":
+            controller = self.ai_video_studio._controller
+            if controller is not None:
+                controller.cancel_pipeline()
+                self.render_jobs.update(job_id, status="cancelling", message="Cancellation requested")
+            return
+        if job.engine == "hyperframes":
+            self.hyperframes._stop_process()
+            return
+        if job.engine == "gpu_worker" and job.external_id:
+            table = self.gpu_worker.worker_page.jobs_table
+            for row in range(table.rowCount()):
+                item = table.item(row, 0)
+                if item is not None and item.text() == job.external_id:
+                    table.selectRow(row)
+                    self.gpu_worker.worker_page._cancel_selected()
+                    return
     @property
     def automation_control_widget(self) -> QWidget:
         return self.ai_video_studio.automation_control_widget
