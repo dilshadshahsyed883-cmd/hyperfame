@@ -37,7 +37,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self, settings=None) -> None:
         super().__init__()
-        self.settings = settings
+        self.settings = settings if settings is not None else SettingsStore()
         self.setWindowTitle("HyperFame Studio")
         self.setMinimumSize(1120, 740)
         self.resize(1600, 980)
