@@ -63,6 +63,8 @@ class CBuilderHost(QWidget):
         self.narration_sections: list[dict] = []
         self.manifest_path: str | None = None
         self.scan_worker: _ScanWorker | None = None
+        self._scan_generation = 0
+        self._scan_pending = False
         self.preferences = CBuilderPreferences()
 
         layout = QVBoxLayout(self)
@@ -151,6 +153,8 @@ class CBuilderHost(QWidget):
         return page
 
     def _on_shared_project_changed(self, root, document) -> None:
+        self._scan_generation += 1
+        self._scan_pending = False
         self.project_root = Path(root) if root else None
         self.project = document
         self.assets = []
@@ -667,6 +671,7 @@ class CBuilderHost(QWidget):
 
     def _scan_media(self) -> None:
         if self.scan_worker and self.scan_worker.isRunning():
+            self._scan_pending = True
             return
         folders = [
             Path(value).expanduser() for value in (
@@ -683,13 +688,28 @@ class CBuilderHost(QWidget):
             return
         self.scan_button.setEnabled(False)
         self.media_status.setText("Scanning media in the background…")
+        generation = self._scan_generation
         self.scan_worker = _ScanWorker(folders, self)
-        self.scan_worker.finished_assets.connect(self._scan_finished)
-        self.scan_worker.failed.connect(self._scan_failed)
-        self.scan_worker.finished.connect(lambda: self.scan_button.setEnabled(True))
+        self.scan_worker.finished_assets.connect(
+            lambda assets, token=generation: self._scan_finished(assets, token)
+        )
+        self.scan_worker.failed.connect(
+            lambda message, token=generation: self._scan_failed(message, token)
+        )
+        self.scan_worker.finished.connect(
+            lambda token=generation: self._on_scan_worker_finished(token)
+        )
         self.scan_worker.start()
 
-    def _scan_finished(self, assets: list[MediaAsset]) -> None:
+    def _on_scan_worker_finished(self, _generation: int) -> None:
+        self.scan_button.setEnabled(True)
+        if self._scan_pending:
+            self._scan_pending = False
+            self._scan_media()
+
+    def _scan_finished(self, assets: list[MediaAsset], generation: int | None = None) -> None:
+        if generation is not None and generation != self._scan_generation:
+            return
         if self.project:
             existing_by_path = {}
             for row in self.project.get("assets", []):
@@ -803,7 +823,9 @@ class CBuilderHost(QWidget):
                 f"Project: {self.project.get('title', self.project_root.name)} — {len(assets)} library assets found."
             )
 
-    def _scan_failed(self, message: str) -> None:
+    def _scan_failed(self, message: str, generation: int | None = None) -> None:
+        if generation is not None and generation != self._scan_generation:
+            return
         self.media_status.setText("Media scan failed.")
         QMessageBox.warning(self, "Media Library", message)
 
