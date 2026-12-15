@@ -180,6 +180,7 @@ class AIStudioHost(QWidget):
             self.studio_widget.setCurrentIndex(index)
 
     def closeEvent(self, event) -> None:
-        if self._controller is not None:
-            self._controller.close()
+        if self._controller is not None and not self._controller.close():
+            event.ignore()
+            return
         super().closeEvent(event)
