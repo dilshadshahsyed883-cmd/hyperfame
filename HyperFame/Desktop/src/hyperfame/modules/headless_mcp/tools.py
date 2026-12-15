@@ -208,7 +208,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "project_open": "Open an existing HyperFame project folder in the Headless session and return its compact project summary. Opening an already-open project returns its current in-memory state.",
     "project_save": "Atomically persist an open HyperFame project. Optional name changes the project title. A disk revision conflict is refused rather than overwriting external changes.",
     "project_close": "Close an open Headless project. With save:true it is saved first; otherwise unsaved in-memory changes are discarded.",
-    "project_summary": "Read compact project counts, frame settings, duration and paged clip groups. HyperFame currently has no compound overlay-group model; that capability is reported as unsupported rather than inferred.",
+    "project_summary": "Read compact project counts, frame settings, duration and paged trackGroups. HyperFame currently has no compound clip or overlay-group model; those capabilities are reported as unsupported rather than inferred.",
     "editing_capabilities": "Read-only versioned capability registry for the current Headless build. Reports implemented tools, available project/workspace/media operations and explicitly unsupported GUI or timeline features.",
     "editor_readiness": "Read-only Headless readiness snapshot. GUI playback, drag, modal and selection state are unsupported; reports service readiness and active Headless project sessions.",
     "project_get": "Return the complete in-memory HyperFame project document and its deterministic revision. Large documents should be read only when needed.",
