@@ -9,9 +9,10 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
     QPlainTextEdit, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget, QInputDialog,
+    QVBoxLayout, QWidget,
 )
 
+from hyperfame.core.keyframes import KEYFRAME_PROPERTIES, INTERPOLATIONS, normalize_keyframes
 from hyperfame.core.media_library import MediaAsset
 from hyperfame.core.project import PROJECT_FILENAME, create_project, load_project, save_project
 from hyperfame.core.settings import SettingsStore
@@ -84,6 +85,7 @@ class CBuilderHost(QWidget):
         self.timeline_tab = self._scene_tab()
         self.tabs.addTab(self.timeline_tab, "Scenes")
         self.tabs.addTab(self._style_tab(), "Typography & Composition")
+        self.tabs.addTab(self._motion_tab(), "Motion & Keyframes")
         layout.addWidget(self.tabs, 1)
         if self.project_context is not None:
             self.project_context.projectChanged.connect(self._on_shared_project_changed)
@@ -442,7 +444,7 @@ class CBuilderHost(QWidget):
         apply_clip.clicked.connect(self._apply_clip_properties)
         layout.addWidget(apply_clip)
         actions = QHBoxLayout()
-        for label, callback in (("Reorder Scene", self._move_clip), ("Trim Scene", self._trim_clip), ("Split Scene", self._split_clip), ("Remove Scene", self._remove_clip), ("Save Project", self._save_project)):
+        for label, callback in (("Move Scene Up", self._move_scene_up), ("Move Scene Down", self._move_scene_down), ("Remove Scene", self._remove_clip), ("Save Project", self._save_project)):
             button = QPushButton(label)
             button.clicked.connect(callback)
             actions.addWidget(button)
