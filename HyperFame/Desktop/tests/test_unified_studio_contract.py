@@ -35,7 +35,11 @@ def test_c_builder_scene_ui_does_not_expose_multitrack_editor():
     source = (SOURCE / "modules" / "c_builder" / "host.py").read_text(encoding="utf-8")
     assert 'self.tabs.addTab(self.timeline_tab, "Scenes")' in source
     assert '["Scene", "Media", "Type", "Duration", "Label"]' in source
+    assert "Motion & Keyframes" in source
+    assert "Move Scene Up" in source
     assert "Timeline Editing" not in source
+    assert "Trim Scene" not in source
+    assert "Split Scene" not in source
     assert '("Add Track", self._add_track)' not in source
 
 
