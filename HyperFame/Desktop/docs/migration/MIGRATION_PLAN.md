@@ -40,7 +40,7 @@ The canonical repository layout and compatibility rules are documented in [the r
 
 - Desktop Python dependencies and compatibility requirement files live under `HyperFame/Desktop/requirements/` and `HyperFame/Desktop/`.
 - Desktop application code remains under `HyperFame/Desktop/src/hyperfame/`.
-- The independent FastAPI website remains isolated under `HyperFame/Website/`.
+- The independent FastAPI website remains isolated under `HyperFame/HyperFame-Web/`.
 - Imported source snapshots remain under `Source/`.
 - The optional HyperFrames submodule remains under `HyperFame/Desktop/vendor/HyperFrames`; the original Scene Builder source submodule remains under `Source/Scene-Builder`.
 - GPU Worker protocols and accepted ZIP format are not changed by repository organization.

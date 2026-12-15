@@ -1,6 +1,6 @@
 # HyperFame Documentation
 
-This index covers the Desktop product. Website documentation is maintained separately under `../../Website/docs/`.
+This index covers the Desktop product. HyperFame-Web documentation is maintained separately under `../../HyperFame-Web/docs/`.
 
 ## Architecture
 - [HyperFrames integration specification](architecture/HYPERFRAMES_INTEGRATION_SPEC.md)
@@ -25,10 +25,10 @@ This index covers the Desktop product. Website documentation is maintained separ
 ## Repository boundaries
 
 - Desktop application code: `src/hyperfame/` (relative to `HyperFame/Desktop/`).
-- Website: `../Website/` (relative to `HyperFame/`).
+- Website: `HyperFame-Web/` (relative to `HyperFame/`).
 - Canonical desktop dependencies: `requirements/`.
 - Imported original source: `../../Source/`.
 - Optional HyperFrames submodule: `vendor/HyperFrames`.
 - Original Scene Builder source submodule: `../../Source/Scene-Builder`.
 
-The website's deployment, security and operational documents remain in `../../Website/docs/` and are not duplicated here.
+The HyperFame-Web deployment, security and operational documents remain in `../../HyperFame-Web/docs/` and are not duplicated here.

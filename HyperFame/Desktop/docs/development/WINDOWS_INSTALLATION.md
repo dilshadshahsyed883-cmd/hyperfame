@@ -16,7 +16,7 @@ Use:
 │   ├── .git\
 │   ├── HyperFame\
 │   │   ├── Desktop\             # PySide6 desktop application
-│   │   ├── Website\             # Independent FastAPI website
+│   │   ├── HyperFame-Web\             # Independent FastAPI website
 │   │   └── GPU-Worker\          # Remote GPU Worker integration guide
 │   ├── Source\                  # Original imported source and pinned Scene Builder source
 │   └── README.md

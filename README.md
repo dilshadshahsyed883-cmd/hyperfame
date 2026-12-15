@@ -8,7 +8,7 @@ A modular video-production platform organized into three products and a separate
 hyperfame/
 ├── HyperFame/
 │   ├── Desktop/       # Native PySide6 desktop application
-│   ├── Website/       # Independent FastAPI website
+│   ├── HyperFame-Web/       # Independent FastAPI website
 │   └── GPU-Worker/    # Remote GPU Worker integration and deployment guide
 │
 ├── Source/
@@ -45,11 +45,11 @@ OCR also requires the separate Tesseract application on PATH.
 
 See [Desktop README](HyperFame/Desktop/README.md) and [Desktop documentation](HyperFame/Desktop/docs/README.md).
 
-## 2. HyperFame Website
+## 2. HyperFame Web
 
-The independent FastAPI website is in `HyperFame/Website/`. Its dependencies, configuration, tests, authentication, deployment files and website documentation remain inside that product.
+The independent FastAPI website is in `HyperFame/HyperFame-Web/`. Its dependencies, configuration, tests, authentication, deployment files and website documentation remain inside that product.
 
-See [Website README](HyperFame/Website/README.md).
+See [HyperFame-Web README](HyperFame/HyperFame-Web/README.md).
 
 ## 3. HyperFame GPU Worker
 
