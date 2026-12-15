@@ -36,15 +36,33 @@ Within the single Studio workspace, expose integrated tools as tabs, panels, con
 
 The exact arrangement should follow the original AI Video Studio workflow where practical. Avoid a visual redesign for its own sake.
 
-## 3. No visible editing timeline
+## 3. Native editing, keyframes and no multitrack timeline
 
-The end-user interface must not show a multitrack timeline editor.
+HyperFame must provide its own **native editing and animation system** for ordinary projects. This is the default editing path and must not require HyperFrames, Node.js, a browser animation package or the HyperFrames submodule.
 
-Remove or hide the top-level Timeline Editor destination, multi-track lanes, clip blocks, drag-between-track editing UI and timeline-specific sample dashboards. Do not add a replacement multitrack timeline elsewhere.
+The native system owns the ordinary project-editing model, including scene/clip ordering, trimming and duration, media placement, text and image overlays, basic transitions, transform properties and simple property animation. Keep the project representation renderer-neutral and owned by HyperFame.
 
-This is a UI/product decision, not a requirement to delete useful internal data structures. The existing renderer-neutral timeline/project representation may remain behind the scenes when required for project persistence, scene ordering, C Builder operations, HyperFrames conversion or GPU Worker compatibility. Keep it an implementation detail and do not make the user operate it directly.
+### Native keyframe animation
 
-A simple playback seek bar inside the browser video preview is allowed. It is a player control, not an editing timeline.
+Provide an application-owned keyframe model and editor for common animated properties:
+
+- Position X/Y.
+- Scale X/Y.
+- Rotation.
+- Opacity.
+- Where supported by the native object type: volume and other simple effect/text properties.
+- Interpolation between keyframes, including linear and hold/step behavior.
+- Common easing presets, with room for editable curves in a later iteration.
+
+Keyframes must be stored in the native HyperFame project format with stable object/property references and deterministic time values. The native preview and default export path must interpret this data without calling HyperFrames.
+
+### Editing UI boundary
+
+The user-facing editor remains scene/object/property-oriented. **Do not add a visible multitrack video timeline.** Users edit ordinary content through the Studio composition/scene controls and the selected object's properties.
+
+A compact, selected-object keyframe panel is allowed. It may show a local time ruler, property rows, keyframe markers, value controls and easing selection for the selected object. It must not become a general multitrack clip editor or reintroduce the removed Timeline Editor destination.
+
+A simple playback seek bar inside the browser video preview is also allowed. It is a player control, not an editing timeline.
 
 ## 4. Embedded browser preview
 
@@ -93,7 +111,7 @@ Validate that relative media paths, fonts, audio and browser assets resolve iden
 
 ## 5. Rendering engines are choices, not separate workspaces
 
-Expose one Render / Export area inside Studio. The user chooses an available engine there:
+Expose one Render / Export area inside Studio. Native HyperFame editing and keyframe animation remain the default authoring system; they are not conditional on selecting a rendering engine. The user chooses an available export backend there:
 
 1. Existing AI Video Studio / FFmpeg production workflow.
 2. Official HyperFrames engine (optional).
@@ -139,10 +157,11 @@ Opening a project once should make it available to the Studio tools and render a
 ## 8. Architecture boundaries
 
 - **Main application:** one PySide6 main window and one Studio workspace.
+- **Native Editing & Animation Core:** HyperFame-owned default editing/project model and keyframe system for ordinary work.
 - **AI Video Studio:** source of the primary production workflow; preserve existing working functionality.
 - **C Builder:** integrated scene/composition tooling, not a separate app window.
 - **Preview controller:** shared browser-preview API and embedded browser panel.
-- **HyperFrames adapter:** optional official upstream integration.
+- **HyperFrames adapter:** optional official upstream integration for advanced HTML-based compositions and animation workflows; never a requirement for ordinary editing.
 - **GPU Worker adapter:** remote job client and original-format ZIP preparation.
 - **PowerShell MCP:** settings-only automation service.
 - **Website:** remains a separate FastAPI product; do not merge website UI/backend into the desktop process.
@@ -154,18 +173,22 @@ Heavy rendering, browser tooling and automation may run in separate managed proc
 1. Audit the original AI Video Studio workspace and current HyperFame shell; identify reusable widgets, services and duplicate main-window/navigation code.
 2. Make the AI Video Studio workflow the canonical Studio foundation without nesting a second main window.
 3. Consolidate project selection and active project state.
-4. Move C Builder functionality into Studio as scene/composition tools; retain useful internal project models without exposing a multitrack timeline.
-5. Remove the Timeline Editor, standalone HyperFrames, standalone GPU Worker and standalone PowerShell MCP destinations from user-facing navigation.
-6. Move all PowerShell MCP controls to Settings → Automation Control.
-7. Add the embedded browser preview controller/panel and project-safe local serving where required.
-8. Connect C Builder and HyperFrames preview updates to the active project's browser preview.
-9. Consolidate render/export controls and job status while preserving engine-specific adapters and the original GPU Worker ZIP format.
-10. Test the base application without optional HyperFrames or GPU Worker services, then test each optional integration independently.
+4. Define and implement the HyperFame-owned native editing/animation model, including selected-object keyframe controls, without adding a multitrack timeline.
+5. Move C Builder functionality into Studio as scene/composition tools; retain useful internal project models without exposing a multitrack timeline.
+6. Remove the Timeline Editor, standalone HyperFrames, standalone GPU Worker and standalone PowerShell MCP destinations from user-facing navigation.
+7. Move all PowerShell MCP controls to Settings → Automation Control.
+8. Add the embedded browser preview controller/panel and project-safe local serving where required.
+9. Connect C Builder and HyperFrames preview updates to the active project's browser preview.
+10. Consolidate render/export controls and job status while preserving engine-specific adapters and the original GPU Worker ZIP format.
+11. Test the base application without optional HyperFrames or GPU Worker services, then test each optional integration independently.
 
 ## 10. Acceptance criteria
 
 - [ ] One HyperFame process/window is the normal user-facing desktop application.
 - [ ] The original AI Video Studio production workflow remains available and functional.
+- [ ] Ordinary editing uses HyperFame's own native editing/project model and does not require HyperFrames.
+- [ ] Native keyframes support position, scale, rotation and opacity with deterministic interpolation.
+- [ ] Keyframe controls are available for the selected object without introducing a visible multitrack timeline.
 - [ ] No separate AI Video Studio application window is opened from inside HyperFame.
 - [ ] No visible multitrack timeline editor or Timeline Editor navigation exists.
 - [ ] A simple playback seek control may exist inside the preview player.
