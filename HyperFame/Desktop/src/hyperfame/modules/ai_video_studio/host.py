@@ -103,19 +103,8 @@ class AIStudioHost(QWidget):
 
     def _install_project_bridge(self) -> None:
         controller = self._controller
-        original_save = controller.save_project
-
-        def save_active_project() -> None:
-            if not self.project_context.is_open:
-                QMessageBox.information(
-                    controller, "Open a HyperFame project",
-                    "Create or open the active HyperFame project before saving AI Video Studio settings.",
-                )
-                return
-            original_save()
-            self._sync_legacy_project_data()
-
-        controller.save_project = save_active_project
+        controller.project_context = self.project_context
+        controller.navigate = self.navigate
 
         for callback_name in ("on_render_finished", "on_pipeline_finished"):
             original_callback = getattr(controller, callback_name, None)
@@ -131,31 +120,15 @@ class AIStudioHost(QWidget):
                         pass
 
             setattr(controller, callback_name, refresh_after_output)
-
-    def _sync_legacy_project_data(self) -> None:
-        if not self.project_context.is_open:
-            return
-        root = self.project_context.root
-        legacy_file = root / "project.json"
-        if not legacy_file.is_file():
-            return
-        try:
-            legacy = json.loads(legacy_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return
-        document = self.project_context.document
-        metadata = document.setdefault("metadata", {})
-        metadata["ai_video_studio"] = {
-            key: legacy.get(key)
-            for key in ("project_name", "script", "youtube_links", "voice", "aspect_ratio", "resolution")
-        }
-        self.project_context.replace_document(document, persist=True)
-
     def set_active_project(self, root, document) -> None:
         if self._controller is None:
             return
         controller = self._controller
         if not root or not document:
+            if hasattr(controller, "overview_project_label"):
+                controller.overview_project_label.setText("No active project selected.")
+            if hasattr(controller, "overview_queue_label"):
+                controller.overview_queue_label.setText(f"{len(getattr(controller, 'queue_jobs', []))} jobs queued.")
             controller.folder.clear()
             controller.pipeline_project_path.clear()
             controller.render_project_path.clear()
@@ -176,6 +149,10 @@ class AIStudioHost(QWidget):
             except (OSError, ValueError):
                 pass
 
+        if hasattr(controller, "overview_project_label"):
+            controller.overview_project_label.setText(f"{document.get('title') or Path(root).name}\\n{root}")
+        if hasattr(controller, "overview_queue_label"):
+            controller.overview_queue_label.setText(f"{len(getattr(controller, 'queue_jobs', []))} jobs queued.")
         controller.project_name.setText(str(document.get("title") or Path(root).name))
         controller.project_name.setReadOnly(True)
         controller.folder.setText(str(root))
