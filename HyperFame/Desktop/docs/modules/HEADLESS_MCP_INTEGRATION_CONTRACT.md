@@ -98,6 +98,8 @@ Required interface:
 
 All filesystem access is restricted to explicitly authorized, existing workspace roots. Resolve and verify both source and destination. Reject traversal outside roots, symlinks/reparse points, non-regular files where regular files are required, and hard-linked files for operations whose integrity depends on file identity. Writes are create-only unless the source contract explicitly says otherwise. Copy operations verify the resulting SHA-256. Delete is recoverable Trash only; never fall back to permanent deletion.
 
+Recursive operations are capped at 100,000 entries and an 8-second work slice; text reads are capped at 1 MiB, new text writes and individual keyword files at 32 KiB, cumulative keyword scanning at 2 MB per call, and result pages at 100 rows. Continuation tokens are random, single-use, process-local, expire after two minutes, and are bound to the original operation, authorized root, and scan arguments.
+
 Bound recursive scans, text reads, keyword inspection, and output pages. Continuation cursors must be validated against the original root and scan arguments; a cursor must never expand authorization.
 
 ### MediaService
@@ -107,7 +109,7 @@ Required interface:
 - `probe(path) -> dict`
 - `import_media(project_path, file, copy_to_project=False, provenance=None) -> dict`
 
-Media probing is read-only. Import must use HyperFame's existing project asset representation, preserve original source files, and optionally copy into the project's `media/` directory. A project-local copy is bounded, collision-safe, hashed after copying, and idempotent for an identical already-imported file. Caller-supplied provenance is recorded separately from facts independently measured by HyperFame.
+Media probing is read-only. Import uses HyperFame's existing `MediaAsset` dictionary shape (`asset_id`, `path`, `relative_path`, `filename`, `media_type`, `extension`, size, stream and duration fields), preserving compatibility with the C Builder and Concat bridge. Original source files are preserved; import optionally copies into the project's `media/` directory. A project-local copy is bounded, collision-safe, hashed after copying, and idempotent for an identical already-imported file. A previously linked asset can be upgraded to a project-local copy without creating a duplicate asset. Caller-supplied provenance is recorded separately from facts independently measured by HyperFame.
 
 ### RevisionService
 
