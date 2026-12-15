@@ -26,13 +26,13 @@ register_tools(registry, services)
 
 The function registers only the implemented tools and returns their exact registered names.
 
-The registry adapter must support this minimal interface:
+The registry adapter must support this minimal interface. Every handler accepts one validated arguments dictionary and returns a JSON-serializable result:
 
 ```python
 registry.register(
     name: str,
     description: str,
-    handler: Callable[..., Any],
+    handler: Callable[[dict[str, Any]], Any],
     input_schema: dict[str, Any],
 ) -> None
 ```
@@ -71,7 +71,7 @@ Required interface:
 - `delete(path, expected_name, confirm) -> dict`
 - `remove_from_recent(path, confirm) -> dict`
 - `revision(path) -> str`
-- `validate(path) -> list[dict]`
+- `validate(path, expected_revision=None) -> dict`
 
 Project operations use the existing `hyperfame.core.project` functions and schema. Do not create a parallel Concat manifest or another project file. An open project is held in a headless session context; `project_save` persists it, while `project_close(save=False)` discards unsaved in-memory changes.
 
