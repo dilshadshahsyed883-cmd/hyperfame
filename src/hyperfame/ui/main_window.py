@@ -8,6 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QProcess, Qt
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -47,6 +48,8 @@ from hyperfame.core.timeline_ops import (
     trim_clip,
 )
 from hyperfame.integrations.hyperframes.feature import HyperFramesFeature
+from hyperfame.integrations.hyperframes.project_sync import sync_project
+from hyperfame.integrations.hyperframes.render_config import HyperFramesRenderConfig
 from hyperfame.modules.ai_video_studio.host import AIStudioHost
 
 
@@ -339,6 +342,33 @@ class MainWindow(QMainWindow):
         path_row.addWidget(self.hf_project_path, 1)
         path_row.addWidget(browse)
         layout.addLayout(path_row)
+
+        sync_row = QHBoxLayout()
+        sync_button = QPushButton("Sync Current HyperFame Project")
+        sync_button.clicked.connect(self._sync_hyperframes_project)
+        sync_row.addWidget(sync_button)
+        sync_row.addStretch(1)
+        layout.addLayout(sync_row)
+
+        render_form = QFormLayout()
+        self.hf_format = QComboBox()
+        self.hf_format.addItems(["mp4", "webm", "mov", "gif", "png-sequence", "hls"])
+        self.hf_quality = QComboBox()
+        self.hf_quality.addItems(["looks", "draft", "delivery", "standard", "high"])
+        self.hf_fps = QDoubleSpinBox()
+        self.hf_fps.setRange(1.0, 240.0)
+        self.hf_fps.setDecimals(3)
+        self.hf_fps.setValue(30.0)
+        self.hf_workers = QSpinBox()
+        self.hf_workers.setRange(0, 64)
+        self.hf_workers.setSpecialValueText("Auto")
+        self.hf_browser_gpu = QCheckBox("Disable browser GPU acceleration")
+        render_form.addRow("Output format", self.hf_format)
+        render_form.addRow("Quality", self.hf_quality)
+        render_form.addRow("Frame rate", self.hf_fps)
+        render_form.addRow("Render workers", self.hf_workers)
+        render_form.addRow("Browser capture", self.hf_browser_gpu)
+        layout.addLayout(render_form)
 
         actions = QHBoxLayout()
         self.check_button = QPushButton("Check Project")
@@ -827,6 +857,31 @@ class MainWindow(QMainWindow):
                 self.process.state() != QProcess.ProcessState.NotRunning
             )
 
+    def _sync_hyperframes_project(self) -> None:
+        if self.current_project is None or self.current_project_root is None:
+            QMessageBox.information(self, "HyperFrames", "Open a native HyperFame project first.")
+            return
+        try:
+            result = sync_project(self.current_project_root, self.current_project)
+            self.hf_project_path.setText(str(result.workspace))
+            self.settings.set("hyperframes.last_project", str(result.workspace))
+            self.hf_output.appendPlainText(
+                f"[Synced native timeline: {result.clip_count} clips, "
+                f"{result.copied_assets} media files copied]"
+            )
+            self.hf_output.appendPlainText(f"[Composition: {result.composition_file}]")
+        except (OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+            QMessageBox.warning(self, "HyperFrames Sync", str(exc))
+
+    def _hyperframes_render_config(self) -> HyperFramesRenderConfig:
+        return HyperFramesRenderConfig(
+            format=self.hf_format.currentText(),
+            fps=self.hf_fps.value(),
+            quality=self.hf_quality.currentText(),
+            workers=self.hf_workers.value() or None,
+            no_browser_gpu=self.hf_browser_gpu.isChecked(),
+        )
+
     def _browse_hf_project(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Select HyperFrames project")
         if folder:
@@ -879,7 +934,7 @@ class MainWindow(QMainWindow):
             if not output:
                 return
             command, working_directory = self.hyperframes.adapter.render_command(
-                project, output
+                project, output, config=self._hyperframes_render_config()
             )
             self._start_cli(command, working_directory)
         except (OSError, ValueError, RuntimeError) as exc:
@@ -890,7 +945,9 @@ class MainWindow(QMainWindow):
             return
         self.process.terminate()
         if not self.process.waitForFinished(2500):
-            self.process.kill()
+            self.hyperframes.adapter.stop_process_tree(int(self.process.processId()))
+            if self.process.state() != QProcess.ProcessState.NotRunning:
+                self.process.kill()
         self.hf_output.appendPlainText("[HyperFrames process stopped]")
         self._refresh_hyperframes_status()
 

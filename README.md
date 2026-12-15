@@ -1,6 +1,6 @@
 # HyperFame Studio — Python Desktop Edition
 
-HyperFame Studio is being developed as a modular Windows desktop application. Work is committed directly to `main`.
+HyperFame Studio is being developed as a modular Windows desktop application. Feature work is isolated in dedicated branches.
 
 ## Current source foundation
 
@@ -17,7 +17,8 @@ The initial Python application shell is now in the repository:
 - Renderer-neutral multi-track timeline data model with move, trim, split, frame snapping and ripple-delete operations.
 - Optional HyperFrames feature page and feature gate.
 - HyperFrames CLI discovery and an allow-listed process adapter.
-- HyperFrames project check, preview, render and stop controls.
+- Native timeline synchronization into an editable official HyperFrames HTML composition.
+- Configurable render controls and process-tree stop management.
 - Windows launcher: `run.bat`.
 
 See [Implementation Status](docs/IMPLEMENTATION_STATUS.md) for what is present and what is still pending.
@@ -57,6 +58,7 @@ The AI Video Studio, C Builder and PowerShell MCP navigation pages remain placeh
 The optional HyperFrames architecture and upstream capability map are documented in:
 
 - [HyperFrames Integration Specification](docs/HYPERFRAMES_INTEGRATION_SPEC.md)
+- [HyperFrames Engine Integration](docs/HYPERFRAMES_ENGINE.md)
 
 The official [heygen-com/hyperframes](https://github.com/heygen-com/hyperframes) repository is included as an optional Git submodule at `vendor/hyperframes`, pinned to upstream commit `3a8ff7f672d9ccc7424709f274f2520235af7ee9`. It is not required to launch the base app. Initialize it only when working on the HyperFrames module with `git submodule update --init --recursive`. The Python adapter can also target a separately installed HyperFrames CLI.
 

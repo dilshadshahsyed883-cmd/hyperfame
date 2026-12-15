@@ -10,8 +10,9 @@ This status reflects committed source files, not a test or build report.
 - JSON settings store.
 - Feature registry primitives.
 - Optional HyperFrames feature gate.
-- HyperFrames CLI discovery and allow-listed command adapter.
-- HyperFrames project check, preview, render and process-stop controls.
+- HyperFrames CLI discovery and allow-listed command adapter, including the prepared upstream submodule CLI path.
+- Native timeline-to-HyperFrames HTML composition synchronization with staged media and a provenance manifest.
+- HyperFrames project check, attached preview, configurable render and process-tree stop controls.
 - Windows `run.bat` launcher.
 - Versioned project creation, loading, path validation and atomic JSON persistence.
 - Non-destructive media folder scanning with optional FFprobe metadata extraction.
@@ -41,3 +42,6 @@ HyperFrames is optional. Its source is available as the `vendor/hyperframes` Git
 ## Workflow constraint
 
 This implementation phase is source-only. Tests, application builds and executable packaging are intentionally not run as part of these commits.
+
+
+See [HyperFrames engine integration](HYPERFRAMES_ENGINE.md) for native project conversion, CLI discovery and render lifecycle details.
