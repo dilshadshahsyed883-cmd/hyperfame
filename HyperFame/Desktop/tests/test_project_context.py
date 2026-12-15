@@ -36,4 +36,4 @@ def test_project_context_shares_and_persists_one_active_project(tmp_path):
     reopened = ProjectContext(settings)
     reopened.open(root)
     assert reopened.document["metadata"]["source"] == "shared-context-test"
-    assert len(changes) >= 2
+    assert len(changes) == 1
