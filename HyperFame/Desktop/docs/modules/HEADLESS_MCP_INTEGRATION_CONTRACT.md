@@ -138,7 +138,7 @@ The exact 29 public names are stable. Descriptions and schemas must be ported fr
 | `project_open` | `path` | Open an existing HyperFame project and return its summary. |
 | `project_save` | `path`, optional `name` | Persist the open project atomically; optional name changes its display title. |
 | `project_close` | `path`, optional `save=false` | Close the session; save first only when requested. |
-| `project_summary` | `path`, optional `groupOffset`, `groupLimit` | Compact counts and bounded group information supported by the HyperFame document. Unsupported group concepts are reported as unsupported, not fabricated. |
+| `project_summary` | `path`, optional `groupOffset`, `groupLimit` | Compact counts, paged trackGroups, frame settings and duration. Compound clipGroups and overlayGroups are reported as unsupported, not fabricated. |
 | `editing_capabilities` | none | Versioned capability report for tools genuinely available in this Headless build. |
 | `editor_readiness` | none | Report GUI state as unsupported in Headless mode and provide headless service readiness. |
 | `project_get` | `path` | Return the current in-memory project document and its revision. |
