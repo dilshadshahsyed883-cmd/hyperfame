@@ -165,6 +165,8 @@ class CBuilderHost(QWidget):
             self.cue_table.setRowCount(0)
             self.section_table.setRowCount(0)
             self.timeline_table.setRowCount(0)
+            self.keyframe_table.setRowCount(0)
+            self.keyframe_status.setText("No scene selected.")
             return
         self.project_path.setText(str(self.project_root))
         self.project_status.setText(f"{self.project.get('title', self.project_root.name)}\n{self.project_root}")
@@ -1368,7 +1370,9 @@ class CBuilderHost(QWidget):
 
     def _refresh_timeline(self) -> None:
         if not self.project:
+            self.keyframe_table.setRowCount(0)
             return
+        selected_id = self._selected_clip_id()
         timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
         asset_names = {
             item.get("asset_id"): item.get("filename") or item.get("path") or item.get("asset_id")
@@ -1376,6 +1380,7 @@ class CBuilderHost(QWidget):
         }
         ordered = sorted(timeline.clips, key=lambda item: (item.start, item.track_id))
         self.timeline_table.setRowCount(len(ordered))
+        selected_row = -1
         for row, clip in enumerate(ordered):
             values = [str(row + 1), str(asset_names.get(clip.asset_id, clip.asset_id)), clip.kind, f"{clip.duration:.2f}s", clip.label]
             for column, value in enumerate(values):
@@ -1383,24 +1388,30 @@ class CBuilderHost(QWidget):
                 if column == 0:
                     cell.setData(Qt.ItemDataRole.UserRole, clip.clip_id)
                 self.timeline_table.setItem(row, column, cell)
+            if selected_id and clip.clip_id == selected_id:
+                selected_row = row
         self.clip_track.clear()
         for track in timeline.tracks:
             self.clip_track.addItem(track.name, track.track_id)
         self.timeline_status.setText(
             f"{len(timeline.clips)} scenes · {timeline.duration:.2f}s composition"
         )
+        if selected_row >= 0:
+            self.timeline_table.selectRow(selected_row)
         self._load_clip_inspector()
-
     def _load_clip_inspector(self) -> None:
         if not self.project:
+            self._refresh_keyframes(None)
             return
         clip_id = self._selected_clip_id()
         if not clip_id:
+            self._refresh_keyframes(None)
             return
         try:
             timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
             clip = next(item for item in timeline.clips if item.clip_id == clip_id)
         except (ValueError, StopIteration):
+            self._refresh_keyframes(None)
             return
         index = self.clip_track.findData(clip.track_id)
         if index >= 0:
@@ -1409,7 +1420,7 @@ class CBuilderHost(QWidget):
         self.clip_speed.setValue(clip.playback_rate)
         self.clip_volume.setValue(clip.volume)
         self.clip_opacity.setValue(clip.opacity)
-
+        self._refresh_keyframes(clip)
     def _apply_clip_properties(self) -> None:
         track_id = self.clip_track.currentData()
         source_in = self.clip_source_in.value()
@@ -1471,6 +1482,99 @@ class CBuilderHost(QWidget):
                     break
         except (StopIteration, ValueError) as exc:
             QMessageBox.warning(self, "Scenes", str(exc))
+    def _refresh_keyframes(self, clip=None) -> None:
+        if clip is None and self.project:
+            clip_id = self._selected_clip_id()
+            if clip_id:
+                try:
+                    timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
+                    clip = next(item for item in timeline.clips if item.clip_id == clip_id)
+                except (ValueError, StopIteration):
+                    clip = None
+        if clip is None:
+            self.keyframe_table.setRowCount(0)
+            self.keyframe_status.setText("Select a scene to edit its keyframes.")
+            return
+        try:
+            frames = normalize_keyframes((clip.properties or {}).get("keyframes", []))
+        except ValueError as exc:
+            frames = []
+            self.keyframe_status.setText(f"Invalid keyframe data: {exc}")
+        self.motion_time.setMaximum(max(0.0, clip.duration))
+        self.motion_time.setValue(min(self.motion_time.value(), max(0.0, clip.duration)))
+        self.keyframe_table.setRowCount(len(frames))
+        for row, frame in enumerate(frames):
+            values = [f"{frame['time']:.3f}s", frame["property"], f"{frame['value']:.4f}", frame["interpolation"]]
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, row)
+                self.keyframe_table.setItem(row, column, item)
+        self.keyframe_status.setText(f"{clip.label or clip.clip_id} · {len(frames)} keyframes")
+
+    def _select_scene_by_id(self, clip_id: str) -> None:
+        for row in range(self.timeline_table.rowCount()):
+            item = self.timeline_table.item(row, 0)
+            if item and item.data(Qt.ItemDataRole.UserRole) == clip_id:
+                self.timeline_table.selectRow(row)
+                return
+
+    def _add_keyframe(self) -> None:
+        clip_id = self._selected_clip_id()
+        if not self.project or not self.project_root or not clip_id:
+            QMessageBox.information(self, "Keyframes", "Select a scene in the Scenes tab first.")
+            return
+        try:
+            timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
+            clip = next(item for item in timeline.clips if item.clip_id == clip_id)
+            properties = dict(clip.properties or {})
+            frames = normalize_keyframes(properties.get("keyframes", []))
+            property_name = self.motion_property.currentText()
+            key_time = min(max(0.0, self.motion_time.value()), max(0.0, clip.duration))
+            frame = {
+                "time": round(key_time, 6),
+                "property": property_name,
+                "value": float(self.motion_value.value()),
+                "interpolation": self.motion_interpolation.currentText(),
+            }
+            existing = next((
+                index for index, item in enumerate(frames)
+                if item["property"] == property_name and abs(item["time"] - key_time) < 0.0005
+            ), None)
+            if existing is None:
+                frames.append(frame)
+            else:
+                frames[existing] = frame
+            properties["keyframes"] = normalize_keyframes(frames)
+            clip.properties = properties
+            self.project["timeline"] = timeline.to_dict()
+            self._save_active_project()
+            self._refresh_timeline()
+            self._select_scene_by_id(clip_id)
+        except (StopIteration, ValueError) as exc:
+            QMessageBox.warning(self, "Keyframes", str(exc))
+
+    def _delete_keyframe(self) -> None:
+        clip_id = self._selected_clip_id()
+        row = self.keyframe_table.currentRow()
+        if not self.project or not self.project_root or not clip_id or row < 0:
+            return
+        try:
+            timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
+            clip = next(item for item in timeline.clips if item.clip_id == clip_id)
+            properties = dict(clip.properties or {})
+            frames = normalize_keyframes(properties.get("keyframes", []))
+            if row >= len(frames):
+                return
+            frames.pop(row)
+            properties["keyframes"] = frames
+            clip.properties = properties
+            self.project["timeline"] = timeline.to_dict()
+            self._save_active_project()
+            self._refresh_timeline()
+            self._select_scene_by_id(clip_id)
+        except (StopIteration, ValueError) as exc:
+            QMessageBox.warning(self, "Keyframes", str(exc))
     def _selected_clip_id(self) -> str | None:
         row = self.timeline_table.currentRow()
         item = self.timeline_table.item(row, 0) if row >= 0 else None
