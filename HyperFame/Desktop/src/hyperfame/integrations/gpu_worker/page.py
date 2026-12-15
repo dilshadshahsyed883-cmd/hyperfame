@@ -169,6 +169,9 @@ class GPUWorkerPage(QWidget):
     def _log(self, message: str) -> None:
         self.logs.appendPlainText(message)
 
+    @property
+    def is_busy(self) -> bool:
+        return self._task is not None and self._task.isRunning()
     def _run_task(self, operation: Callable, on_success: Callable) -> None:
         if self._task is not None and self._task.isRunning():
             QMessageBox.information(self, "GPU Worker", "Another GPU Worker operation is running.")
