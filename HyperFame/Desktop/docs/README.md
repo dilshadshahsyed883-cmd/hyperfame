@@ -4,6 +4,7 @@ This index covers the Desktop product. HyperFame-Web documentation is maintained
 
 ## Architecture
 - [Unified Studio and Embedded Browser Preview](architecture/UNIFIED_STUDIO_BROWSER_PREVIEW.md)
+- [Native Editing and Animation Engine](architecture/NATIVE_EDITING_ANIMATION_ENGINE.md)
 - [HyperFrames integration specification](architecture/HYPERFRAMES_INTEGRATION_SPEC.md)
 
 ## Modules
