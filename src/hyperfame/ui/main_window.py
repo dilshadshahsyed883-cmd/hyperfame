@@ -911,3 +911,12 @@ class MainWindow(QMainWindow):
     def _process_error(self, _error: QProcess.ProcessError) -> None:
         self.hf_output.appendPlainText(f"[Process error: {self.process.errorString()}]")
         self._refresh_hyperframes_status()
+
+
+    def closeEvent(self, event) -> None:
+        """Honor the embedded studio's tunnel shutdown confirmation."""
+        workspace = self.ai_studio_host.workspace
+        if workspace is not None and not workspace.close():
+            event.ignore()
+            return
+        super().closeEvent(event)
