@@ -26,6 +26,7 @@ from threading import RLock
 from typing import Any, Iterable
 
 from hyperfame.core import project as project_store
+from hyperfame.core.media_library import MediaAsset
 from hyperfame.core.settings import application_data_dir
 
 
@@ -1059,20 +1060,32 @@ class MediaService:
             relative_path = stored_path.relative_to(session.path).as_posix()
         except ValueError:
             relative_path = str(stored_path)
-        asset = {
-            "id": str(uuid.uuid4()), "name": source.name, "kind": kind,
-            "path": relative_path, "original_path": str(source),
-            "size_bytes": source_info.st_size, "sha256": digest,
-            "duration": probe.get("duration"), "width": probe.get("width"),
-            "height": probe.get("height"), "frame_rate": probe.get("frameRate"),
-            "has_audio": any(s.get("codecType") == "audio" for s in probe.get("streams", [])),
-            "has_video": any(s.get("codecType") == "video" for s in probe.get("streams", [])),
+        asset_id = existing_asset.get("asset_id") if existing_asset else str(uuid.uuid4())
+        media_asset = MediaAsset(
+            asset_id=str(asset_id),
+            path=relative_path,
+            relative_path=relative_path if not Path(relative_path).is_absolute() else source.name,
+            filename=source.name,
+            media_type=kind,
+            extension=source.suffix.lower(),
+            size_bytes=source_info.st_size,
+            duration=probe.get("duration"),
+            width=probe.get("width"),
+            height=probe.get("height"),
+            frame_rate=probe.get("frameRate"),
+            has_audio=any(s.get("codecType") == "audio" for s in probe.get("streams", [])),
+            has_video=any(s.get("codecType") == "video" for s in probe.get("streams", [])),
+        )
+        asset = media_asset.to_dict()
+        asset.update({
+            "sha256": digest,
+            "original_path": str(source),
             "provenance": {
                 "recorded": {"sourcePath": str(source), "originalFilename": source.name,
                              "importedAt": _now(), "sha256": digest},
                 "supplied": provenance if isinstance(provenance, dict) else None,
             },
-        }
+        })
         with self.projects._lock:
             if existing_asset is not None:
                 # Upgrade a previously linked asset to a portable project-local copy.
@@ -1082,7 +1095,7 @@ class MediaService:
             else:
                 session.document.setdefault("assets", []).append(asset)
             revision = self.projects.revisions.after_mutation(session.path, session.document)
-        return {"createdId": asset["id"], "asset": asset, "revision": revision, "alreadyImported": existing_asset is not None}
+        return {"createdId": asset["asset_id"], "asset": asset, "revision": revision, "alreadyImported": existing_asset is not None}
 
 
 @dataclass
