@@ -157,6 +157,12 @@ class AIStudioHost(QWidget):
             connect_worker("render", "render", previous)
             return result
         controller.start_render = start_render
+        if hasattr(controller, "render_button"):
+            try:
+                controller.render_button.clicked.disconnect()
+            except RuntimeError:
+                pass
+            controller.render_button.clicked.connect(start_render)
 
         original_pipeline = controller.start_pipeline
         def start_pipeline(*args, **kwargs):
@@ -165,6 +171,12 @@ class AIStudioHost(QWidget):
             connect_worker("pipeline", "production pipeline", previous)
             return result
         controller.start_pipeline = start_pipeline
+        if hasattr(controller, "pipeline_start_button"):
+            try:
+                controller.pipeline_start_button.clicked.disconnect()
+            except RuntimeError:
+                pass
+            controller.pipeline_start_button.clicked.connect(start_pipeline)
 
         original_cancel = controller.cancel_pipeline
         def cancel_pipeline(*args, **kwargs):
@@ -173,6 +185,12 @@ class AIStudioHost(QWidget):
                 self.render_jobs.update(job_id, status="cancelling", message="Cancellation requested")
             return original_cancel(*args, **kwargs)
         controller.cancel_pipeline = cancel_pipeline
+        if hasattr(controller, "pipeline_cancel_button"):
+            try:
+                controller.pipeline_cancel_button.clicked.disconnect()
+            except RuntimeError:
+                pass
+            controller.pipeline_cancel_button.clicked.connect(cancel_pipeline)
 
         original_preview = controller.open_export_preview
         def open_export_preview(result, preview_file, final_file, completion=None):
