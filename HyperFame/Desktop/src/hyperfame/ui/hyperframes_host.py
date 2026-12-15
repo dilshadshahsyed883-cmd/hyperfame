@@ -136,6 +136,7 @@ class HyperFramesWorkspace(QWidget):
         self.hf_output.setPlaceholderText("HyperFrames CLI output will appear here.")
         layout.addWidget(self.hf_output, 1)
         self.project_context.projectChanged.connect(self._on_shared_project_changed)
+        self.project_context.projectUpdated.connect(self._on_shared_project_updated)
         self._on_shared_project_changed(self.project_context.root, self.project_context.document)
         self._refresh_hyperframes_status()
 
