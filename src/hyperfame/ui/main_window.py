@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QProcess
+from PySide6.QtCore import QProcess, Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QDoubleSpinBox,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMessageBox,
+    QInputDialog,
     QPushButton,
     QPlainTextEdit,
     QSpinBox,
@@ -36,7 +37,8 @@ from hyperfame.core.project import (
 )
 from hyperfame.core.settings import SettingsStore
 from hyperfame.core.transcript import parse_subtitles
-from hyperfame.core.timeline import TimelineDocument, TimelineError
+from hyperfame.core.timeline import TimelineClip, TimelineDocument, TimelineError
+from hyperfame.core.timeline_ops import add_clip, add_track, remove_clip
 from hyperfame.integrations.hyperframes.feature import HyperFramesFeature
 
 
@@ -152,10 +154,13 @@ class MainWindow(QMainWindow):
         buttons = QHBoxLayout()
         scan_button = QPushButton("Scan Media Folder…")
         add_button = QPushButton("Add Scan Results to Current Project")
+        timeline_button = QPushButton("Add Selected Asset to Timeline")
         scan_button.clicked.connect(self._scan_media)
         add_button.clicked.connect(self._add_media_to_project)
+        timeline_button.clicked.connect(self._add_selected_media_to_timeline)
         buttons.addWidget(scan_button)
         buttons.addWidget(add_button)
+        buttons.addWidget(timeline_button)
         buttons.addStretch(1)
         layout.addLayout(buttons)
 
@@ -239,9 +244,18 @@ class MainWindow(QMainWindow):
         )
         self.timeline_table.horizontalHeader().setStretchLastSection(True)
         layout.addWidget(self.timeline_table, 1)
+        timeline_actions = QHBoxLayout()
+        add_track_button = QPushButton("Add Track")
+        remove_clip_button = QPushButton("Remove Selected Clip")
         refresh = QPushButton("Refresh Timeline")
+        add_track_button.clicked.connect(self._add_timeline_track)
+        remove_clip_button.clicked.connect(self._remove_selected_timeline_clip)
         refresh.clicked.connect(self._refresh_timeline)
-        layout.addWidget(refresh)
+        timeline_actions.addWidget(add_track_button)
+        timeline_actions.addWidget(remove_clip_button)
+        timeline_actions.addWidget(refresh)
+        timeline_actions.addStretch(1)
+        layout.addLayout(timeline_actions)
         return page
 
     def _planned_page(self, name: str) -> QWidget:
@@ -388,7 +402,10 @@ class MainWindow(QMainWindow):
                 asset.relative_path,
             ]
             for column, value in enumerate(values):
-                self.media_table.setItem(row, column, QTableWidgetItem(value))
+                cell = QTableWidgetItem(value)
+                if column == 0:
+                    cell.setData(Qt.ItemDataRole.UserRole, asset.asset_id)
+                self.media_table.setItem(row, column, cell)
         self.media_table.setSortingEnabled(True)
         self.media_status.setText(
             f"Found {len(self.media_assets)} supported media files in {folder}. "
@@ -421,6 +438,80 @@ class MainWindow(QMainWindow):
             f"Added {added} new assets. Project now contains "
             f"{len(self.current_project.get('assets', []))} media assets."
         )
+
+    def _add_selected_media_to_timeline(self) -> None:
+        if self.current_project is None or self.current_project_root is None:
+            QMessageBox.information(self, "Timeline", "Open a project first.")
+            return
+        row = self.media_table.currentRow()
+        if row < 0 or self.media_table.item(row, 0) is None:
+            QMessageBox.information(self, "Timeline", "Select a media asset first.")
+            return
+        asset_id = self.media_table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        asset = next((item for item in self.media_assets if item.asset_id == asset_id), None)
+        if asset is None:
+            QMessageBox.warning(self, "Timeline", "The selected media asset is no longer in the scan.")
+            return
+        try:
+            timeline = TimelineDocument.from_dict(self.current_project.get("timeline", {}))
+            track = next(
+                (item for item in timeline.tracks if item.kind == asset.media_type),
+                None,
+            )
+            if track is None:
+                track = add_track(timeline, f"{asset.media_type.title()} 1", kind=asset.media_type)
+            duration = asset.duration if asset.duration and asset.duration > 0 else 5.0
+            clip = TimelineClip(
+                asset_id=asset.asset_id,
+                track_id=track.track_id,
+                start=timeline.duration,
+                duration=duration,
+                kind=asset.media_type,
+                label=asset.filename,
+            )
+            add_clip(timeline, clip)
+            self.current_project["timeline"] = timeline.to_dict()
+            save_project(self.current_project_root, self.current_project)
+            self._refresh_timeline()
+            self.timeline_status.setText(
+                f"Added {asset.filename} to {track.name} at {self._format_time(clip.start)}."
+            )
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Timeline", str(exc))
+
+    def _add_timeline_track(self) -> None:
+        if self.current_project is None or self.current_project_root is None:
+            QMessageBox.information(self, "Timeline", "Open a project first.")
+            return
+        name, accepted = QInputDialog.getText(self, "Add Track", "Track name:")
+        if not accepted or not name.strip():
+            return
+        try:
+            timeline = TimelineDocument.from_dict(self.current_project.get("timeline", {}))
+            add_track(timeline, name)
+            self.current_project["timeline"] = timeline.to_dict()
+            save_project(self.current_project_root, self.current_project)
+            self._refresh_timeline()
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Timeline", str(exc))
+
+    def _remove_selected_timeline_clip(self) -> None:
+        if self.current_project is None or self.current_project_root is None:
+            QMessageBox.information(self, "Timeline", "Open a project first.")
+            return
+        row = self.timeline_table.currentRow()
+        if row < 0 or self.timeline_table.item(row, 0) is None:
+            QMessageBox.information(self, "Timeline", "Select a clip first.")
+            return
+        clip_id = self.timeline_table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        try:
+            timeline = TimelineDocument.from_dict(self.current_project.get("timeline", {}))
+            remove_clip(timeline, str(clip_id))
+            self.current_project["timeline"] = timeline.to_dict()
+            save_project(self.current_project_root, self.current_project)
+            self._refresh_timeline()
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Timeline", str(exc))
 
     def _import_transcript(self) -> None:
         filename, _ = QFileDialog.getOpenFileName(
@@ -523,7 +614,10 @@ class MainWindow(QMainWindow):
                 self._format_time(clip.end),
             ]
             for column, value in enumerate(values):
-                self.timeline_table.setItem(row, column, QTableWidgetItem(value))
+                cell = QTableWidgetItem(value)
+                if column == 0:
+                    cell.setData(Qt.ItemDataRole.UserRole, clip.clip_id)
+                self.timeline_table.setItem(row, column, cell)
         self.timeline_status.setText(
             f"{len(timeline.tracks)} tracks · {len(timeline.clips)} clips · "
             f"{self._format_time(timeline.duration)} declared duration"
