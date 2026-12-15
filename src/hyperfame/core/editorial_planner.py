@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import asdict, dataclass
 import re
+from math import isfinite
 from typing import Iterable, Sequence
 
 from hyperfame.core.media_library import MediaAsset
@@ -77,6 +78,8 @@ def allocate_media_mix(
     """Allocate integer media slots using largest-remainder rounding."""
     if total_slots < 0:
         raise EditorialPlanError("Total media slots cannot be negative.")
+    if not isfinite(video_percent) or not isfinite(image_percent):
+        raise EditorialPlanError("Media percentages must be finite numbers.")
     if video_percent < 0 or image_percent < 0:
         raise EditorialPlanError("Media percentages cannot be negative.")
     if abs((video_percent + image_percent) - 100.0) > 0.001:
