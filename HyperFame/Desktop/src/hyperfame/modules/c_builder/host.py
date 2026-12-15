@@ -165,7 +165,7 @@ class CBuilderHost(QWidget):
             self.timeline_table.setRowCount(0)
             return
         self.project_path.setText(str(self.project_root))
-        self.project_status.setText(f"{self.project.get('title', self.project_root.name)}\\n{self.project_root}")
+        self.project_status.setText(f"{self.project.get('title', self.project_root.name)}\n{self.project_root}")
         self._set_default_folders(self.project_root)
         self._restore_preferences()
         self._scan_media()
