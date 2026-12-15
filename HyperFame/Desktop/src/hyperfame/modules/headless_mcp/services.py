@@ -495,11 +495,11 @@ class WorkspaceService:
         if resume and offset:
             raise HeadlessMCPError("invalid_arguments", "Use either offset pagination or continuation scanning, not both.")
         options = {"maxDepth": max_depth, "maxEntries": max_entries, "countsOnly": counts_only, "limit": limit}
-        offset = 0
+        scan_offset = 0
         if scan_cursor:
             if not resume:
                 raise HeadlessMCPError("invalid_arguments", "scanCursor requires resume:true.")
-            offset = self._read_cursor(scan_cursor, "inspect", root, options)
+            scan_offset = self._read_cursor(scan_cursor, "inspect", root, options)
         folders = files = skipped = processed = 0
         total_bytes = 0
         entries: list[dict[str, Any]] = []
