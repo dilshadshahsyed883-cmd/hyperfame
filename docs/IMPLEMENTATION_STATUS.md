@@ -25,6 +25,7 @@ This status reflects committed source files, not a test or build report.
 - Renderer-neutral timeline track and clip models with structural validation.
 - Timeline operations for track/clip creation, frame snapping, move, trim, split and ripple delete.
 - Initial PySide6 Projects, Media Library, Narration, Visual Plan and Timeline workspaces.
+- Native C Builder workspace with background media cataloguing, keyword groups, narration/transcript and ordered manifest ingestion, timeline generation, supporting-media inserts, caption/style metadata, timeline editing and active native Concat JSON import/export.
 - Add scanned assets to projects and place selected assets onto native timeline tracks.
 - Timeline UI actions for adding tracks, moving clips, trimming durations, splitting clips and removing clips.
 - Apply a generated visual plan to the timeline, replacing only prior plan-generated clips.
@@ -36,6 +37,10 @@ This status reflects committed source files, not a test or build report.
 - AI narration analysis and AI-assisted editorial planning (the current keyword planner is heuristic-only).
 
 The original AI Video Studio and PowerShell MCP source snapshot is retained under `source_import/AI_Video_Studio/` and integrated under `src/hyperfame/modules/ai_video_studio/`. The complete Scene Builder source is required for a faithful C Builder migration.
+
+## C Builder scope
+
+C Builder is integrated as an isolated module under `src/hyperfame/modules/c_builder/` and loaded when its navigation page is selected. It reuses HyperFame's project, media and timeline models; it does not replace the main application shell or the separate GPU Worker. The implementation is a renderer-neutral editing workflow, not a video renderer. See [C Builder Port](C_BUILDER_PORT.md) for detailed supported features and explicit migration gaps.
 
 ## HyperFrames dependency policy
 
