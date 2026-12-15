@@ -272,6 +272,15 @@ class MainWindow(QMainWindow):
         return self._studio_workspace
 
     def navigate(self, page_name: str) -> None:
+        if page_name not in {"Projects", "Studio", "Settings", "Logs"}:
+            page_name = "Projects"
+        if page_name in self._pages and page_name != "Projects":
+            self.stack.setCurrentWidget(self._pages[page_name])
+            for name, button in self._nav_buttons.items():
+                button.setChecked(name == page_name)
+            self.setWindowTitle(f"{page_name}  ·  HyperFame Studio")
+            return
+
         if page_name == "Studio":
             page = self._ensure_studio()
         elif page_name == "Projects":
@@ -282,33 +291,26 @@ class MainWindow(QMainWindow):
                 automation_panel=studio.automation_control_widget,
                 ai_settings_panel=studio.ai_video_studio_settings_widget,
             )
-        elif page_name == "Logs":
-            page = build_logs_page()
         else:
-            page = build_projects_page(self.navigate, self.project_context)
-            page_name = "Projects"
+            page = build_logs_page()
 
-        if page_name not in self._pages or page_name == "Projects":
-            old = self._pages.get(page_name)
-            if old is not None:
-                self.stack.removeWidget(old)
-                old.deleteLater()
-            if page_name in {"Projects", "Settings", "Logs"}:
-                scroll = QScrollArea()
-                scroll.setWidgetResizable(True)
-                scroll.setFrameShape(QFrame.Shape.NoFrame)
-                scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-                scroll.setWidget(page)
-                page = scroll
-            self._pages[page_name] = page
-            if self.stack.indexOf(page) < 0:
-                self.stack.addWidget(page)
-
-        self.stack.setCurrentWidget(self._pages[page_name])
+        old = self._pages.get(page_name)
+        if old is not None:
+            self.stack.removeWidget(old)
+            old.deleteLater()
+        if page_name in {"Projects", "Settings", "Logs"}:
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            scroll.setWidget(page)
+            page = scroll
+        self._pages[page_name] = page
+        self.stack.addWidget(page)
+        self.stack.setCurrentWidget(page)
         for name, button in self._nav_buttons.items():
             button.setChecked(name == page_name)
         self.setWindowTitle(f"{page_name}  ·  HyperFame Studio")
-
     def _toggle_maximize(self) -> None:
         if self.isMaximized():
             self.showNormal()
