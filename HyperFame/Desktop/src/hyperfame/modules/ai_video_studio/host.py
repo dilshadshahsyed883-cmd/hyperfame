@@ -114,6 +114,21 @@ class AIStudioHost(QWidget):
 
         controller.save_project = save_active_project
 
+        for callback_name in ("on_render_finished", "on_pipeline_finished"):
+            original_callback = getattr(controller, callback_name, None)
+            if original_callback is None:
+                continue
+
+            def refresh_after_output(*args, _callback=original_callback, **kwargs):
+                _callback(*args, **kwargs)
+                if self.project_context.is_open:
+                    try:
+                        self.project_context.refresh()
+                    except (OSError, ValueError):
+                        pass
+
+            setattr(controller, callback_name, refresh_after_output)
+
     def _sync_legacy_project_data(self) -> None:
         if not self.project_context.is_open:
             return
