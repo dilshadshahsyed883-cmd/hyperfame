@@ -258,6 +258,11 @@ class HyperFramesWorkspace(QWidget):
         if self.preview_process.state() != QProcess.ProcessState.NotRunning:
             self.preview_process.kill()
 
+    def stop_all_processes(self) -> None:
+        self.stop_embedded_preview()
+        if self.process.state() != QProcess.ProcessState.NotRunning:
+            self.process.terminate()
+            QTimer.singleShot(1800, lambda: self.process.kill() if self.process.state() != QProcess.ProcessState.NotRunning else None)
     def _refresh_hyperframes_status(self) -> None:
         status = self.feature.status()
         self.hyperframes_status.setText(status.message)
