@@ -743,35 +743,15 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Pipeline failed", error)
 
     def make_timeline(self):
-        page, lay = self.page_shell("Timeline & Export", "Build the final MP4 from randomly selected images, short clips and narration. Captions are disabled.")
-        p, pl = panel("Master timeline")
-        header = QHBoxLayout()
-        header.addWidget(label("VIDEO / AUDIO TRACKS", "Muted")); header.addStretch()
-        pl.addLayout(header)
-        table = QTableWidget(2, 5)
-        table.setHorizontalHeaderLabels(["Track", "Source", "Timing", "Role", "Status"])
-        rows = [
-            ("V1 · Visuals", "Random images and extracted video clips", "Images 2–5s · clips ≤3s", "Main picture", "Auto-built"),
-            ("A1 · Audio", "Narration/narration.mp3", "Full narration", "Main audio", "Required"),
-        ]
-        for r, vals in enumerate(rows):
-            for c, val in enumerate(vals): table.setItem(r, c, QTableWidgetItem(val))
-        table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        table.verticalHeader().setVisible(False)
-        table.setMinimumHeight(235)
-        pl.addWidget(table)
-        lay.addWidget(p)
-
+        page, lay = self.page_shell("FFmpeg Export", "Render the active HyperFame project through the original AI Video Studio / FFmpeg workflow.")
         p2, p2l = panel("Final video export")
         project_row = QHBoxLayout()
         self.render_project_path = QLineEdit()
-        self.render_project_path.setPlaceholderText("Select the project folder containing Analysis, Narration and media_clips...")
-        if hasattr(self, 'folder') and self.folder.text().strip():
-            self.render_project_path.setText(self.folder.text().strip())
-        choose = QPushButton("Browse")
-        choose.clicked.connect(self.choose_render_project)
-        project_row.addWidget(self.render_project_path, 1); project_row.addWidget(choose)
-        p2l.addWidget(label("Project folder", "Muted")); p2l.addLayout(project_row)
+        self.render_project_path.setReadOnly(True)
+        self.render_project_path.setPlaceholderText("No active HyperFame project")
+        project_row.addWidget(self.render_project_path, 1)
+        p2l.addWidget(label("Shared active project folder", "Muted"))
+        p2l.addLayout(project_row)
         controls = QHBoxLayout()
         self.render_button = QPushButton("Preview & Export")
         self.render_button.setObjectName("Primary")
@@ -780,14 +760,15 @@ class MainWindow(QMainWindow):
         self.render_status = label("Ready to export", "Muted")
         controls.addWidget(self.render_status, 1)
         p2l.addLayout(controls)
-        self.render_progress = QProgressBar(); self.render_progress.setRange(0, 100); self.render_progress.setValue(0)
+        self.render_progress = QProgressBar()
+        self.render_progress.setRange(0, 100)
+        self.render_progress.setValue(0)
         p2l.addWidget(self.render_progress)
         self.render_output_label = label("Output: Exports/final_video.mp4", "Muted")
         p2l.addWidget(self.render_output_label)
         lay.addWidget(p2)
         lay.addStretch()
         return page
-
     def choose_render_project(self):
         folder = QFileDialog.getExistingDirectory(self, "Choose project folder", self.render_project_path.text().strip())
         if folder:
