@@ -1055,7 +1055,11 @@ class MediaService:
                         shutil.copyfileobj(src, dst, 1024 * 1024)
                     if not hmac.compare_digest(_sha256_file(temporary), digest):
                         raise HeadlessMCPError("internal_error", "Imported media copy failed SHA-256 verification.")
-                    os.replace(temporary, stored_path)
+                    if os.name == "nt":
+                        os.rename(temporary, stored_path)
+                    else:
+                        os.link(temporary, stored_path, follow_symlinks=False)
+                        temporary.unlink()
                 except Exception:
                     temporary.unlink(missing_ok=True)
                     raise
