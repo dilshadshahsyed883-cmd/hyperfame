@@ -18,6 +18,7 @@ This status reflects committed source files, not a test or build report.
 - SRT and WebVTT transcript parsing with timestamped cues.
 - Deterministic narration-to-media visual planning using transcript keywords, asset filenames and configurable image/video allocation. This is a local heuristic baseline, not an AI editorial model.
 - Renderer-neutral timeline track and clip models with structural validation.
+- Timeline operations for track/clip creation, frame snapping, move, trim, split and ripple delete.
 - Initial PySide6 Projects, Media Library, Narration, Visual Plan and Timeline workspaces.
 - Official HyperFrames repository declared as an optional Git submodule pinned to `3a8ff7f672d9ccc7424709f274f2520235af7ee9`.
 
