@@ -43,10 +43,39 @@ class RenderJobStore(QObject):
 
     jobsChanged = Signal()
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    def __init__(self, parent: QObject | None = None, settings=None) -> None:
         super().__init__(parent)
+        self.settings = settings
         self._jobs: dict[str, RenderJob] = {}
+        self._load_history()
 
+    def _load_history(self) -> None:
+        if self.settings is None:
+            return
+        rows = self.settings.get("render_jobs.history", []) or []
+        if not isinstance(rows, list):
+            return
+        for row in rows[-100:]:
+            if not isinstance(row, dict):
+                continue
+            try:
+                job = RenderJob(**{
+                    key: row.get(key, field.default)
+                    for key, field in RenderJob.__dataclass_fields__.items()
+                })
+            except (TypeError, ValueError):
+                continue
+            if not job.job_id or job.status not in JOB_STATUSES:
+                continue
+            if job.status in {"queued", "running", "cancelling"}:
+                job.status = "unknown"
+                job.message = "Previous session ended; refresh this engine to check the job state."
+                job.updated_at = _timestamp()
+            self._jobs[job.job_id] = job
+
+    def _persist_history(self) -> None:
+        if self.settings is not None:
+            self.settings.set("render_jobs.history", [job.to_dict() for job in self.all()[:100]])
     def create(
         self,
         engine: str,
@@ -77,6 +106,7 @@ class RenderJobStore(QObject):
             created_at=now,
             updated_at=now,
         )
+        self._persist_history()
         self.jobsChanged.emit()
         return identifier
 
@@ -98,6 +128,7 @@ class RenderJobStore(QObject):
         for key, value in changes.items():
             setattr(job, key, value)
         job.updated_at = _timestamp()
+        self._persist_history()
         self.jobsChanged.emit()
         return job
 
