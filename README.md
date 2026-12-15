@@ -7,8 +7,11 @@ HyperFame Studio is being developed as a modular Windows desktop application. Wo
 The initial Python application shell is now in the repository:
 
 - PySide6 desktop entry point and module navigation.
-- JSON settings storage.
-- Feature registry primitives.
+- JSON settings storage and feature registry primitives.
+- Native project creation/open/save with versioned JSON metadata.
+- Non-destructive media inventory with optional FFprobe metadata.
+- SRT/WebVTT narration transcript import.
+- Renderer-neutral multi-track timeline data model.
 - Optional HyperFrames feature page and feature gate.
 - HyperFrames CLI discovery and an allow-listed process adapter.
 - HyperFrames project check, preview, render and stop controls.
@@ -44,7 +47,7 @@ python -m hyperfame
 - **PowerShell MCP:** Windows automation server and its desktop controls to be integrated.
 - **HyperFrames:** optional feature module. It is not required to launch HyperFame or use the base application workflow.
 
-The current navigation pages for AI Video Studio, C Builder and PowerShell MCP are placeholders until their actual source code is added. They are not represented as completed ports.
+The AI Video Studio, C Builder and PowerShell MCP navigation pages remain placeholders until their original source code is added. They are not represented as completed ports.
 
 ## HyperFrames integration
 
@@ -52,7 +55,7 @@ The optional HyperFrames architecture and upstream capability map are documented
 
 - [HyperFrames Integration Specification](docs/HYPERFRAMES_INTEGRATION_SPEC.md)
 
-The integration targets the official [heygen-com/hyperframes](https://github.com/heygen-com/hyperframes) repository. HyperFrames is kept behind its own adapter and can be disabled or unavailable without blocking the rest of HyperFame. Its official source is not yet vendored into this repository.
+The official [heygen-com/hyperframes](https://github.com/heygen-com/hyperframes) repository is included as an optional Git submodule at `vendor/hyperframes`, pinned to upstream commit `3a8ff7f672d9ccc7424709f274f2520235af7ee9`. It is not required to launch the base app. Initialize it only when working on the HyperFrames module with `git submodule update --init --recursive`. The Python adapter can also target a separately installed HyperFrames CLI.
 
 ## Scene Builder MCP reference
 
