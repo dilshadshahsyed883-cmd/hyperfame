@@ -25,7 +25,9 @@ def test_unified_studio_starts_without_optional_render_engines(tmp_path, monkeyp
         ]
         assert workspace.hyperframes.feature.status().installed is False
         assert workspace.gpu_worker.worker_page._task is None
-        assert workspace.ai_video_studio._controller is not None
+        if workspace.ai_video_studio._controller is None:
+            fallback = workspace.ai_video_studio.studio_widget.widget(0)
+            raise AssertionError(fallback.text())
         assert not workspace.ai_video_studio._controller.isVisible()
     finally:
         window.close()
