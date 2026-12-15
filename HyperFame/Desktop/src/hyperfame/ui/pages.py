@@ -1,6 +1,7 @@
-"""UI-only page compositions for the HyperFame Studio shell.
+"""Utility page compositions for the unified HyperFame Studio shell.
 
-All displayed records are sample data. Buttons never start engines, workers or services.
+Project records are read from the shared project context; no demonstration projects
+or fake engine statuses are presented in production navigation.
 """
 
 from __future__ import annotations
