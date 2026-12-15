@@ -149,10 +149,6 @@ class AIStudioHost(QWidget):
             self._active_render_jobs[kind] = job_id
             worker.progress.connect(lambda event, ident=job_id: self._record_worker_progress(ident, event))
             worker.failed.connect(lambda error, ident=job_id: self._record_worker_failure(ident, error))
-            if kind == "render":
-                worker.finished.connect(lambda _result, ident=job_id: self._record_preview_ready(ident))
-            else:
-                worker.finished.connect(lambda _result, ident=job_id: self._record_preview_ready(ident))
 
         original_render = controller.start_render
         def start_render(*args, **kwargs):
@@ -182,6 +178,8 @@ class AIStudioHost(QWidget):
         def open_export_preview(result, preview_file, final_file, completion=None):
             kind = "pipeline" if self._active_render_jobs.get("pipeline") else "render"
             job_id = self._active_render_jobs.get(kind)
+            if job_id:
+                self._record_preview_ready(job_id)
             def completed(accepted, exported_path=None):
                 if job_id:
                     self.render_jobs.update(
