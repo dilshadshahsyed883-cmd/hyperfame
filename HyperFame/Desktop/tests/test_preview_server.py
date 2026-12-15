@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -96,7 +97,7 @@ def test_hyperframes_preview_is_confined_to_synchronized_workspace(tmp_path, mon
     (project_root / "private.txt").write_text("not for preview", encoding="utf-8")
     document = {"assets": [], "timeline": {}}
     (workspace / "hyperfame-sync.json").write_text(
-        __import__("json").dumps({"native_project_sha256": _project_fingerprint(document)}),
+        json.dumps({"native_project_sha256": _project_fingerprint(document)}),
         encoding="utf-8",
     )
 
