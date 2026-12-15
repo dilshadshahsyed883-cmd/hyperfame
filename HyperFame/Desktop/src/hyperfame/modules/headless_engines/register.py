@@ -1,7 +1,6 @@
 """Agent-1-compatible registration adapter for the headless engine tool group.
 
-The central registry remains owned by the MCP foundation. This module only
-registers its own 44 handlers and accepts the shared services container.
+The central registry remains owned by the MCP foundation. This module registers implemented handlers from its 44-tool catalogue and accepts the shared services container. The 11 native export/preview tools remain hidden until their provider is available.
 """
 from __future__ import annotations
 

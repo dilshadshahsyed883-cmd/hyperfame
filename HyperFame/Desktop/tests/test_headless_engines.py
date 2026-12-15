@@ -380,3 +380,99 @@ def test_individual_native_export_preview_providers_enable_registration():
     registered = register_tools(registry, {"providers": providers})
     assert len(registered) == 44
     assert set(NATIVE_EXPORT_PREVIEW_TOOL_NAMES).issubset(registered)
+
+
+def test_hyperframes_source_preparation_stages_selected_project_assets(tmp_path):
+    from hyperfame.modules.headless_engines import hyperframes
+
+    root, project = _audio_project(tmp_path)
+    result = hyperframes.prepare_sources(
+        str(root), narration._revision(project), ["voice-clip"]
+    )
+    assert result["staged"]
+    staged = root / ".hyperfame" / "hyperframes" / result["staged"][0]["workspacePath"]
+    assert staged.is_file()
+    assert staged.read_bytes() == (root / "audio" / "voice.wav").read_bytes()
+
+
+def test_hyperframes_doctor_reports_environment_through_existing_adapter(monkeypatch):
+    from hyperfame.modules.headless_engines import hyperframes
+
+    class Adapter:
+        def is_available(self):
+            return True
+        def executable(self):
+            return "hyperframes"
+
+    monkeypatch.setattr(hyperframes, "_cli", lambda *args, **kwargs: {
+        "success": True, "data": {"ok": True}, "stdout": "", "stderr": "", "returnCode": 0,
+    })
+    result = hyperframes.doctor({"hyperframes_adapter": Adapter()})
+    assert result["success"] is True
+    assert result["available"] is True
+
+
+def test_hyperframes_local_preview_start_status_stop(monkeypatch, tmp_path):
+    from hyperfame.modules.headless_engines import hyperframes
+
+    root = tmp_path / "preview-project"
+    create_project(root, "Preview Test")
+    hyperframes.synchronize(str(root))
+    calls = []
+
+    def fake_cli(adapter, cwd, args, timeout=60):
+        calls.append(list(args))
+        if "--background" in args:
+            return {"success": True, "data": {"sessionId": "local-session-1"}, "stdout": "", "stderr": ""}
+        if "--status" in args:
+            return {"success": True, "data": {"sessionId": "local-session-1", "state": "running"}, "stdout": "", "stderr": ""}
+        if "--stop" in args:
+            return {"success": True, "data": {"sessionId": "local-session-1", "state": "stopped"}, "stdout": "", "stderr": ""}
+        raise AssertionError(args)
+
+    monkeypatch.setattr(hyperframes, "_cli", fake_cli)
+    services = {}
+    started = service.dispatch("hyperframes_preview_start", {"path": str(root)}, services)
+    status = service.dispatch("hyperframes_preview_status", {"path": str(root)}, services)
+    stopped = service.dispatch("hyperframes_preview_stop", {"path": str(root)}, services)
+    assert started["sessionId"] == "local-session-1"
+    assert status["data"]["state"] == "running"
+    assert stopped["sessionId"] == "local-session-1"
+    assert any("--background" in args for args in calls)
+    assert any("--status" in args for args in calls)
+    assert any("--stop" in args for args in calls)
+
+
+def test_hyperframes_render_job_completes_only_after_output_verification(monkeypatch, tmp_path):
+    import os
+    import sys
+    from hyperfame.modules.headless_engines import hyperframes
+
+    root = tmp_path / "render-project"
+    create_project(root, "Render Test")
+    hyperframes.synchronize(str(root))
+    output = tmp_path / "rendered.mp4"
+
+    class Adapter:
+        def command(self, args):
+            output_path = args[args.index("--output") + 1]
+            script = "from pathlib import Path; Path(" + repr(output_path) + ").write_bytes(b'rendered')"
+            return [sys.executable, "-c", script]
+        def process_environment(self):
+            return dict(os.environ)
+
+    monkeypatch.setattr(hyperframes, "check", lambda path, services: {"success": True})
+    jobs = JobManager()
+    started = hyperframes.render(
+        str(root), str(output), {"hyperframes_adapter": Adapter()}, jobs, {"format": "mp4"}
+    )
+    deadline = time.time() + 5
+    snapshot = jobs.status(started["jobId"])
+    while snapshot.get("state") == "running" and time.time() < deadline:
+        time.sleep(0.05)
+        snapshot = jobs.status(started["jobId"])
+    result = hyperframes.render_status(started["jobId"], jobs)
+    assert result["state"] == "completed"
+    assert result["verified"] is True
+    assert output.is_file()
+    assert output.read_bytes() == b"rendered"

@@ -131,7 +131,7 @@ Agent 2 / the native renderer provider is a required runtime dependency for the 
 
 ## Tests
 
-The test module is HyperFame/Desktop/tests/test_headless_engines.py. It covers all 44 catalogue entries, conditional registration (33 without the renderer provider and 44 with it), Agent 1's registry contract, shared project-service integration, process-local cancellation, cancellable GPU package process delegation without remote rendering, transcript import/read/export and timeline mapping, HyperFrames composition mounting and motion assertions, output verification, and a real original pack/restore bundle-contract round trip. The branch workflow checks out submodules recursively and runs this test module.
+The test module is HyperFame/Desktop/tests/test_headless_engines.py. It covers all 44 catalogue entries, conditional registration (33 without the renderer provider and 44 with it), Agent 1's registry contract, shared project-service integration, process-local cancellation, cancellable GPU package process delegation without remote rendering, transcript import/read/export and timeline mapping, HyperFrames environment checks, source preparation, local preview start/status/stop, render job lifecycle, composition mounting and motion assertions, output verification, and a real original pack/restore bundle-contract round trip. The branch workflow checks out submodules recursively and runs this test module.
 
 Run from HyperFame/Desktop:
 
