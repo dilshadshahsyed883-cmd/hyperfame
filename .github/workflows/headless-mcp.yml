@@ -35,7 +35,7 @@ jobs:
       - name: Smoke-test MCP server registration
         env:
           PYTHONPATH: src
-        run: python -c "from hyperfame.modules.headless_mcp.server import create_server; from mcp.server.models import InitializationOptions; from mcp.types import NotificationOptions; server, services = create_server(); capabilities = server.get_capabilities(notification_options=NotificationOptions(), experimental_capabilities={}); InitializationOptions(server_name='hyperfame-headless', server_version='1.0.0', capabilities=capabilities); assert len(services.capabilities) == 29"
+        run: python -c "from hyperfame.modules.headless_mcp.server import create_server; from mcp.server.models import InitializationOptions; from mcp.server.lowlevel.server import NotificationOptions; server, services = create_server(); capabilities = server.get_capabilities(notification_options=NotificationOptions(), experimental_capabilities={}); InitializationOptions(server_name='hyperfame-headless', server_version='1.0.0', capabilities=capabilities); assert len(services.capabilities) == 29"
       - name: Run Headless MCP acceptance tests
         env:
           PYTHONPATH: src
