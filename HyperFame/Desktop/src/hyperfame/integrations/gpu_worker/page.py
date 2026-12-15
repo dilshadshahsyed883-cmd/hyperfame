@@ -237,7 +237,8 @@ class GPUWorkerPage(QWidget):
             self.bundle_project_fingerprint = self._project_fingerprint(project_snapshot)
             self.settings.set("gpu_worker.bundle_project_root", self.bundle_project_root)
             self.settings.set("gpu_worker.bundle_project_fingerprint", self.bundle_project_fingerprint)
-            self.set_active_project(root, project_snapshot)
+            active_root, active_project = self.project_provider()
+            self.set_active_project(active_root, active_project)
             self.bundle_status.setText(
                 f"Original ZIP round-trip verified · {result['files']} media files · "
                 f"{result['references']} references · contract "
@@ -325,7 +326,7 @@ class GPUWorkerPage(QWidget):
     def _record_shared_remote_job(self, job_id: str, status: dict) -> None:
         if self.render_jobs is None:
             return
-        root, _project = self.project_provider()
+        root = self.bundle_project_root
         state = str(status.get("state", "queued")).casefold()
         state_map = {
             "accepted": "queued", "pending": "queued", "queued": "queued",
