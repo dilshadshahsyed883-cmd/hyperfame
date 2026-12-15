@@ -26,6 +26,13 @@ class SettingsStore:
         "features": {
             "hyperframes_enabled": False,
         },
+        "projects": {
+            "last_project": "",
+            "recent": [],
+        },
+        "automation_control": {
+            "enabled": False,
+        },
         "hyperframes": {
             "cli_path": "",
             "last_project": "",
