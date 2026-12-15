@@ -145,7 +145,7 @@ class RevisionService:
 class WorkspaceService:
     """Authorized filesystem operations with traversal and link protections."""
 
-    def __init__(self, roots: Iterable[str | Path], *, cursor_secret: bytes | None = None):
+    def __init__(self, roots: Iterable[str | Path]):
         resolved: list[Path] = []
         for root in roots:
             candidate = Path(root).expanduser()
