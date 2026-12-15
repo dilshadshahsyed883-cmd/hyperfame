@@ -23,7 +23,7 @@ class StudioWorkspace(QWidget):
         super().__init__(parent)
         self.settings = settings
         self.project_context = project_context
-        self.render_jobs = RenderJobStore(self)
+        self.render_jobs = RenderJobStore(self, settings=settings)
 
         self.ai_video_studio = AIStudioHost(project_context, settings, self, render_jobs=self.render_jobs)
         self.c_builder = CBuilderHost(settings, project_context=project_context, parent=self)
