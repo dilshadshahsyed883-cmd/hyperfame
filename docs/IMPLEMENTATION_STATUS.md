@@ -16,7 +16,7 @@ This status reflects committed source files, not a test or build report.
 - Feature registry primitives.
 - Optional HyperFrames feature gate.
 - HyperFrames CLI discovery and allow-listed command adapter.
-- HyperFrames project check, preview, render and process-stop controls.
+- HyperFrames project check, attached preview, configurable render and process-tree stop controls.
 - Windows `run.bat` launcher.
 - Versioned project creation, loading, path validation and atomic JSON persistence.
 - Non-destructive media folder scanning with optional FFprobe metadata extraction.
@@ -40,6 +40,8 @@ The original AI Video Studio and PowerShell MCP source snapshot is retained unde
 ## HyperFrames dependency policy
 
 HyperFrames is optional. Its source is available as the `vendor/hyperframes` Git submodule, pinned to a specific upstream commit; users do not need to initialize that submodule to launch the base app. The base HyperFame application must launch without the HyperFrames CLI, Node.js or its browser runtime. Enabling the module activates only its own feature page and dependency checks.
+
+See [HyperFrames engine integration](HYPERFRAMES_ENGINE.md) for native project conversion, CLI discovery and render lifecycle details.
 
 ## Workflow constraint
 
