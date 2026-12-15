@@ -58,6 +58,7 @@ class HyperFramesWorkspace(QWidget):
         self._preview_url = ""
         self._preview_project_root: Path | None = None
         self._preview_stopping = False
+        self._preview_restart_pending = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 22)
@@ -185,7 +186,9 @@ class HyperFramesWorkspace(QWidget):
         if not self.can_preview():
             return False
         if self.preview_process.state() != QProcess.ProcessState.NotRunning:
-            if self._preview_url:
+            if self._preview_stopping or self._preview_project_root != self.current_project_root:
+                self._preview_restart_pending = True
+            elif self._preview_url:
                 self.previewReady.emit(self._preview_url)
             return True
         workspace = self.current_project_root / ".hyperfame" / "hyperframes"
@@ -244,6 +247,9 @@ class HyperFramesWorkspace(QWidget):
         self._preview_url = ""
         if not was_stopping and exit_code != 0:
             self.previewError.emit(f"Official HyperFrames preview exited with code {exit_code}.")
+        if self._preview_restart_pending:
+            self._preview_restart_pending = False
+            QTimer.singleShot(0, self.start_embedded_preview)
 
     def _preview_process_error(self, _error: QProcess.ProcessError) -> None:
         message = self.preview_process.errorString()
