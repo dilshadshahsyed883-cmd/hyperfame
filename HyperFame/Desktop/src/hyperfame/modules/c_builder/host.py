@@ -539,12 +539,12 @@ class CBuilderHost(QWidget):
         if not self.project_root or not self.project:
             QMessageBox.information(
                 self, "Native Concat Import",
-                "Open or create a HyperFame project first. The active project will receive the imported timeline."
+                "Open or create a HyperFame project first. The active project will receive the imported scene composition."
             )
             return
         answer = QMessageBox.question(
             self, "Replace Active Project Scenes",
-            "Importing will replace this project's title, media inventory and active timeline. "
+            "Importing will replace this project's title, media inventory and scene composition. "
             "Referenced media files will not be copied. Continue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -1385,7 +1385,7 @@ class CBuilderHost(QWidget):
 
     def _add_track(self) -> None:
         if not self.project or not self.project_root:
-            QMessageBox.information(self, "Timeline", "Open a project first.")
+            QMessageBox.information(self, "Scenes", "Open a HyperFame project first.")
             return
         name, accepted = QInputDialog.getText(self, "Add Track", "Track name:")
         if not accepted or not name.strip():
@@ -1403,7 +1403,7 @@ class CBuilderHost(QWidget):
             self._save_active_project()
             self._refresh_timeline()
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "Timeline", str(exc))
+            QMessageBox.warning(self, "Scenes", str(exc))
 
     def _selected_clip_id(self) -> str | None:
         row = self.timeline_table.currentRow()
