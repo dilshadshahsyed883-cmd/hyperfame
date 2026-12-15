@@ -379,6 +379,13 @@ class MainWindow(QMainWindow):
             self.folder.setText(folder)
 
     def save_project(self):
+        context = getattr(self, "project_context", None)
+        if context is not None and not context.is_open:
+            QMessageBox.information(
+                self, "Open a HyperFame project",
+                "Create or open the active HyperFame project before saving AI Video Studio settings.",
+            )
+            return
         if not self.folder.text().strip():
             self.update_project_folder_from_name()
         if not self.folder.text().strip():
@@ -387,7 +394,6 @@ class MainWindow(QMainWindow):
         from pathlib import Path
         import json
         path = Path(self.folder.text()).expanduser()
-        context = getattr(self, "project_context", None)
         if context is not None and context.is_open:
             path = Path(context.root)
         try:
