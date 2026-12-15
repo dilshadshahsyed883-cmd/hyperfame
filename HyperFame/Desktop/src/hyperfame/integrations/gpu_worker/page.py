@@ -239,12 +239,17 @@ class GPUWorkerPage(QWidget):
             self.settings.set("gpu_worker.bundle_project_fingerprint", self.bundle_project_fingerprint)
             active_root, active_project = self.project_provider()
             self.set_active_project(active_root, active_project)
-            self.bundle_status.setText(
-                f"Original ZIP round-trip verified · {result['files']} media files · "
-                f"{result['references']} references · contract "
-                f"{result.get('render_contract', {}).get('id', 'not declared')} v"
-                f"{result.get('render_contract', {}).get('version', '?')}"
-            )
+            if self._bundle_matches_active_project():
+                self.bundle_status.setText(
+                    f"Original ZIP round-trip verified · {result['files']} media files · "
+                    f"{result['references']} references · contract "
+                    f"{result.get('render_contract', {}).get('id', 'not declared')} v"
+                    f"{result.get('render_contract', {}).get('version', '?')}"
+                )
+            else:
+                self.bundle_status.setText(
+                    "ZIP prepared for the previous project revision. Prepare again for the currently active project."
+                )
             self._log(f"Prepared GPU ZIP: {self.bundle_path}")
             self._log("ZIP was packed and restored by the pinned original project_bundle.py.")
         self._run_task(
