@@ -11,9 +11,10 @@ from hyperfame.integrations.gpu_worker.page import GPUWorkerPage
 class GPUWorkerWorkspace(QWidget):
     """Keep the original remote worker page while using HyperFame's active project."""
 
-    def __init__(self, settings: SettingsStore, project_context, parent: QWidget | None = None) -> None:
+    def __init__(self, settings: SettingsStore, project_context, parent: QWidget | None = None, render_jobs=None) -> None:
         super().__init__(parent)
         self.settings = settings
+        self.render_jobs = render_jobs
         self.project_context = project_context
 
         root = QVBoxLayout(self)
@@ -23,7 +24,7 @@ class GPUWorkerWorkspace(QWidget):
         self.project_status.setWordWrap(True)
         root.addWidget(self.project_status)
 
-        self.worker_page = GPUWorkerPage(settings, self._current_project)
+        self.worker_page = GPUWorkerPage(settings, self._current_project, render_jobs=render_jobs)
         root.addWidget(self.worker_page, 1)
         self.project_context.projectChanged.connect(self._on_project_changed)
         self.project_context.projectUpdated.connect(self._on_project_changed)
