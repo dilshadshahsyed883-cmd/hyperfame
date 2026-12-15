@@ -95,7 +95,7 @@ def _clip_markup(clip: Any, track_index: int, track: Any, asset_map: dict[str, d
         f'data-track-index="{track_index}"'
     )
     style = f"z-index:{track_index};opacity:{clip.opacity:.4f};"
-    if clip.kind in {"text", "overlay"}:
+    if clip.kind == "text" or (clip.kind == "overlay" and "text" in clip.properties):
         text_value = str(clip.properties.get("text") or clip.label or "")
         text_style = style + "display:flex;align-items:center;justify-content:center;"
         font_size = clip.properties.get("font_size")
@@ -207,7 +207,7 @@ def sync_project(project_root: str | Path, project_document: dict[str, Any]) -> 
     assets_dir = workspace / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
 
-    referenced_ids = {clip.asset_id for clip in timeline.clips if clip.kind not in {"text", "overlay"}}
+    referenced_ids = {\n        clip.asset_id for clip in timeline.clips\n        if clip.kind != "text" and not (clip.kind == "overlay" and "text" in clip.properties)\n    }
     copied_paths: dict[str, str] = {}
     copied_count = 0
     manifest_assets = []
