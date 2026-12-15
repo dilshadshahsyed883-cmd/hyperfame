@@ -23,7 +23,7 @@ def test_prepared_gpu_bundle_is_bound_to_active_project_revision(tmp_path):
     assert page._bundle_matches_active_project()
     assert page.upload_button.isEnabled()
 
-    edited_project = {**project, "title": "Edited Project"}
+    edited_project = {**project, "timeline": {"version": 1, "fps": 30, "duration": 2, "tracks": [], "clips": []}}
     page.set_active_project(project_root, edited_project)
     assert not page._bundle_matches_active_project()
     assert not page.upload_button.isEnabled()
