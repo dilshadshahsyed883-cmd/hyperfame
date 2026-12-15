@@ -1,0 +1,24 @@
+# Separate HyperFame service, configured by the guarded host bootstrap.
+[Unit]
+Description=HyperFame Web independent ASGI process
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hyperfameweb
+Group=hyperfameweb
+WorkingDirectory=/srv/hyperfame-web/current
+EnvironmentFile=/etc/hyperfame-web/hyperfame-web.env
+ExecStart=/srv/hyperfame-web/current/.venv/bin/python run.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/hyperfame-web
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
