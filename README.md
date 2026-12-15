@@ -12,6 +12,7 @@ The initial Python application shell is now in the repository:
 - Non-destructive media inventory with optional FFprobe metadata.
 - SRT/WebVTT narration transcript import.
 - Deterministic narration-to-media visual shortlist with configurable image/video mix.
+- Add selected media assets to timeline tracks and apply generated visual plans to the native timeline.
 - Renderer-neutral multi-track timeline data model with move, trim, split, frame snapping and ripple-delete operations.
 - Optional HyperFrames feature page and feature gate.
 - HyperFrames CLI discovery and an allow-listed process adapter.
