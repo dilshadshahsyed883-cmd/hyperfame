@@ -24,7 +24,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: "pip"
       - name: Compile Headless MCP modules
         run: python -m compileall -q src/hyperfame/modules/headless_mcp
       - name: Run Headless MCP acceptance tests
