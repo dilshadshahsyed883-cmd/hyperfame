@@ -171,9 +171,9 @@ def _filesystem_schema(name: str) -> dict[str, Any]:
         props.update({
             "offset": _integer(0, 100_000, 0),
             "limit": _integer(1, 100, 50),
-            "maxEntries": _integer(1, 100_000, 5000),
+            "maxEntries": _integer(1, 100_000, 100_000),
             "resume": {"type": "boolean", "default": False},
-            "scanCursor": _string(maximum=512),
+            "scanCursor": _string(maximum=128),
             "countsOnly": {"type": "boolean", "default": False},
         })
         if name != "filesystem_list":
@@ -181,7 +181,7 @@ def _filesystem_schema(name: str) -> dict[str, Any]:
     if name == "filesystem_search":
         props.update({
             "filename": _string(maximum=256),
-            "extension": _string(maximum=32),
+            "extension": _string(maximum=256),
             "keyword": _string(maximum=256),
         })
     if name == "filesystem_read":
@@ -324,7 +324,7 @@ def _handler(name: str, services: HeadlessServices, registry: ToolRegistry) -> C
             if name == "filesystem_list":
                 return services.workspace.list(
                     args["path"], offset=args.get("offset", 0), limit=args.get("limit", 50),
-                    max_entries=args.get("maxEntries", 5000), resume=args.get("resume", False),
+                    max_entries=args.get("maxEntries", 100_000), resume=args.get("resume", False),
                     scan_cursor=args.get("scanCursor"),
                 )
             if name == "filesystem_inspect":
