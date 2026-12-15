@@ -37,9 +37,12 @@ class HyperFramesWorkspace(QWidget):
     previewError = Signal(str)
     previewAvailabilityChanged = Signal()
 
-    def __init__(self, settings: SettingsStore, project_context, parent: QWidget | None = None) -> None:
+    def __init__(self, settings: SettingsStore, project_context, parent: QWidget | None = None, render_jobs=None) -> None:
         super().__init__(parent)
         self.settings = settings
+        self.render_jobs = render_jobs
+        self._active_render_job_id: str | None = None
+        self._render_output_path: Path | None = None
         self.project_context = project_context
         self.feature = HyperFramesFeature(settings)
         self.current_project_root: Path | None = None
@@ -379,9 +382,18 @@ class HyperFramesWorkspace(QWidget):
                     output = f"{output}.{render_format}"
             if not output:
                 return
+            if self.process.state() != QProcess.ProcessState.NotRunning:
+                QMessageBox.information(self, "HyperFrames", "A HyperFrames process is already running.")
+                return
             command, working_directory = self.feature.adapter.render_command(
                 project, output, config=self._hyperframes_render_config()
             )
+            self._render_output_path = Path(output)
+            if self.render_jobs is not None:
+                self._active_render_job_id = self.render_jobs.create(
+                    "hyperframes", "render", str(self.current_project_root),
+                    status="running", message="Official HyperFrames render started",
+                )
             self._start_cli(command, working_directory)
         except (OSError, ValueError, RuntimeError) as exc:
             QMessageBox.warning(self, "HyperFrames", str(exc))
@@ -395,6 +407,11 @@ class HyperFramesWorkspace(QWidget):
             if self.process.state() != QProcess.ProcessState.NotRunning:
                 self.process.kill()
         self.hf_output.appendPlainText("[HyperFrames process stopped]")
+        job_id = self._active_render_job_id
+        if job_id and self.render_jobs is not None:
+            self.render_jobs.update(job_id, status="cancelled", message="Render cancelled by user")
+            self._active_render_job_id = None
+            self._render_output_path = None
         self._refresh_hyperframes_status()
 
     def _read_stdout(self) -> None:
@@ -409,8 +426,33 @@ class HyperFramesWorkspace(QWidget):
 
     def _process_finished(self, exit_code: int, _exit_status: QProcess.ExitStatus) -> None:
         self.hf_output.appendPlainText(f"[Process finished: exit code {exit_code}]")
+        job_id = self._active_render_job_id
+        if job_id and self.render_jobs is not None:
+            job = self.render_jobs.get(job_id)
+            if job is not None and job.status not in {"cancelled", "cancelling"}:
+                output = self._render_output_path
+                exists = bool(output and (output.is_file() or output.is_dir()))
+                if exit_code == 0 and exists:
+                    self.render_jobs.update(
+                        job_id, status="completed", progress=100,
+                        message="HyperFrames render completed", output_path=str(output),
+                    )
+                else:
+                    message = (
+                        f"HyperFrames exited with code {exit_code}."
+                        if exit_code else "HyperFrames exited successfully but the requested output was not found."
+                    )
+                    self.render_jobs.update(job_id, status="failed", error=message, message="Render failed")
+            self._active_render_job_id = None
+            self._render_output_path = None
         self._refresh_hyperframes_status()
 
     def _process_error(self, _error: QProcess.ProcessError) -> None:
-        self.hf_output.appendPlainText(f"[Process error: {self.process.errorString()}]")
+        message = self.process.errorString()
+        self.hf_output.appendPlainText(f"[Process error: {message}]")
+        job_id = self._active_render_job_id
+        if job_id and self.render_jobs is not None:
+            self.render_jobs.update(job_id, status="failed", error=message, message="HyperFrames process error")
+            self._active_render_job_id = None
+            self._render_output_path = None
         self._refresh_hyperframes_status()
