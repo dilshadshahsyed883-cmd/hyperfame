@@ -74,7 +74,15 @@ class RenderJobsPanel(QWidget):
     def _update_cancel_button(self) -> None:
         job_id = self._selected_job_id()
         job = self.job_store.get(job_id) if job_id else None
-        self.cancel_button.setEnabled(bool(job and job.status in {"queued", "running", "cancelling"}))
+        can_cancel = bool(
+            job
+            and job.status in {"queued", "running", "cancelling"}
+            and (
+                job.engine in {"hyperframes", "gpu_worker"}
+                or (job.engine == "ffmpeg" and job.operation == "production pipeline")
+            )
+        )
+        self.cancel_button.setEnabled(can_cancel)
 
     def _cancel_selected(self) -> None:
         job_id = self._selected_job_id()
