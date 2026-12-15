@@ -103,30 +103,40 @@ def test_callable_job_cancellation_is_process_local():
     assert status["state"] == "cancelled"
 
 
-def test_gpu_zip_prepare_uses_original_packager_and_never_starts_remote_render(tmp_path, monkeypatch):
+def test_gpu_zip_prepare_uses_original_worker_subprocess_and_never_starts_remote_render(tmp_path, monkeypatch):
     root = tmp_path / "gpu-project"
     project = create_project(root, "GPU Package Test")
-    # The fake packer returns a manifest only after creating the destination.
-    def fake_pack(project_root, document, destination):
-        Path(destination).write_bytes(b"original-format-test-zip")
-        return {"path": str(destination), "bundle_bytes": 24, "round_trip_verified": True}
-    monkeypatch.setattr(service, "prepare_project_bundle", fake_pack)
     services = {}
+    runtime = service._runtime(services)
+    payload = {}
+
+    def fake_start_process(name, command, **kwargs):
+        assert name == "gpu_zip_prepare"
+        assert "hyperfame.modules.headless_engines.gpu_zip_worker" in command
+        assert "remote" not in " ".join(command).lower()
+        output = Path(kwargs["progress"]["output"])
+        output.write_bytes(b"original-format-test-zip")
+        payload.update({"path": str(output), "round_trip_verified": True})
+        stdout = json.dumps(payload)
+        assert kwargs["verify"](0, stdout, "") is True
+        runtime.jobs.status = lambda job_id: {
+            "jobId": job_id, "state": "completed", "stdout": stdout,
+            "progress": kwargs["progress"],
+        }
+        return {"jobId": "gpu-job", "state": "running"}
+
+    monkeypatch.setattr(runtime.jobs, "start_process", fake_start_process)
     result = service.dispatch(
         "gpu_zip_prepare",
         {"path": str(root), "confirm": True, "expectedRevision": narration._revision(project)},
         services,
     )
-    assert result["success"] is True
+    assert result["jobId"] == "gpu-job"
     assert result["remoteRenderStarted"] is False
-    deadline = time.monotonic() + 2
-    while time.monotonic() < deadline:
-        status = service.dispatch("gpu_zip_status", {"path": str(root)}, services)
-        if status.get("state") in {"completed", "failed"}:
-            break
-        time.sleep(0.01)
+    status = service.dispatch("gpu_zip_status", {"path": str(root)}, services)
     assert status["state"] == "completed"
     assert status["remoteRenderStarted"] is False
+    assert status["result"]["round_trip_verified"] is True
     assert Path(status["result"]["path"]).is_file()
 
 
@@ -318,3 +328,45 @@ def test_project_context_prefers_agent_one_shared_project_and_revision_services(
     assert resolved_root == root.resolve()
     assert resolved_doc is document
     assert revision == "shared-revision"
+
+
+def test_gpu_zip_cancel_stops_only_its_job_and_removes_partial_archive(tmp_path, monkeypatch):
+    root = tmp_path / "gpu-cancel-project"
+    project = create_project(root, "GPU Cancel Test")
+    services = {}
+    runtime = service._runtime(services)
+    partial = {}
+
+    def fake_start_process(name, command, **kwargs):
+        output = Path(kwargs["progress"]["output"])
+        output.write_bytes(b"partial")
+        partial["path"] = output
+        return {"jobId": "gpu-cancel-job", "state": "running"}
+
+    monkeypatch.setattr(runtime.jobs, "start_process", fake_start_process)
+    monkeypatch.setattr(runtime.jobs, "cancel", lambda job_id: {
+        "jobId": job_id, "state": "cancelled",
+        "progress": {"output": str(partial["path"])},
+    })
+    service.dispatch(
+        "gpu_zip_prepare",
+        {"path": str(root), "confirm": True, "expectedRevision": narration._revision(project)},
+        services,
+    )
+    result = service.dispatch("gpu_zip_cancel", {"path": str(root)}, services)
+    assert result["state"] == "cancelled"
+    assert result["partialOutputRemoved"] is True
+    assert not partial["path"].exists()
+
+
+def test_process_job_cancellation_terminates_its_process_tree(tmp_path):
+    import sys
+    jobs = JobManager()
+    started = jobs.start_process(
+        "cancel-process",
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        cwd=str(tmp_path),
+        timeout=60,
+    )
+    result = jobs.cancel(started["jobId"])
+    assert result["state"] == "cancelled"

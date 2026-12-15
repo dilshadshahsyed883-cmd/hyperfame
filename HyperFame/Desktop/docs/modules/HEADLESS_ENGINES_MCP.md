@@ -9,7 +9,7 @@
 This module is an adapter layer, not another editing or rendering engine.
 
 - HyperFrames operations use the existing HyperFramesAdapter, project_sync and render_config modules. The official HyperFrames CLI owns composition validation, browser preview and video rendering.
-- Narration reuses the existing C Builder transcript parser, Groq transcription engine and DPAPI-backed Groq key storage.
+- Narration uses the shared core transcript parser, existing Groq transcription engine and DPAPI-backed Groq key storage.
 - GPU ZIP preparation reuses the existing gpu_worker.bundle.prepare_project_bundle and gpu_worker.adapter.build_concat_manifest. The pinned original Scene Builder project_bundle pack/restore implementation remains the archive authority.
 - PowerShell execution uses the existing PowerShell MCP executable discovery and audit log. The host's existing MCP approval policy and the current Windows user's OS permissions remain in force.
 - Native export and native preview tools delegate to the shared headless Concat backend supplied in the services container. This avoids creating a second renderer or duplicating Agent 2's native editing engine.
@@ -68,11 +68,11 @@ Narration clip discovery is deliberately explicit: an audio clip must be on a tr
 2. gpu_zip_status
 3. gpu_zip_cancel
 
-The preparation path saves the current HyperFame project, converts it with the existing native Concat manifest adapter, then calls the original pack/restore implementation and verifies a round trip. It refuses to overwrite an existing archive.
+The preparation path saves the current in-memory HyperFame project, converts it with the existing native Concat manifest adapter, then launches a cancellable child process that calls the original pack/restore implementation and verifies a round trip. It refuses to overwrite an existing archive.
 
 This path does not call GPUWorkerClient, upload a ZIP, create a remote job or start a GPU render. The original worker source and its expected archive format are not modified. If the original Scene Builder source submodule is not initialized, the existing bundle adapter reports that dependency instead of substituting a new ZIP implementation.
 
-The original packer is synchronous and does not expose an interrupt hook. A cancellation request is recorded and the archive is discarded after the packer returns if the request arrived mid-pack.
+The original packer remains synchronous and unchanged, but it runs in a separate process. Cancellation terminates only that package process tree and removes any partial destination archive after the process has stopped.
 
 ### PowerShell automation — 3
 
@@ -104,9 +104,7 @@ export_wait polls export_status. A backend state of done/completed is not expose
 
 ## Services contract
 
-Required project service is the existing HyperFame project file contract. Tools accept the project folder or project file path and use core.project.load_project.
-
-The required Agent 1 service bundle is consumed directly: projects.get/save for the active in-memory project, workspace.resolve for authorized paths, and revisions.read for canonical revision tokens. The module does not create parallel project, workspace or revision services.
+Project operations require the project to be open through Agent 1's ProjectService. The module uses projects.get/save for the active in-memory project, workspace.resolve for authorized paths, and revisions.read for canonical revision tokens. Direct core.project.load_project/save_project access is retained only as a standalone test fallback. The module does not create parallel project, workspace or revision services.
 
 Optional service entries:
 
@@ -116,6 +114,7 @@ Optional service entries:
 | hyperframes_feature | Existing optional HyperFramesFeature; its adapter is reused |
 | settings | Existing SettingsStore, used to read the configured CLI path |
 | authorize / authorize_tool | Existing host authorization callback for sensitive tool calls |
+| providers["export_preview"] | Shared native export/preview provider advertised before tool registration | 
 | headless_backend | Preferred native Concat export/preview backend |
 | concat_backend, native_backend, export_preview_backend | Compatible aliases for the same shared native backend |
 
@@ -132,7 +131,7 @@ Agent 2 / the native renderer provider is a required runtime dependency for the 
 
 ## Tests
 
-The test module is HyperFame/Desktop/tests/test_headless_engines.py. It covers all 44 catalogue entries, conditional registration (33 without the renderer provider and 44 with it), Agent 1's registry contract, shared project-service integration, process-local cancellation, original-format GPU package delegation without remote rendering, transcript import/read/export, HyperFrames composition mounting, output verification, and (when the pinned source submodule is initialized) a real original pack/restore bundle-contract round trip. The branch workflow checks out submodules recursively and runs this test module.
+The test module is HyperFame/Desktop/tests/test_headless_engines.py. It covers all 44 catalogue entries, conditional registration (33 without the renderer provider and 44 with it), Agent 1's registry contract, shared project-service integration, process-local cancellation, cancellable GPU package process delegation without remote rendering, transcript import/read/export and timeline mapping, HyperFrames composition mounting and motion assertions, output verification, and a real original pack/restore bundle-contract round trip. The branch workflow checks out submodules recursively and runs this test module.
 
 Run from HyperFame/Desktop:
 
@@ -140,9 +139,9 @@ Run from HyperFame/Desktop:
 
 ## Known integration gaps
 
-1. The 11 native export/preview operations are implemented as backend adapters but are not registered until Agent 2 / the native renderer provider injects a backend advertising all 11 capabilities. This branch deliberately does not recreate the renderer.
+1. The 11 native export/preview operations are implemented as backend adapters but are not registered until a native renderer provider advertises all 11 capabilities. Agent 2's current headless editing service exposes timeline/editing tools but does not yet supply this export/preview provider. This branch deliberately does not recreate the renderer.
 2. The three Live-only HyperFrames tools remain excluded by design.
-3. GPU ZIP cancellation cannot interrupt the original synchronous packer internally; it cancels cooperatively and removes the result after the packer returns.
+3. GPU ZIP cancellation terminates the package subprocess; the original synchronous packer remains unchanged and is not modified to add internal cancellation hooks.
 4. Narration cancellation cannot abort an already-running Groq HTTP request; it is observed before or after the call.
 5. narration_sections currently discovers explicitly tagged narration audio and reuses local transcript sidecars. A persistent failed-source retry ledger is not yet implemented; retry_failed currently re-runs the selected source list and benefits from local transcript reuse.
 6. HyperFrames progress exposes process state and streamed CLI log lines. Exact percentage/frame progress depends on the installed upstream CLI emitting parseable progress lines.

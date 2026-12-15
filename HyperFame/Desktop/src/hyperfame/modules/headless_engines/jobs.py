@@ -131,6 +131,7 @@ class JobManager:
         env: dict[str, str] | None = None,
         timeout: float | None = None,
         verify: Callable[[int, str, str], bool] | None = None,
+        progress: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         kwargs: dict[str, Any] = {}
         if os.name == "nt":
@@ -151,6 +152,8 @@ class JobManager:
             **kwargs,
         )
         job = Job(job_id=uuid.uuid4().hex, name=name, state="running", started_at=_now(), process=process)
+        if progress:
+            job.progress.update(progress)
         self._insert(job)
 
         def monitor() -> None:

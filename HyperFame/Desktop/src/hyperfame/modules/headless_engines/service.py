@@ -6,12 +6,13 @@ backend supplied by the MCP foundation / C Builder integration.
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
+import sys
 import time
 from typing import Any
 
-from hyperfame.integrations.gpu_worker.bundle import prepare_project_bundle
 from .context import project_context, revision_for, resolve_path, save_project_context
 from . import hyperframes
 from .captions import create_captions
@@ -39,6 +40,18 @@ def _get(services: Any, *names: str, default: Any = None) -> Any:
         if value is not None:
             return value
     return default
+
+
+
+def _last_json_line(output: str) -> dict[str, Any]:
+    for line in reversed((output or "").splitlines()):
+        try:
+            value = json.loads(line.strip())
+        except (TypeError, ValueError):
+            continue
+        if isinstance(value, dict):
+            return value
+    return {}
 
 
 def _runtime(services: Any) -> _Runtime:
@@ -109,13 +122,15 @@ def _backend_call(services: Any, name: str, arguments: dict[str, Any]) -> dict[s
 
 
 def _verify_output_status(result: dict[str, Any]) -> dict[str, Any]:
-    state = str(result.get("state") or "").lower()
-    if state not in {"done", "completed", "success", "succeeded"}:
+    state = str(result.get("state") or result.get("status") or "").lower()
+    if state not in {"done", "completed", "success", "succeeded"} and not (
+        not state and result.get("success") is True
+    ):
         return result
     if result.get("verified") is True or result.get("outputVerified") is True:
         result["verified"] = True
         return result
-    output = result.get("output") or result.get("outputPath") or result.get("file")
+    output = result.get("output") or result.get("outputPath") or result.get("output_path") or result.get("file") or result.get("file_path")
     if output:
         target = Path(str(output)).expanduser()
         if target.is_file() and target.stat().st_size > 0:
@@ -130,16 +145,21 @@ def _verify_output_status(result: dict[str, Any]) -> dict[str, Any]:
 
 def _preview_status_verified(result: dict[str, Any]) -> dict[str, Any]:
     state = str(result.get("state") or "").lower()
-    if state not in {"done", "completed", "success", "succeeded"}:
+    if state not in {"done", "completed", "success", "succeeded"} and not (
+        not state and result.get("success") is True
+    ):
         return result
     if result.get("verified") is True:
         return result
-    frames = result.get("frames") or result.get("results") or []
+    frames = result.get("frames") or result.get("results") or result.get("framePaths") or result.get("paths") or []
     if frames and isinstance(frames, list):
         paths = []
         for frame in frames:
-            if isinstance(frame, dict):
-                value = frame.get("path") or frame.get("file")
+            if isinstance(frame, str):
+                paths.append(Path(frame).expanduser())
+            elif isinstance(frame, dict):
+                value = (frame.get("path") or frame.get("file") or frame.get("framePath")
+                         or frame.get("frame_path") or frame.get("imagePath") or frame.get("file_path"))
                 if value:
                     paths.append(Path(str(value)).expanduser())
         if paths and all(path.is_file() and path.stat().st_size > 0 for path in paths):
@@ -178,7 +198,7 @@ def _powershell_execute(args: dict[str, Any], services: Any, runtime: _Runtime) 
 def _gpu_prepare(args: dict[str, Any], services: Any, runtime: _Runtime) -> dict[str, Any]:
     root, project = _project(str(args["path"]), services)
     if args.get("confirm") is not True:
-        raise PermissionError("GPU ZIP preparation requires confirm:true.")
+        raise PermissionError("Explicit confirm:true is required before preparing a GPU package.")
     current = _revision(root, project, services)
     if args.get("expectedRevision") != current:
         raise RuntimeError("Project revision changed; reread the project before preparing its GPU ZIP.")
@@ -189,28 +209,34 @@ def _gpu_prepare(args: dict[str, Any], services: Any, runtime: _Runtime) -> dict
     except Exception:
         destination = resolve_path(root / ".hyperfame" / "gpu-packages" / f"{root.name}.zip",
                                   services, allow_missing=True)
-    if destination.exists():
-        raise FileExistsError(f"Refusing to overwrite existing GPU ZIP: {destination}")
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(f"GPU package already exists: {destination}")
+    desktop_root = Path(__file__).resolve().parents[4]
+    command = [
+        sys.executable, "-m", "hyperfame.modules.headless_engines.gpu_zip_worker",
+        "--project", str(root), "--output", str(destination),
+    ]
 
-    def work(cancel_event, progress):
-        if cancel_event.is_set():
-            raise InterruptedError("GPU ZIP preparation cancelled before packaging.")
-        progress(phase="packaging", destination=str(destination), remoteRenderStarted=False)
-        result = prepare_project_bundle(root, project, destination)
-        if cancel_event.is_set():
-            destination.unlink(missing_ok=True)
-            raise InterruptedError("GPU ZIP preparation cancellation was requested; completed archive discarded.")
-        progress(phase="round_trip_verified", bytes=result.get("bundle_bytes", 0), remoteRenderStarted=False)
-        return result
+    def verify(code: int, stdout: str, _stderr: str) -> bool:
+        result = _last_json_line(stdout)
+        output = Path(str(result.get("path") or destination)).expanduser()
+        return code == 0 and result.get("round_trip_verified") is True and output.is_file() and output.stat().st_size > 0
 
-    started = runtime.jobs.start_callable(
-        "gpu_zip_prepare",
-        work,
-        verify=lambda result: bool(result and result.get("round_trip_verified")
-                                   and Path(result.get("path", "")).is_file()),
+    worker_env = os.environ.copy()
+    source_root = desktop_root / "src"
+    if source_root.is_dir():
+        worker_env["PYTHONPATH"] = os.pathsep.join(
+            item for item in (str(source_root), worker_env.get("PYTHONPATH", "")) if item
+        )
+    job = runtime.jobs.start_process(
+        "gpu_zip_prepare", command, cwd=str(desktop_root), env=worker_env, timeout=1800,
+        verify=verify,
+        progress={"output": str(destination), "project": str(root),
+                  "phase": "package", "archiveFormat": "Scene Builder GPU Worker ZIP v1"},
     )
-    runtime.current_gpu[str(root)] = started.get("jobId", "")
-    return {**started, "destination": str(destination), "remoteRenderStarted": False}
+    runtime.current_gpu[str(root)] = job["jobId"]
+    return {**job, "output": str(destination), "archiveFormat": "Scene Builder GPU Worker ZIP v1",
+            "remoteRenderStarted": False}
 
 
 def _narration_transcribe(args: dict[str, Any], runtime: _Runtime, services: Any) -> dict[str, Any]:
@@ -270,7 +296,7 @@ def _export_wait(args: dict[str, Any], services: Any) -> dict[str, Any]:
     while True:
         latest = _backend_call(services, "export_status", {"job": args["job"], **({"path": args["path"]} if args.get("path") else {})})
         latest = _verify_output_status(latest)
-        if str(latest.get("state") or "").lower() not in {"running", "queued", "pending", "verifying"}:
+        if str(latest.get("state") or latest.get("status") or "").lower() not in {"running", "queued", "pending", "verifying"}:
             return latest
         if time.monotonic() >= deadline:
             return {**latest, "timedOut": True, "state": latest.get("state", "running")}
@@ -291,15 +317,18 @@ def _backend_dispatch(name: str, args: dict[str, Any], services: Any) -> dict[st
     if name == "export_wait":
         return _export_wait(args, services)
     result = _backend_call(services, name, args)
-    if name == "export_status":
+    if name in {"export_status", "preview_frame"}:
         return _verify_output_status(result)
-    if name == "preview_frames_status":
+    if name in {"preview_frames_status", "preview_frames", "media_visual_previews"}:
         return _preview_status_verified(result)
     if name in {"export_cancel", "preview_frames_cancel"}:
-        state = str(result.get("state") or "").lower()
-        result["cancellationConfirmed"] = state in {"cancelled", "canceled", "stopped"} or result.get("cancelled") is True
-    if name in {"export_start", "preview_frames_start"} and not (result.get("job") or result.get("jobId")):
-        raise HeadlessEnginesError(f"{name} did not return a job identifier.")
+        state = str(result.get("state") or result.get("status") or "").lower()
+        result["cancellationConfirmed"] = state in {"cancelled", "canceled", "stopped", "terminated"} or result.get("cancelled") is True
+    if name in {"export_start", "preview_frames_start", "preview_frames_resume"}:
+        job_id = result.get("job") or result.get("jobId") or result.get("job_id") or result.get("id")
+        if not job_id:
+            raise HeadlessEnginesError(f"{name} did not return a job identifier.")
+        result.setdefault("job", str(job_id))
     return result
 
 
@@ -458,13 +487,31 @@ def dispatch(name: str, arguments: dict[str, Any], services: Any) -> dict[str, A
             job_id = str(args.get("jobId") or runtime.current_gpu.get(str(root), ""))
             if not job_id:
                 return {"success": True, "state": "idle", "project": str(root), "remoteRenderStarted": False}
-            return {**runtime.jobs.status(job_id), "remoteRenderStarted": False}
+            snapshot = runtime.jobs.status(job_id)
+            payload = _last_json_line(snapshot.get("stdout", ""))
+            if payload:
+                snapshot["result"] = payload
+            if snapshot.get("state") == "failed":
+                output = (snapshot.get("progress") or {}).get("output")
+                if output and Path(str(output)).is_file() and not payload.get("round_trip_verified"):
+                    Path(str(output)).unlink(missing_ok=True)
+                    snapshot["partialOutputRemoved"] = True
+            return {**snapshot, "remoteRenderStarted": False}
         if name == "gpu_zip_cancel":
             root, _ = _project(str(args["path"]), services)
             job_id = str(args.get("jobId") or runtime.current_gpu.get(str(root), ""))
             if not job_id:
                 return {"success": True, "state": "idle", "remoteRenderStarted": False}
-            return {**runtime.jobs.cancel(job_id), "remoteRenderStarted": False}
+            snapshot = runtime.jobs.cancel(job_id)
+            removed = False
+            if snapshot.get("state") == "cancelled":
+                output = (snapshot.get("progress") or {}).get("output")
+                if output:
+                    target = Path(str(output))
+                    if target.is_file():
+                        target.unlink(missing_ok=True)
+                        removed = True
+            return {**snapshot, "partialOutputRemoved": removed, "remoteRenderStarted": False}
 
         if name == "powershell_execute":
             return _powershell_execute(args, services, runtime)
