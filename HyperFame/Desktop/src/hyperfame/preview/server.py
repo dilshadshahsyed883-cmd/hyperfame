@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from hyperfame.core.settings import application_data_dir
+from hyperfame.core.keyframes import normalize_keyframes
 from hyperfame.core.timeline import TimelineDocument
 
 
@@ -58,6 +59,10 @@ def _native_preview_html(document: dict[str, Any], asset_urls: dict[str, str]) -
             continue
         track = tracks.get(clip.track_id)
         properties = clip.properties if isinstance(clip.properties, dict) else {}
+        try:
+            keyframes = normalize_keyframes(properties.get("keyframes", []))
+        except ValueError:
+            keyframes = []
         scenes.append({
             "id": clip.clip_id,
             "kind": clip.kind,
@@ -74,10 +79,13 @@ def _native_preview_html(document: dict[str, Any], asset_urls: dict[str, str]) -
             "muted": bool(track.muted) if track else False,
             "order": int(track.order) if track else 0,
             "properties": {
-                key: properties[key] for key in (
-                    "offsetX", "offsetY", "rotation", "scale", "background",
-                    "fontSize", "fontFamily", "color", "textAlign"
-                ) if key in properties and isinstance(properties[key], (str, int, float))
+                **{
+                    key: properties[key] for key in (
+                        "offsetX", "offsetY", "rotation", "scale", "scaleX", "scaleY",
+                        "background", "fontSize", "fontFamily", "color", "textAlign"
+                    ) if key in properties and isinstance(properties[key], (str, int, float))
+                },
+                "keyframes": keyframes,
             },
         })
     duration = max(
@@ -119,6 +127,26 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
  const media=[];
  const fmt=n=>{n=Math.max(0,Math.floor(n||0));return String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0')};
  const safeNumber=(v,fallback=0)=>Number.isFinite(Number(v))?Number(v):fallback;
+ function animatedValue(scene,propertyName,localTime,fallback){
+   const frames=(scene.properties?.keyframes||[]).filter(k=>k.property===propertyName).sort((a,b)=>a.time-b.time);
+   if(!frames.length)return fallback;
+   if(localTime<=frames[0].time)return safeNumber(frames[0].value,fallback);
+   if(localTime>=frames[frames.length-1].time)return safeNumber(frames[frames.length-1].value,fallback);
+   for(let i=0;i<frames.length-1;i++){
+     const left=frames[i],right=frames[i+1];
+     if(localTime>=left.time&&localTime<=right.time){
+       if(left.interpolation==='hold')return safeNumber(left.value,fallback);
+       const span=right.time-left.time;if(span<=0)return safeNumber(right.value,fallback);
+       let p=(localTime-left.time)/span;
+       if(left.interpolation==='ease-in')p=p*p;
+       else if(left.interpolation==='ease-out')p=1-(1-p)*(1-p);
+       else if(left.interpolation==='ease-in-out')p=p*p*(3-2*p);
+       const a=safeNumber(left.value,fallback),b=safeNumber(right.value,fallback);
+       return a+(b-a)*p;
+     }
+   }
+   return safeNumber(frames[frames.length-1].value,fallback);
+ }
  function makeScene(scene){
    let el;
    if(scene.kind==='video'){el=document.createElement('video');el.playsInline=true;el.preload='metadata';el.src=scene.url;el.volume=Math.max(0,Math.min(1,scene.volume));}
@@ -130,6 +158,7 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
    if(scene.kind==='audio')el.style.display='none';
    const p=scene.properties||{};
    const x=safeNumber(p.offsetX),y=safeNumber(p.offsetY),scale=safeNumber(p.scale,1),rotation=safeNumber(p.rotation);
+   el.style.zIndex=String(scene.order||0);
    if(scene.kind!=='audio'){
      el.style.opacity=String(Math.max(0,Math.min(1,scene.opacity)));
      if(scene.kind==='text'||scene.kind==='overlay'){
@@ -158,15 +187,26 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
    clock.textContent=fmt(current)+' / '+fmt(duration);
    for(const item of media){
      const s=item.scene,e=item.el,active=s.visible&&current>=s.start&&current<s.start+s.duration;
+     const localTime=Math.max(0,(current-s.start)*s.rate);
      if(s.kind==='audio'){
        if(active){
          const target=s.source_in+(current-s.start)*s.rate;
          if(e.readyState>=1&&Math.abs((e.currentTime||0)-target)>.35)e.currentTime=target;
+         e.volume=Math.max(0,Math.min(1,animatedValue(s,'volume',localTime,s.volume)));
          if(playing&&e.paused)e.play().catch(()=>{});else if(!playing&&!e.paused)e.pause();
        }else if(!e.paused)e.pause();
        continue;
      }
      e.hidden=!active;
+     const p=s.properties||{};
+     const x=animatedValue(s,'position_x',localTime,safeNumber(p.offsetX));
+     const y=animatedValue(s,'position_y',localTime,safeNumber(p.offsetY));
+     const sx=animatedValue(s,'scale_x',localTime,safeNumber(p.scaleX,safeNumber(p.scale,1)));
+     const sy=animatedValue(s,'scale_y',localTime,safeNumber(p.scaleY,safeNumber(p.scale,1)));
+     const rotation=animatedValue(s,'rotation',localTime,safeNumber(p.rotation));
+     const opacity=animatedValue(s,'opacity',localTime,s.opacity);
+     e.style.transform='translate('+x+'px,'+y+'px) scale('+Math.max(.05,Math.min(8,sx))+','+Math.max(.05,Math.min(8,sy))+') rotate('+rotation+'deg)';
+     e.style.opacity=String(Math.max(0,Math.min(1,opacity)));
      if(s.kind==='video'){
        if(active){
          const target=s.source_in+(current-s.start)*s.rate;
