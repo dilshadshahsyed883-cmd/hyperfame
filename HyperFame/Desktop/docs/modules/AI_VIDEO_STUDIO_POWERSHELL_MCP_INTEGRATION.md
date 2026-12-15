@@ -1,19 +1,35 @@
 # AI Video Studio + PowerShell MCP integration
 
+## Product placement decision
+
+HyperFame is one desktop application with one main window and one unified Studio workspace. The original AI Video Studio production workflow is the foundation of that Studio.
+
+PowerShell MCP is **not** a separate application, creative workspace, editor or rendering engine. Its user-facing controls belong only under **Settings → Automation Control**. Do not expose a PowerShell MCP top-level navigation item, Home quick-launch card or Studio creative tab.
+
+The MCP server remains a background Windows automation service. Preserve its existing manual Start/Stop behavior, connection diagnostics, tool permissions, secure credential handling and audit logging. Do not auto-start the MCP server or tunnel by default.
+
+See the Unified Studio and Embedded Browser Preview architecture specification for the complete approved desktop architecture.
+
 ## Integration layout
 
-The original source is retained under `Source/AI-Video-Studio/Core/` as the reference snapshot and is integrated as native package code under:
+The original source is retained under Source/AI-Video-Studio/Core/ as the reference snapshot and is integrated as native package code under:
 
-`src/hyperfame/modules/ai_video_studio/`
+src/hyperfame/modules/ai_video_studio/
 
 The imported package keeps the original separation between:
 
-- `main.py`: original PySide6 production workspace and Windows MCP controls.
-- `services/`: production pipeline, diagnostics, secure settings and tunnel/Codex control helpers.
-- `engines/`: Project Scanner, Ratio Studio, Edge TTS, Groq transcription, NFL clip extraction and FFmpeg renderer.
-- `powershell_mcp/`: original MCP server, capability manifest and registered tool implementations.
+- main.py: original PySide6 production workspace and Windows MCP controls.
+- services/: production pipeline, diagnostics, secure settings and tunnel/Codex control helpers.
+- engines/: Project Scanner, Ratio Studio, Edge TTS, Groq transcription, NFL clip extraction and FFmpeg renderer.
+- powershell_mcp/: original MCP server, capability manifest and registered tool implementations.
 
-Imports are package-relative so the module remains isolated under `hyperfame.modules.ai_video_studio`. The HyperFame host embeds the original workspace instead of recreating its controls.
+Imports are package-relative so the module remains isolated under hyperfame.modules.ai_video_studio.
+
+### Host integration requirement
+
+The current AIStudioHost embeds the original AI Video Studio MainWindow as a child widget. Treat this as a transitional integration, not the desired final structure. Refactor reusable production widgets, services and workflows into the HyperFame Studio workspace so users see one application shell and one navigation system. Do not nest a second complete main window inside the HyperFame main window.
+
+Preserve original production functionality during the refactor. Avoid rewriting working engines merely to make the UI look unified.
 
 ## Actual production functionality retained
 
@@ -26,13 +42,35 @@ Imports are package-relative so the module remains isolated under `hyperfame.mod
 - Preview-before-export and CapCut draft-folder generation.
 - Original settings, engine diagnostics and background pipeline entry points.
 
-The original renderer explicitly reports captions/subtitles as disabled. The supplied production source is a first-pass automated assembly workflow, not a full nonlinear editor; it does not provide animated typography, manual multi-track editing, transitions or music-bed editing. HyperFame's separate transcript/timeline foundations remain independent.
+The original renderer explicitly reports captions/subtitles as disabled. The supplied production source is a first-pass automated assembly workflow, not a full nonlinear editor; it does not provide animated typography, manual multi-track editing, transitions or music-bed editing. HyperFame's project and timing models may remain internal where required for interoperability, but the final user interface does not expose a multitrack timeline editor.
 
 ## PowerShell MCP functionality retained
 
-The original `powershell_mcp.server` FastMCP server and its tool registrations are integrated as a package. Capability groups include PowerShell execution, system information and diagnostics, file operations, process/application control, screenshots, mouse/keyboard and clipboard control, window management, optional Windows UI Automation, managed Chromium browser automation, OCR, and bounded verified workflows.
+The original powershell_mcp.server FastMCP server and its tool registrations are integrated as a package. Capability groups include PowerShell execution, system information and diagnostics, file operations, process/application control, screenshots, mouse/keyboard and clipboard control, window management, optional Windows UI Automation, managed Chromium browser automation, OCR, and bounded verified workflows.
 
 The local STDIO server is launched by a connected MCP host after Codex registration. HyperFame does not auto-start it. The original Web Tunnel panel retains explicit Start/Stop, Doctor, dashboard, and saved-key controls.
+
+### Settings → Automation Control
+
+Place these controls in the HyperFame Settings area only:
+
+- Enable/disable automation integration.
+- Manual MCP server and tunnel Start/Stop.
+- Current server/connection status.
+- Tool capability and permission controls.
+- Codex registration and connection diagnostics.
+- Secure API-key/credential configuration.
+- Audit logs and troubleshooting.
+
+The MCP service must not be presented as a creative tool or rendering option.
+
+## Preview and rendering boundaries
+
+The approved Studio experience uses one embedded browser preview panel inside the HyperFame desktop window. It must preview the active project's real composition and assets; it must not open Chrome/Edge as the normal preview experience or substitute a static mockup.
+
+The browser preview is distinct from PowerShell MCP's optional managed Chromium automation. MCP browser automation is an automation capability controlled from Settings; it is not the user's video-preview player.
+
+Rendering remains in the unified Studio export flow. The existing AI Video Studio/FFmpeg workflow remains available as one engine path; optional HyperFrames and the remote GPU Worker are separate engine adapters. Do not conflate preview playback with final rendering.
 
 ## Security
 
@@ -46,19 +84,15 @@ The local STDIO server is launched by a connected MCP host after Codex registrat
 
 Base AI Video Studio and PowerShell MCP dependencies:
 
-```powershell
-python -m pip install -r requirements/ai-video-studio.txt -r requirements/powershell-mcp.txt
-```
+    python -m pip install -r requirements/ai-video-studio.txt -r requirements/powershell-mcp.txt
 
 Optional UI Automation, browser and OCR packages:
 
-```powershell
-python -m pip install -r requirements/advanced.txt
-python -m playwright install chromium
-```
+    python -m pip install -r requirements/advanced.txt
+    python -m playwright install chromium
 
 OCR additionally requires the separate Tesseract OCR Windows application on PATH. FFmpeg/FFprobe are detected from PATH or provisioned by the original Windows clip-extractor runtime when needed.
 
 ## Source-only scope
 
-This integration commit changes source and dependency documentation only. No tests, builds or executable packaging are run.
+This document describes integration boundaries and the approved target placement. It does not claim that the final unified Studio refactor or embedded browser preview has already been implemented.
