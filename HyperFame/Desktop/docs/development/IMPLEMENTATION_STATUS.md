@@ -49,10 +49,10 @@ These are approved requirements, not claims that the UI refactor or browser prev
 - Windows GUI acceptance: launch the actual desktop application and verify Qt WebEngine deployment, embedded playback, seek, fullscreen, project switching and shutdown.
 - Complete C Builder parity with the original Scene Builder/Concat workflow, including remaining caption, overlay, transition, typography and media-management edge cases.
 - Render native C Builder keyframes in the FFmpeg renderer. Keyframes are currently stored and previewed natively; the original AI Video Studio FFmpeg renderer does not yet guarantee interpretation of all native timeline/keyframe properties.
-- Finish engine capability/preflight reporting so the UI clearly identifies which native project features each renderer supports before starting a job.
+- Complete engine-wide capability/preflight reporting. The original FFmpeg export now checks for narration, transcript and media artifacts and warns that it does not render C Builder timeline/keyframes; HyperFrames requires a current sync before preview/render; the GPU adapter and worker validation reject unsupported projects.
 - The original FFmpeg RenderWorker cancellation is not currently exposed. Pipeline cancellation is supported; HyperFrames and remote GPU jobs expose cancellation through their respective adapters.
 - HyperFrames render progress is currently based on upstream process output and completion state; a normalized percentage is shown only when upstream reports a measurable value.
-- Validate original Concat ZIP compatibility and a live remote GPU Worker upload/render/download cycle without changing the worker implementation.
+- A dedicated CI job now initializes only the original Scene Builder source submodule and tests the original Concat pack/restore ZIP round-trip. A live remote GPU Worker upload/render/download cycle remains to be verified without changing the worker implementation.
 - Add granular MCP capability permission controls beyond the existing approval policy and allowlisted workflows.
 - Test base application startup with HyperFrames and the remote GPU Worker unavailable.
 - Capture screenshots from the actual Windows application after GUI validation.
@@ -124,6 +124,7 @@ This implementation status is based on committed source inspection. It is not a 
 - Test base application startup with optional HyperFrames and remote GPU Worker unavailable.
 - Capture screenshots from the actual Windows application after GUI validation.
 - The shared render-job registry and Unified Render Queue panel are now implemented. They track FFmpeg, HyperFrames and remote GPU Worker jobs, recording progress when exposed, errors, completion and output paths. Pipeline, HyperFrames and GPU jobs can be cancelled; the original FFmpeg render worker does not currently expose cancellation.
+- Prepared GPU ZIPs are bound to the active project's content fingerprint. A project switch or edit disables validation/upload until a fresh bundle is prepared.
 - Project edit notifications are now separate from project switches. C Builder keeps its media/narration state on saves, and stale background media scans are discarded after project changes.
 
 This branch update records implementation and automated checks, not production readiness or completion of all acceptance criteria.
