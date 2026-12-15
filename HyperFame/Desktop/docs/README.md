@@ -3,25 +3,25 @@
 This index covers the Desktop product. HyperFame-Web documentation is maintained separately under ../../HyperFame-Web/docs/.
 
 ## Architecture
-- Unified Studio and Embedded Browser Preview
-- HyperFrames integration specification
+- [Unified Studio and Embedded Browser Preview](architecture/UNIFIED_STUDIO_BROWSER_PREVIEW.md)
+- [HyperFrames integration specification](architecture/HYPERFRAMES_INTEGRATION_SPEC.md)
 
 ## Modules
-- AI Video Studio and PowerShell MCP integration
-- C Builder port and known gaps
-- Desktop UI shell
-- Scene Builder MCP tools reference
+- [AI Video Studio and PowerShell MCP integration](modules/AI_VIDEO_STUDIO_POWERSHELL_MCP_INTEGRATION.md)
+- [C Builder port and known gaps](modules/C_BUILDER_PORT.md)
+- [Desktop UI shell](modules/FRONTEND_UI_SHELL.md)
+- [Scene Builder MCP tools reference](modules/SCENE_BUILDER_MCP_TOOLS.md)
 
 ## Integrations
-- GPU Worker integration and deployment guide
-- HyperFrames engine integration
+- [GPU Worker integration and deployment guide](../../GPU-Worker/README.md)
+- [HyperFrames engine integration](integrations/HYPERFRAMES_ENGINE.md)
 
 ## Migration
-- HyperFame migration plan
+- [HyperFame migration plan](migration/MIGRATION_PLAN.md)
 
 ## Development
-- Implementation status
-- Windows per-user installation and desktop shortcut plan
+- [Implementation status](development/IMPLEMENTATION_STATUS.md)
+- [Windows per-user installation and desktop shortcut plan](development/WINDOWS_INSTALLATION.md)
 
 ## Repository boundaries
 
@@ -33,5 +33,3 @@ This index covers the Desktop product. HyperFame-Web documentation is maintained
 - Original Scene Builder source submodule: ../../Source/Scene-Builder.
 
 The HyperFame-Web deployment, security and operational documents remain in ../../HyperFame-Web/docs/ and are not duplicated here.
-
-See the architecture and module documents in this folder for the detailed specifications and known implementation gaps.
