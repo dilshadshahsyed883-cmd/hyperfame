@@ -23,6 +23,10 @@ def test_prepared_gpu_bundle_is_bound_to_active_project_revision(tmp_path):
     assert page._bundle_matches_active_project()
     assert page.upload_button.isEnabled()
 
+    bridge_project = {**project, "metadata": {"concat_bridge": {"media_map": {"asset-1": "media-1"}}}}
+    page.set_active_project(project_root, bridge_project)
+    assert not page._bundle_matches_active_project()
+
     edited_project = {**project, "timeline": {"version": 1, "fps": 30, "duration": 2, "tracks": [], "clips": []}}
     page.set_active_project(project_root, edited_project)
     assert not page._bundle_matches_active_project()
