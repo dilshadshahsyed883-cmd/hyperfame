@@ -85,6 +85,8 @@ class HyperFramesAdapter:
 
     @staticmethod
     def project_directory(value: str | Path) -> Path:
+        if not str(value).strip():
+            raise ValueError("Choose a HyperFrames project folder first.")
         path = Path(value).expanduser().resolve()
         if not path.exists() or not path.is_dir():
             raise ValueError(f"HyperFrames project directory does not exist: {path}")
