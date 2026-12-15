@@ -18,6 +18,7 @@ from pathlib import Path
 
 from hyperfame.modules.headless_mcp import HeadlessMCPError, ToolRegistry, build_services, register_tools
 from hyperfame.modules.headless_mcp.tools import validate_arguments
+from hyperfame.modules.c_builder.concat_bridge import export_concat_document, import_concat_document
 
 
 EXPECTED_TOOLS = {
@@ -196,6 +197,16 @@ class HeadlessMCPTests(unittest.TestCase):
         duplicate = self.call("media_import", path=project_path, file=str(audio_path), copyToProject=True)
         self.assertTrue(duplicate["alreadyImported"])
         self.assertEqual(imported["createdId"], duplicate["createdId"])
+
+        # The persisted asset shape must remain readable by HyperFame's native Concat bridge.
+        project_document = self.services.projects._session(project_path).document
+        concat_file = Path(project_path) / "concat.json"
+        export_concat_document(project_document, concat_file)
+        native_document = json.loads(concat_file.read_text(encoding="utf-8"))
+        self.assertEqual(native_document["media"][0]["id"], imported["createdId"])
+        imported_document, bridge_assets = import_concat_document(concat_file, project_path, project_document)
+        self.assertEqual(bridge_assets[0].asset_id, imported["createdId"])
+        self.assertEqual(imported_document["assets"][0]["asset_id"], imported["createdId"])
 
     def test_remaining_project_and_filesystem_discovery_tools(self):
         created = self.create_project("Summary")
