@@ -111,20 +111,19 @@ This implementation status is based on committed source inspection. It is not a 
 
 ### Verification
 
-- Added a Linux desktop smoke workflow and a dedicated original Concat pack/restore round-trip job. The latest completed run for commit `43a29f8` passed: desktop suite **23 passed, 1 skipped**; original Concat ZIP round-trip **1 passed**.
-- Added a Windows startup job to the same desktop workflow. It tests the actual unified shell with optional engines unavailable and uploads a real application screenshot artifact. Its first run is still pending.
+- Linux desktop smoke: **23 passed, 1 skipped**. Original Concat ZIP pack/restore round-trip: **1 passed**.
+- Windows startup: **2 passed** on `windows-latest`, with optional HyperFrames and GPU Worker unavailable. The actual unified window launched and the screenshot artifact was uploaded and inspected. Workflow run: `49660712698`; artifact: `16936638026`.
 - Added tests for shared project persistence, loopback preview asset access/range requests/path traversal, rendered-output preview, HyperFrames sync freshness, no-open CLI arguments, native keyframe interpolation and navigation/editor boundaries.
-**Not yet verified:** the new Windows startup job, Qt WebEngine playback/fullscreen on Windows, and live rendering against a deployed GPU Worker. The Linux startup smoke test now confirms the unified shell and original AI Video Studio host load when optional HyperFrames/GPU engines are unavailable.
+**Not yet verified:** actual project playback, seek and fullscreen through Qt WebEngine on Windows; a live HyperFrames render; and live rendering against a deployed GPU Worker. Linux and Windows startup smoke tests both confirm the unified shell loads with optional rendering engines unavailable.
 
 ### Remaining work
 - Implement and test the native FFmpeg export path so exported videos interpret the native keyframe data; the current original AI Video Studio renderer does not yet guarantee this.
 - Complete engine-wide capability/preflight reporting and make unsupported native properties explicit before each render. FFmpeg artifact preflight, HyperFrames sync freshness and GPU bundle validation are implemented; broader native-feature compatibility reporting remains.
 - Finish C Builder parity for transitions, overlays, typography, captions, trimming and duration controls while keeping the UI scene/object-oriented.
 - Add granular MCP capability permission controls; the current Settings panel reports the prompt-approval default and existing allowlisted workflow/security behavior.
-- Validate the official HyperFrames Studio preview against the pinned upstream runtime on Windows.
+- Validate the official HyperFrames Studio preview against the pinned upstream runtime on Windows, including playback, seek and fullscreen.
 - A dedicated CI job now verifies the original Concat ZIP pack/restore round-trip. Validate the live remote GPU Worker upload/render/download flow without modifying the worker.
-- Run the new Windows startup job with optional HyperFrames and remote GPU Worker unavailable.
-- Capture screenshots from the actual Windows application after GUI validation.
+- Windows startup with optional engines unavailable and screenshot capture are verified; full embedded preview playback remains pending.
 - Project edit notifications are now separate from project switches. C Builder keeps its media/narration state on saves, and stale background media scans are discarded after project changes.
 
 This branch update records implementation and automated checks, not production readiness or completion of all acceptance criteria.
