@@ -161,6 +161,18 @@ class HyperFramesWorkspace(QWidget):
         self.sync_button.setEnabled(True)
         self._refresh_hyperframes_status()
 
+    def _on_shared_project_updated(self, root, document) -> None:
+        """Invalidate an embedded preview when the active project's content changes."""
+        self.current_project_root = Path(root) if root else None
+        self.current_project = document
+        self.stop_embedded_preview()
+        if self.current_project_root is not None:
+            self.native_project_status.setText(
+                f"Active project changed: {document.get('title', self.current_project_root.name)}. "
+                "Synchronize again before using the official HyperFrames preview or renderer."
+            )
+        self._refresh_hyperframes_status()
+        self.previewAvailabilityChanged.emit()
     def _toggle_hyperframes(self, enabled: bool) -> None:
         self.feature.set_enabled(enabled)
         if not enabled:
