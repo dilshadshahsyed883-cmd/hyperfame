@@ -25,8 +25,8 @@ class HyperFramesRenderConfig:
             raise ValueError(f"Unsupported HyperFrames quality preset: {self.quality}")
         if self.fps is not None and not 1 <= float(self.fps) <= 240:
             raise ValueError("Render frame rate must be between 1 and 240 FPS.")
-        if self.workers is not None and not 1 <= int(self.workers) <= 64:
-            raise ValueError("Render workers must be between 1 and 64, or automatic.")
+        if self.workers is not None and not 1 <= int(self.workers) <= 24:
+            raise ValueError("Render workers must be between 1 and 24, or automatic.")
 
     def to_arguments(self, output_file: str | Path) -> list[str]:
         self.validate()
