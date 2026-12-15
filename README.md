@@ -29,10 +29,10 @@ The Python desktop architecture, verified upstream HyperFrames capabilities, HTM
 
 - [HyperFrames Integration Specification](docs/HYPERFRAMES_INTEGRATION_SPEC.md)
 
-The specification is based on the official [heygen-com/hyperframes](https://github.com/heygen-com/hyperframes) repository and records the upstream revision audited. It defines HyperFrames as the composition and rendering engine; Python owns the desktop workflow and application services.
+The specification is based on the official [heygen-com/hyperframes](https://github.com/heygen-com/hyperframes) repository and records the upstream revision audited. **HyperFrames is an optional feature/module inside HyperFame Studio, not the foundation or mandatory engine for the whole app.** The existing AI Video Studio/FFmpeg workflow must continue to work when HyperFrames is disabled or unavailable. The HyperFrames module provides its own composition, animation, preview, validation and rendering workflow behind a dedicated adapter.
 
 ## Important boundary
 
-The supplied starter archives do not contain the complete Scene Builder source tree or the HyperFrames upstream source. The current Python foundation is not yet a completed native HyperFrames timeline rewrite. Follow the integration specification and migration plan before replacing existing functionality.
+The supplied starter archives do not contain the complete Scene Builder source tree or the HyperFrames upstream source. HyperFrames is not currently vendored or required to launch the base application. The current Python foundation is not yet a completed HyperFrames feature module or native timeline rewrite. Follow the integration specification and migration plan; do not replace the existing AI Video Studio/FFmpeg workflow with HyperFrames.
 
 See `Core/README.md` inside the merged ZIP for setup, features, and security notes.
