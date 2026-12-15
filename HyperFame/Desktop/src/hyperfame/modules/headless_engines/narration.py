@@ -7,8 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from hyperfame.core.project import load_project
-from hyperfame.modules.c_builder.narration import parse_transcript_file
-from hyperfame.core.transcript import TranscriptCue
+from hyperfame.core.transcript import TranscriptCue, parse_subtitles
 
 
 def _safe_id(value: str) -> str:
@@ -115,6 +114,7 @@ def _load_payload(path: Path) -> dict[str, Any]:
         "words": clean_words,
         "text": str(value.get("text") or " ".join(row["text"] for row in clean_segments)),
         "source": value.get("source"),
+        "sourceClipId": value.get("sourceClipId"),
         "model": value.get("model"),
         "language": value.get("language"),
         "duration": value.get("duration"),
@@ -229,7 +229,7 @@ def normalization_preview(root: Path, project: dict[str, Any], clip_id: str,
         raise ValueError("Transcript file must be inside the project folder.") from exc
     payload = _load_payload(source) if source.suffix.lower() == ".json" else None
     if payload is None:
-        cues = parse_transcript_file(source)
+        cues = parse_subtitles(source)
         segments = [{"text": row.text, "start": row.start, "end": row.end} for row in cues]
         words = []
     else:
@@ -321,7 +321,17 @@ def narration_clip_ids(project: dict[str, Any]) -> list[str]:
 
 def sync_plan(root: Path, project: dict[str, Any], clip_id: str,
               visual_track_id: str | None = None, max_alignment: float = 0.75) -> dict[str, Any]:
+    if max_alignment < 0:
+        raise ValueError("max_alignment must be non-negative.")
+    narration_clip, _asset, _audio = _source_clip(root, project, clip_id)
     transcript = read_transcript(root, clip_id, offset=0, limit=500, include_words=True)
+    clip_start = float(narration_clip.get("start", 0))
+    source_in = float(narration_clip.get("source_in", 0))
+    playback_rate = float(narration_clip.get("playback_rate", 1))
+    clip_duration = float(narration_clip.get("duration", 0))
+    if playback_rate <= 0 or clip_duration <= 0:
+        raise ValueError("Narration clip needs a positive duration and playback rate.")
+    source_end = source_in + clip_duration * playback_rate
     timeline = project.get("timeline") or {}
     tracks = {str(t.get("track_id") or t.get("id")): t for t in timeline.get("tracks", []) if isinstance(t, dict)}
     visuals = []
@@ -340,22 +350,33 @@ def sync_plan(root: Path, project: dict[str, Any], clip_id: str,
                         "start": start, "end": start + duration})
     rows = []
     for cue in transcript["cues"]:
-        start, end = cue["start"], cue["end"]
+        source_start, source_finish = float(cue["start"]), float(cue["end"])
+        if source_finish <= source_in or source_start >= source_end:
+            continue
+        timeline_start = clip_start + (max(source_start, source_in) - source_in) / playback_rate
+        timeline_end = clip_start + (min(source_finish, source_end) - source_in) / playback_rate
         candidates = sorted(
             visuals,
-            key=lambda row: (0 if row["start"] < end and row["end"] > start else min(abs(row["start"] - start), abs(row["end"] - end))),
+            key=lambda row: (0 if row["start"] < timeline_end and row["end"] > timeline_start
+                             else min(abs(row["start"] - timeline_start), abs(row["end"] - timeline_end))),
         )
         chosen = candidates[0] if candidates else None
-        skew = 0.0 if chosen and chosen["start"] < end and chosen["end"] > start else (
-            min(abs(chosen["start"] - start), abs(chosen["end"] - end)) if chosen else None
+        skew = 0.0 if chosen and chosen["start"] < timeline_end and chosen["end"] > timeline_start else (
+            min(abs(chosen["start"] - timeline_start), abs(chosen["end"] - timeline_end)) if chosen else None
         )
-        rows.append({"cueStart": start, "cueEnd": end, "text": cue["text"],
-                     "clipId": chosen["clipId"] if chosen else None,
-                     "trackId": chosen["trackId"] if chosen else None,
-                     "alignmentSeconds": skew,
-                     "withinTolerance": bool(chosen and skew is not None and skew <= max_alignment)})
+        rows.append({
+            "sourceStart": source_start, "sourceEnd": source_finish,
+            "timelineStart": timeline_start, "timelineEnd": timeline_end,
+            "text": cue["text"],
+            "clipId": chosen["clipId"] if chosen else None,
+            "trackId": chosen["trackId"] if chosen else None,
+            "alignmentSeconds": skew,
+            "withinTolerance": bool(chosen and skew is not None and skew <= max_alignment),
+        })
     return {"sourceClipId": clip_id, "revision": _revision(project), "moments": rows,
-            "readOnly": True, "maxAlignmentSeconds": max_alignment}
+            "readOnly": True, "maxAlignmentSeconds": max_alignment,
+            "narrationTimelineStart": clip_start, "sourceIn": source_in,
+            "playbackRate": playback_rate}
 
 
 def _revision(project: dict[str, Any]) -> str:

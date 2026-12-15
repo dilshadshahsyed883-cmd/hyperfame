@@ -301,6 +301,7 @@ def dispatch(name: str, arguments: dict[str, Any], services: Any) -> dict[str, A
                 css=str(args.get("css") or ""), javascript=str(args.get("javascript") or ""),
                 start=float(args.get("start", 0)), duration=float(args["duration"]) if args.get("duration") is not None else None,
                 replace_existing=bool(args.get("replaceExisting", False)),
+                source_clip_id=args.get("sourceClipId"),
             )
         if name == "hyperframes_motion_assert":
             root, _project_doc = _project(str(args["path"]))
@@ -338,7 +339,14 @@ def dispatch(name: str, arguments: dict[str, Any], services: Any) -> dict[str, A
                                                port=int(args["port"]) if args.get("port") is not None else None)
             root, _ = _project(str(args["path"]))
             session_data = result.get("session")
-            session_id = (session_data.get("sessionId") or session_data.get("id")) if isinstance(session_data, dict) else None
+            nested_session = session_data.get("session") if isinstance(session_data, dict) else None
+            session_id = (
+                (session_data.get("sessionId") or session_data.get("id"))
+                if isinstance(session_data, dict) else None
+            ) or (
+                (nested_session.get("sessionId") or nested_session.get("id"))
+                if isinstance(nested_session, dict) else None
+            )
             result["sessionId"] = session_id
             runtime.preview_sessions[str(root)] = {"started": True, "session": session_data, "sessionId": session_id}
             return result
@@ -349,7 +357,12 @@ def dispatch(name: str, arguments: dict[str, Any], services: Any) -> dict[str, A
                 raise HeadlessEnginesError("No HyperFrames preview session was started through this MCP process for this project.")
             status = hyperframes.preview_status(str(args["path"]), services)
             data = status.get("data") if isinstance(status, dict) else None
-            actual_id = data.get("sessionId") or data.get("id") if isinstance(data, dict) else None
+            nested = data.get("session") if isinstance(data, dict) else None
+            actual_id = (
+                (data.get("sessionId") or data.get("id")) if isinstance(data, dict) else None
+            ) or (
+                (nested.get("sessionId") or nested.get("id")) if isinstance(nested, dict) else None
+            )
             if owned.get("sessionId") and actual_id and actual_id != owned["sessionId"]:
                 raise PermissionError("The reported preview session does not match the MCP-owned session.")
             return status

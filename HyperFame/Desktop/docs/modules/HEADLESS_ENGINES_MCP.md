@@ -56,7 +56,7 @@ The following Live-only tools are intentionally not registered: hyperframes_add_
 8. narration_cancel
 9. narration_sync_plan
 
-Transcripts are stored in the project under Narration/transcripts. Exact local transcript JSON is reused before any provider request. A missing transcript is sent to Groq only when confirmUpload:true is supplied. Word-level timing returned by the provider or supplied in imported JSON is preserved. SRT/VTT imports preserve cue timing and are not represented as word-timed data. Import/export are project-local; source files are not modified. Groq calls require the existing AI Video Studio optional dependencies (requirements/ai-video-studio.txt); transcript read/import/export can be used without making a provider request.
+Transcripts are stored in the project under Narration/transcripts. Exact local transcript JSON is reused before any provider request. A missing transcript is sent to Groq only when confirmUpload:true is supplied. Word-level timing returned by the provider or supplied in imported JSON is preserved. SRT/VTT imports preserve cue timing and are not represented as word-timed data. When sourceClipId is known, caption and sync plans map source timestamps through the clip's source-in and playback-rate into timeline time. Import/export are project-local; source files are not modified. Groq calls require the existing AI Video Studio optional dependencies (requirements/ai-video-studio.txt); transcript read/import/export can be used without making a provider request.
 
 Cancellation is cooperative around transcription requests. An in-flight HTTP request cannot be forcefully interrupted by the current Groq helper; cancellation is observed before or after the provider call.
 

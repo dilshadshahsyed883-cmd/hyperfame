@@ -6,12 +6,12 @@ import json
 from pathlib import Path
 from typing import Any
 
-from hyperfame.modules.c_builder.narration import parse_transcript_file
+from hyperfame.core.transcript import parse_subtitles
 from .narration import _load_payload
 from .hyperframes import compose
 
 
-def _word_rows(root: Path, transcript: str) -> tuple[list[dict[str, Any]], bool]:
+def _word_rows(root: Path, transcript: str) -> tuple[list[dict[str, Any]], bool, str | None]:
     source = Path(transcript).expanduser()
     if not source.is_absolute():
         source = root / source
@@ -23,11 +23,11 @@ def _word_rows(root: Path, transcript: str) -> tuple[list[dict[str, Any]], bool]
     if source.suffix.lower() == ".json":
         payload = _load_payload(source)
         if payload["words"]:
-            return payload["words"], False
+            return payload["words"], False, payload.get("sourceClipId")
         cues = payload["segments"]
     else:
         cues = [{"text": cue.text, "start": cue.start, "end": cue.end}
-                for cue in parse_transcript_file(source)]
+                for cue in parse_subtitles(source)]
     words: list[dict[str, Any]] = []
     for cue in cues:
         tokens = str(cue["text"]).split()
@@ -41,7 +41,7 @@ def _word_rows(root: Path, transcript: str) -> tuple[list[dict[str, Any]], bool]
             end = cursor + duration * weight / total
             words.append({"word": token, "start": cursor, "end": end})
             cursor = end
-    return words, True
+    return words, True, payload.get("sourceClipId") if source.suffix.lower() == ".json" else None
 
 
 def create_captions(
@@ -55,6 +55,7 @@ def create_captions(
     bottom_margin: float = 90,
     start: float = 0.0,
     replace_existing: bool = False,
+    source_clip_id: str | None = None,
 ) -> dict[str, Any]:
     if style not in {"clean", "highlighted", "karaoke", "editorial"}:
         raise ValueError("Unsupported caption style.")
@@ -65,8 +66,32 @@ def create_captions(
     if not 0 <= float(bottom_margin) <= 500:
         raise ValueError("bottomMargin must be between 0 and 500 pixels.")
     from hyperfame.core.project import load_project
-    root, _project = load_project(path)
-    words, estimated = _word_rows(root, transcript)
+    root, project = load_project(path)
+    words, estimated, inferred_clip_id = _word_rows(root, transcript)
+    source_clip_id = source_clip_id or inferred_clip_id
+    host_start = float(start)
+    host_duration = None
+    if source_clip_id:
+        clip = next((row for row in (project.get("timeline") or {}).get("clips", [])
+                     if isinstance(row, dict) and (row.get("clip_id") or row.get("id")) == source_clip_id), None)
+        if clip is None or clip.get("kind") != "audio":
+            raise ValueError(f"sourceClipId is not an audio clip in this project: {source_clip_id}")
+        source_in = float(clip.get("source_in", 0))
+        rate = float(clip.get("playback_rate", 1))
+        clip_duration = float(clip.get("duration", 0))
+        if rate <= 0 or clip_duration <= 0:
+            raise ValueError("Narration clip needs a positive duration and playback rate.")
+        source_end = source_in + clip_duration * rate
+        mapped = []
+        for word in words:
+            if float(word["end"]) <= source_in or float(word["start"]) >= source_end:
+                continue
+            local_start = (max(float(word["start"]), source_in) - source_in) / rate
+            local_end = (min(float(word["end"]), source_end) - source_in) / rate
+            mapped.append({**word, "start": local_start, "end": local_end})
+        words = mapped
+        host_start = float(clip.get("start", 0)) + float(start)
+        host_duration = clip_duration
     if not words:
         raise ValueError("Transcript contains no usable words.")
     chunks = [words[index:index + words_per_group] for index in range(0, len(words), words_per_group)]
@@ -107,13 +132,15 @@ data-width="1920" data-height="1080" data-duration="{max(float(row['end']) for r
 {''.join(caption_rows)}
 </div></template></body></html>"""
     result = compose(
-        str(root), composition_id, source_html, start=float(start),
-        duration=max(float(row["end"]) for row in words),
+        str(root), composition_id, source_html, start=host_start,
+        duration=host_duration or max(float(row["end"]) for row in words),
         replace_existing=replace_existing,
     )
     return {
         **result,
         "transcript": str((root / transcript).resolve()) if not Path(transcript).is_absolute() else str(Path(transcript).resolve()),
+        "sourceClipId": source_clip_id,
+        "timelineStart": host_start,
         "wordCount": len(words),
         "captionGroupCount": len(chunks),
         "style": style,

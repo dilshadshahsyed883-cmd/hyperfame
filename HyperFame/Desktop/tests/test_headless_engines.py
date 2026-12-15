@@ -225,3 +225,55 @@ def test_motion_assertions_use_official_hyperframes_sidecar_schema(tmp_path):
     result = motion_assert(str(root), assertions, duration=6)
     payload = json.loads(Path(result["path"]).read_text(encoding="utf-8"))
     assert payload == {"assertions": assertions, "duration": 6.0}
+
+
+def test_narration_sync_plan_maps_source_time_to_timeline_time(tmp_path):
+    root, project = _audio_project(tmp_path)
+    clip = project["timeline"]["clips"][0]
+    clip.update({"start": 10, "source_in": 1, "duration": 1, "playback_rate": 2})
+    project["timeline"]["tracks"].append(
+        {"track_id": "video-track", "name": "Video", "kind": "video", "order": 1}
+    )
+    project["timeline"]["clips"].append(
+        {"clip_id": "visual-clip", "asset_id": "visual-asset", "track_id": "video-track",
+         "kind": "video", "start": 10.2, "duration": 0.5, "source_in": 0,
+         "playback_rate": 1, "volume": 1, "opacity": 1, "properties": {}}
+    )
+    save_project(root, project)
+    narration._write_payload(
+        narration.transcript_path(root, "voice-clip"),
+        {"sourceClipId": "voice-clip",
+         "segments": [{"text": "A timed phrase", "start": 1.5, "end": 2.5}],
+         "words": [{"word": "A", "start": 1.5, "end": 1.7}]},
+    )
+    plan = narration.sync_plan(root, project, "voice-clip", "video-track", 0.1)
+    moment = plan["moments"][0]
+    assert moment["timelineStart"] == 10.25
+    assert moment["timelineEnd"] == 10.75
+    assert moment["clipId"] == "visual-clip"
+    assert moment["withinTolerance"] is True
+
+
+def test_caption_word_times_are_mapped_into_trimmed_narration_clip(tmp_path):
+    from hyperfame.modules.headless_engines.captions import create_captions
+
+    root, project = _audio_project(tmp_path)
+    project["timeline"]["clips"][0].update(
+        {"start": 10, "source_in": 1, "duration": 1, "playback_rate": 2}
+    )
+    save_project(root, project)
+    transcript = root / "timed-transcript.json"
+    transcript.write_text(json.dumps({
+        "sourceClipId": "voice-clip",
+        "segments": [{"text": "Hello world", "start": 1.5, "end": 2.5}],
+        "words": [
+            {"word": "Hello", "start": 1.5, "end": 2.0},
+            {"word": "world", "start": 2.0, "end": 2.5},
+        ],
+    }), encoding="utf-8")
+    result = create_captions(str(root), str(transcript))
+    composition = Path(result["composition"]).read_text(encoding="utf-8")
+    index = (root / ".hyperfame" / "hyperframes" / "index.html").read_text(encoding="utf-8")
+    assert 'data-start="0.250000"' in composition
+    assert 'data-start="10.000000"' in index
+    assert result["sourceClipId"] == "voice-clip"
