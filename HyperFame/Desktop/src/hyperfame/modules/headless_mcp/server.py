@@ -46,7 +46,7 @@ def create_server():
     @server.call_tool()
     async def call_tool(name: str, arguments: dict[str, Any] | None = None):
         try:
-            result = registry.call_tool(name, arguments or {})
+            result = await asyncio.to_thread(registry.call_tool, name, arguments or {})
             payload = {"ok": True, "result": result}
         except HeadlessMCPError as exc:
             payload = {"ok": False, "error": {"code": exc.code, "message": exc.message}}
