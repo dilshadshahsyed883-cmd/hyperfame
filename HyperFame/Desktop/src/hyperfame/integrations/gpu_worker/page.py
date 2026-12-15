@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import uuid
 from pathlib import Path
 from typing import Callable
@@ -52,6 +54,10 @@ class GPUWorkerPage(QWidget):
         self.project_provider = project_provider
         self._task: _TaskRunner | None = None
         self.bundle_path = str(settings.get("gpu_worker.last_bundle", "") or "")
+        self.bundle_project_root = str(settings.get("gpu_worker.bundle_project_root", "") or "")
+        self.bundle_project_fingerprint = str(settings.get("gpu_worker.bundle_project_fingerprint", "") or "")
+        self.current_project_root = ""
+        self.current_project_fingerprint = ""
         self.jobs = list(settings.get("gpu_worker.jobs", []) or [])
         self._build_ui()
         if self.bundle_path and Path(self.bundle_path).is_file():
@@ -59,6 +65,25 @@ class GPUWorkerPage(QWidget):
             self.bundle_status.setText("Previously prepared ZIP is available.")
         self._refresh_jobs_table()
 
+    @staticmethod
+    def _project_fingerprint(project: dict) -> str:
+        payload = json.dumps(project, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def set_active_project(self, root, project) -> None:
+        self.current_project_root = str(Path(root).expanduser().resolve()) if root and project else ""
+        self.current_project_fingerprint = self._project_fingerprint(project) if project else ""
+        active = bool(self.current_project_root)
+        self.prepare_button.setEnabled(active)
+        bundle_matches = self._bundle_matches_active_project()
+        self.validate_button.setEnabled(bundle_matches)
+        self.upload_button.setEnabled(bundle_matches)
+        if self.bundle_path and not bundle_matches:
+            self.bundle_status.setText(
+                "Prepared ZIP belongs to another project or an older project revision. Prepare it again."
+            )
+        elif bundle_matches:
+            self.bundle_status.setText("Prepared ZIP matches the active project revision.")
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("Scene Builder CUDA / NVENC GPU Worker"))
@@ -208,6 +233,11 @@ class GPUWorkerPage(QWidget):
             self.bundle_path = result["path"]
             self.bundle_path_edit.setText(self.bundle_path)
             self.settings.set("gpu_worker.last_bundle", self.bundle_path)
+            self.bundle_project_root = str(root.resolve())
+            self.bundle_project_fingerprint = self._project_fingerprint(project_snapshot)
+            self.settings.set("gpu_worker.bundle_project_root", self.bundle_project_root)
+            self.settings.set("gpu_worker.bundle_project_fingerprint", self.bundle_project_fingerprint)
+            self.set_active_project(root, project_snapshot)
             self.bundle_status.setText(
                 f"Original ZIP round-trip verified · {result['files']} media files · "
                 f"{result['references']} references · contract "
@@ -222,6 +252,9 @@ class GPUWorkerPage(QWidget):
         )
 
     def _validate_bundle(self) -> None:
+        if not self._bundle_matches_active_project():
+            QMessageBox.information(self, "GPU Worker", "Prepare a ZIP for the current active project revision first.")
+            return
         path = Path(self.bundle_path)
         if not path.is_file():
             QMessageBox.information(self, "GPU Worker", "Prepare or select a GPU ZIP first.")
@@ -242,6 +275,9 @@ class GPUWorkerPage(QWidget):
         self._run_task(lambda _progress: client.validate_manifest(manifest), success)
 
     def _upload_bundle(self) -> None:
+        if not self._bundle_matches_active_project():
+            QMessageBox.information(self, "GPU Worker", "Prepare a ZIP for the current active project revision first.")
+            return
         path = Path(self.bundle_path)
         if not path.is_file():
             QMessageBox.information(self, "GPU Worker", "Prepare a GPU ZIP first.")
@@ -280,6 +316,12 @@ class GPUWorkerPage(QWidget):
             return None
         return self.jobs_table.item(row, 0).text()
 
+    def _bundle_matches_active_project(self) -> bool:
+        return bool(
+            self.current_project_root and self.bundle_path and Path(self.bundle_path).is_file()
+            and self.bundle_project_root == self.current_project_root
+            and self.bundle_project_fingerprint == self.current_project_fingerprint
+        )
     def _record_shared_remote_job(self, job_id: str, status: dict) -> None:
         if self.render_jobs is None:
             return
