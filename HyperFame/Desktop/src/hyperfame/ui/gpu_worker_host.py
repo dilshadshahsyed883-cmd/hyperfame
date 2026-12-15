@@ -26,6 +26,7 @@ class GPUWorkerWorkspace(QWidget):
         self.worker_page = GPUWorkerPage(settings, self._current_project)
         root.addWidget(self.worker_page, 1)
         self.project_context.projectChanged.connect(self._on_project_changed)
+        self.project_context.projectUpdated.connect(self._on_project_changed)
         self._on_project_changed(self.project_context.root, self.project_context.document)
 
     def _current_project(self):
