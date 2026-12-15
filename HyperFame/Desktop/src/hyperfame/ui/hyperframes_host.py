@@ -108,14 +108,12 @@ class HyperFramesWorkspace(QWidget):
 
         actions = QHBoxLayout()
         self.check_button = QPushButton("Check Project")
-        self.preview_button = QPushButton("Start Preview")
         self.stop_button = QPushButton("Stop Process")
         self.render_button = QPushButton("Render…")
         self.check_button.clicked.connect(self._check_project)
-        self.preview_button.clicked.connect(self._start_preview)
         self.stop_button.clicked.connect(self._stop_process)
         self.render_button.clicked.connect(self._render_project)
-        for button in (self.check_button, self.preview_button, self.stop_button, self.render_button):
+        for button in (self.check_button, self.stop_button, self.render_button):
             actions.addWidget(button)
         layout.addLayout(actions)
 
@@ -156,7 +154,6 @@ class HyperFramesWorkspace(QWidget):
         can_run = status.enabled and status.installed and self.current_project_root is not None
         for button in (
             getattr(self, "check_button", None),
-            getattr(self, "preview_button", None),
             getattr(self, "render_button", None),
         ):
             if button is not None:
@@ -214,13 +211,6 @@ class HyperFramesWorkspace(QWidget):
     def _check_project(self) -> None:
         try:
             command, project = self.feature.adapter.check_command(self._selected_hf_project())
-            self._start_cli(command, project)
-        except (OSError, ValueError, RuntimeError) as exc:
-            QMessageBox.warning(self, "HyperFrames", str(exc))
-
-    def _start_preview(self) -> None:
-        try:
-            command, project = self.feature.adapter.preview_command(self._selected_hf_project())
             self._start_cli(command, project)
         except (OSError, ValueError, RuntimeError) as exc:
             QMessageBox.warning(self, "HyperFrames", str(exc))
