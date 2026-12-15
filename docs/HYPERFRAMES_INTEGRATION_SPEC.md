@@ -29,11 +29,11 @@ At the time of this audit, the HyperFame repository contains:
 - README.md
 - MIGRATION_PLAN.md
 
-The repository documentation describes a merged Python starter bundle delivered separately. That bundle is not present in the repository tree inspected for this specification. The repository does not yet contain the complete application source, the complete Scene Builder source tree or a vendored HyperFrames source tree.
+The repository documentation describes a merged Python starter bundle delivered separately. That bundle is not present in the repository tree inspected for this specification. The repository contains an initial Python application foundation, but not the original AI Video Studio/PowerShell MCP source implementations or the complete Scene Builder source tree. The official HyperFrames source is declared as a Git submodule, not copied into the main source tree.
 
 Therefore, this document is a verified integration blueprint, not a claim that all listed functionality is already implemented in HyperFame Studio.
 
-The upstream HyperFrames repository is an active, separate Apache-2.0 project. Integrate it as an optional dependency/module (for example, a pinned Git submodule or a separately installed checkout/package set). Do not vendor or initialize it as a prerequisite for the base app. Pin a known upstream revision for compatibility tests and update it deliberately rather than silently tracking breaking changes.
+The upstream HyperFrames repository is an active, separate Apache-2.0 project. It is included at `vendor/hyperframes` as an optional Git submodule pinned to `3a8ff7f672d9ccc7424709f274f2520235af7ee9`. The submodule is not initialized or required for the base app. Initialize it only when developing the HyperFrames module (`git submodule update --init --recursive`). A separately installed CLI may also be used. Update the pin deliberately rather than silently tracking breaking changes.
 
 ## 3. Core architecture decision
 
@@ -494,6 +494,8 @@ The first usable release is complete only when:
 ## 12. Upstream references
 
 - HyperFrames repository: https://github.com/heygen-com/hyperframes
+- Pinned upstream revision: `3a8ff7f672d9ccc7424709f274f2520235af7ee9`
+- Local optional submodule path: `vendor/hyperframes`
 - Upstream README and package map: https://github.com/heygen-com/hyperframes/blob/main/README.md
 - Developer overview: https://github.com/heygen-com/hyperframes/blob/main/docs/developers/overview.mdx
 - HTML composition schema: https://github.com/heygen-com/hyperframes/blob/main/docs/reference/html-schema.mdx
