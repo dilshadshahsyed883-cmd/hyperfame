@@ -225,8 +225,16 @@ def sync_project(project_root: str | Path, project_document: dict[str, Any]) -> 
         for item in assets if isinstance(item, dict) and item.get("asset_id")
     }
     workspace = root / WORKSPACE_DIRECTORY
+    try:
+        workspace.resolve().relative_to(root)
+    except (OSError, ValueError) as exc:
+        raise HyperFramesSyncError("HyperFrames workspace must remain inside the active project folder.") from exc
     assets_dir = workspace / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        assets_dir.resolve().relative_to(workspace.resolve())
+    except (OSError, ValueError) as exc:
+        raise HyperFramesSyncError("HyperFrames asset workspace must remain inside its project workspace.") from exc
 
     referenced_ids = {
         clip.asset_id for clip in timeline.clips
