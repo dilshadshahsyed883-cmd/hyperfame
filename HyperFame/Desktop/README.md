@@ -8,7 +8,7 @@ HyperFame is intended to be one application with one unified Studio workspace, u
 
 There is no user-facing multitrack Timeline Editor. Internal timing/project models may remain for engine interoperability. The browser preview is embedded inside the HyperFame window. PowerShell MCP is available only under Settings → Automation Control.
 
-See the Unified Studio and Embedded Browser Preview specification under docs/architecture/ for the approved architecture and implementation acceptance criteria.
+See [Unified Studio and Embedded Browser Preview](docs/architecture/UNIFIED_STUDIO_BROWSER_PREVIEW.md) for the approved architecture and implementation acceptance criteria.
 
 ## Install
 
@@ -46,4 +46,4 @@ Or:
 
 The original AI Video Studio and PowerShell MCP reference source is stored separately at ../../Source/AI-Video-Studio/. The original Scene Builder source and GPU Worker packager are at ../../Source/Scene-Builder/.
 
-See Desktop documentation for module details and known migration gaps.
+See [Desktop documentation](docs/README.md) for module details and known migration gaps.
