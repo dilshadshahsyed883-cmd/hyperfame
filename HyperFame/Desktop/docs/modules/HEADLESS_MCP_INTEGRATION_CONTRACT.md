@@ -224,8 +224,9 @@ The source catalogue and Headless implementation are in Scene Builder's `upstrea
 **Verification:**
 
 - GitHub Actions workflow: `.github/workflows/headless-mcp.yml`.
-- Python compile check: passed.
-- Acceptance tests: 14 tests passed on Ubuntu/Python 3.11.
+- Python compile check: passed on Ubuntu and Windows (Python 3.11).
+- MCP SDK server registration and initialization-options smoke test: passed on both platforms.
+- Acceptance tests: 14 tests passed on Ubuntu and Windows (Python 3.11).
 - The tests cover exact 29-tool discovery, schema rejection, project lifecycle and revisions, recent history, recoverable deletion, filesystem operations and authorization, continuation cursors, media probing/import, and GUI-free imports.
 
 **Known limitations:**
