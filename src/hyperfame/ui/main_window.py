@@ -863,6 +863,9 @@ class MainWindow(QMainWindow):
             return
         try:
             result = sync_project(self.current_project_root, self.current_project)
+            project_settings = self.current_project.get("settings", {})
+            if isinstance(project_settings, dict) and project_settings.get("fps"):
+                self.hf_fps.setValue(float(project_settings["fps"]))
             self.hf_project_path.setText(str(result.workspace))
             self.settings.set("hyperframes.last_project", str(result.workspace))
             self.hf_output.appendPlainText(
@@ -925,12 +928,29 @@ class MainWindow(QMainWindow):
     def _render_project(self) -> None:
         try:
             project = self._selected_hf_project()
-            output, _ = QFileDialog.getSaveFileName(
-                self,
-                "Render HyperFrames project",
-                str(project / "renders" / "video.mp4"),
-                "MP4 Video (*.mp4);;WebM Video (*.webm);;MOV Video (*.mov)",
-            )
+            render_format = self.hf_format.currentText()
+            render_directory = project / "renders"
+            render_directory.mkdir(parents=True, exist_ok=True)
+            if render_format in {"png-sequence", "hls"}:
+                output = QFileDialog.getExistingDirectory(
+                    self, "Choose render output directory", str(render_directory)
+                )
+            else:
+                filters = {
+                    "mp4": "MP4 Video (*.mp4)",
+                    "webm": "WebM Video (*.webm)",
+                    "mov": "QuickTime MOV (*.mov)",
+                    "gif": "Animated GIF (*.gif)",
+                }
+                extension = render_format
+                output, _ = QFileDialog.getSaveFileName(
+                    self,
+                    "Render HyperFrames project",
+                    str(render_directory / f"video.{extension}"),
+                    filters[render_format],
+                )
+                if output and Path(output).suffix.lower() != f".{extension}":
+                    output = f"{output}.{extension}"
             if not output:
                 return
             command, working_directory = self.hyperframes.adapter.render_command(
