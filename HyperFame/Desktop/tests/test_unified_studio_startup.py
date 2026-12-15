@@ -28,6 +28,8 @@ def test_unified_studio_starts_without_optional_render_engines(tmp_path, monkeyp
         if workspace.ai_video_studio._controller is None:
             fallback = workspace.ai_video_studio.studio_widget.widget(0)
             raise AssertionError(fallback.text())
+        assert workspace.ai_video_studio._controller.parent() is workspace.ai_video_studio
+        assert not workspace.ai_video_studio._controller.isWindow()
         assert not workspace.ai_video_studio._controller.isVisible()
     finally:
         window.close()
