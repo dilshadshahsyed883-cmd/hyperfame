@@ -80,6 +80,10 @@ class HeadlessMCPTests(unittest.TestCase):
             "width": 1280, "height": 720, "rateNum": 30000, "rateDen": 1001,
         })
         self.assertNotEqual(initial["revision"], changed["revision"])
+        self.assertEqual(self.services.projects.revision(project_path), changed["revision"])
+        self.assertTrue(self.services.projects.validate(project_path, changed["revision"])["valid"])
+        with self.assertRaises(HeadlessMCPError):
+            self.services.projects.validate(project_path, initial["revision"])
         saved = self.call("project_save", path=project_path, name="Renamed Sample")
         self.assertEqual(saved["project"]["name"], "Renamed Sample")
         closed = self.call("project_close", path=project_path, save=False)
@@ -100,10 +104,12 @@ class HeadlessMCPTests(unittest.TestCase):
         self.assertEqual(context.exception.code, "conflict")
 
     def test_recent_history_and_missing_entry_removal(self):
-        created = self.create_project("History")
+        location = self.root / "nested-projects"
+        location.mkdir()
+        created = self.call("project_create", location=str(location), name="History")
         project_path = Path(created["project"]["path"])
         self.call("project_close", path=str(project_path))
-        shutil.rmtree(project_path)
+        shutil.rmtree(location)
         history = self.call("project_recent_list")
         row = next(item for item in history["projects"] if item["path"] == str(project_path))
         self.assertFalse(row["present"])
