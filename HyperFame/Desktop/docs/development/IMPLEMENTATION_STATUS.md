@@ -9,7 +9,8 @@ The approved target is one HyperFame desktop application with one unified Studio
 Key decisions:
 
 - No separate user-facing AI Video Studio, C Builder, HyperFrames or GPU Worker applications/workspaces.
-- No visible multitrack Timeline Editor. Internal timing models may remain for project and engine interoperability.
+- HyperFame-owned native editing and keyframe animation are the default for ordinary projects; HyperFrames is optional and reserved for advanced HTML-based composition/animation workflows.
+- No visible multitrack Timeline Editor. Internal timing models and selected-object keyframe controls may remain for editing and engine interoperability.
 - One embedded browser preview inside the HyperFame window, showing the active project's actual composition/assets.
 - One Studio render/export flow with engine adapters for the existing AI Video Studio/FFmpeg workflow, optional HyperFrames and remote GPU Worker.
 - PowerShell MCP is a background automation service controlled only under Settings → Automation Control.
@@ -52,7 +53,8 @@ These are approved requirements, not claims that the UI refactor or browser prev
 - Shared active-project context across Studio tools and render adapters.
 - Unified render/export queue across existing AI Studio/FFmpeg, HyperFrames and remote GPU Worker adapters.
 - Full parity with the original Scene Builder/Concat C Builder engine and production workflows; see the C Builder Port document.
-- Full native HyperFame project editing and live preview integration.
+- Complete native simple-editing workflow and selected-object keyframe editor (position, scale, rotation, opacity, interpolation and easing); the existing timing models are only a foundation, not proof that this editor is implemented.
+- Live preview integration for native project edits and keyframe animation.
 - AI narration analysis and AI-assisted editorial planning (the current keyword planner is heuristic-only).
 
 The original AI Video Studio and PowerShell MCP source snapshot is retained under Source/AI-Video-Studio/ and integrated under src/hyperfame/modules/ai_video_studio/. The pinned Scene Builder source remains the reference for completing the remaining C Builder parity work.
@@ -63,7 +65,7 @@ C Builder is integrated as an isolated module under src/hyperfame/modules/c_buil
 
 ## HyperFrames dependency policy
 
-HyperFrames is optional. Its source is available as the vendor/HyperFrames Git submodule, pinned to a specific upstream commit; users do not need to initialize that submodule to launch the base app. The base HyperFame application must launch without the HyperFrames CLI, Node.js or its browser runtime. Enabling the engine activates its own dependency checks.
+HyperFrames is optional and is not the default editing or animation system. HyperFame's own native editor and keyframe model handle ordinary projects. HyperFrames is reserved for users who explicitly choose its advanced HTML composition/animation capabilities. Its source is available as the vendor/HyperFrames Git submodule, pinned to a specific upstream commit; users do not need to initialize that submodule to launch or use the native editor. The base HyperFame application must launch without the HyperFrames CLI, Node.js or its browser runtime. Enabling the engine activates its own dependency checks.
 
 HyperFrames preview should be presented inside the shared Studio browser preview, not as a separate creative application or external browser window. See the HyperFrames engine integration document.
 
