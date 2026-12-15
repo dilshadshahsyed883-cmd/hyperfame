@@ -1,4 +1,4 @@
-# HyperFame Studio — HyperFrames Upstream Integration Specification
+# HyperFame Studio — Optional HyperFrames Feature Module Specification
 
 **Document type:** Architecture and functional requirements  
 **Target repository:** [dilshadshahsyed883-cmd/hyperfame](https://github.com/dilshadshahsyed883-cmd/hyperfame)  
@@ -10,15 +10,17 @@
 
 ## 1. Purpose
 
-HyperFame Studio is to become a standalone Python desktop application that uses the real HyperFrames project format, preview/runtime and rendering pipeline.
+HyperFame Studio is a standalone Python desktop application. **HyperFrames is an optional feature/module inside the application, not the foundation or mandatory rendering engine for the entire product.**
 
-The goal is not to rewrite HyperFrames in Python. Python owns the desktop workflow and application services; the upstream HyperFrames packages remain responsible for HTML composition handling, deterministic frame capture, encoding and audio production.
+The base application and its existing AI Video Studio/FFmpeg workflow must remain usable when HyperFrames is not installed, is disabled, or fails its dependency checks. Users can enable the HyperFrames module when they need its HTML compositions, animation runtime, browser preview, validation or rendering capabilities.
+
+Python owns the desktop workflow and application services. The optional HyperFrames module connects to the official upstream packages for the features it provides; it must not replace unrelated application modules or silently take over the default video pipeline.
 
 The application should combine:
 - A native desktop project and media-management experience.
 - Narration-led documentary planning and AI-assisted editorial decisions.
-- A visual timeline and composition editing workflow.
-- HyperFrames preview, validation and rendering.
+- An application-owned timeline and video workflow.
+- An optional HyperFrames composition, animation, preview and rendering workspace.
 - Optional MCP automation and cloud-render integrations.
 
 ## 2. Repository audit and implementation status
@@ -31,7 +33,7 @@ The repository documentation describes a merged Python starter bundle delivered 
 
 Therefore, this document is a verified integration blueprint, not a claim that all listed functionality is already implemented in HyperFame Studio.
 
-The upstream HyperFrames repository is an active, separate Apache-2.0 project. Pin a known upstream revision for compatibility tests and update it deliberately rather than silently tracking breaking changes.
+The upstream HyperFrames repository is an active, separate Apache-2.0 project. Integrate it as an optional dependency/module (for example, a pinned Git submodule or a separately installed checkout/package set). Do not vendor or initialize it as a prerequisite for the base app. Pin a known upstream revision for compatibility tests and update it deliberately rather than silently tracking breaking changes.
 
 ## 3. Core architecture decision
 
@@ -48,9 +50,9 @@ Python/PySide6 should own:
 - Safe media copying/archiving and project recovery.
 - MCP server lifecycle and Windows-specific integrations.
 
-### HyperFrames layer
+### Optional HyperFrames feature module
 
-Use upstream HyperFrames for:
+When the user enables this module, use upstream HyperFrames for:
 - HTML/CSS/JavaScript composition source.
 - Composition timing and runtime contract.
 - Seekable animation playback.
@@ -63,11 +65,11 @@ Use upstream HyperFrames for:
 
 ### Integration boundary
 
-The first integration should invoke the installed HyperFrames CLI from Python subprocesses. This is the smallest supported surface and avoids reimplementing the render pipeline.
+Keep HyperFrames behind a dedicated adapter and feature boundary. The base app must start and operate without the upstream repository, Node packages, browser runtime or HyperFrames CLI installed.
 
-Add a small local Node.js bridge only when the desktop app needs programmatic access to the HyperFrames SDK or Producer APIs. The Python app must communicate with that bridge through a versioned JSON request/response contract.
+When the feature is enabled, the first integration should invoke the installed HyperFrames CLI from Python subprocesses. This is the smallest supported surface and avoids reimplementing the render pipeline. If HyperFrames is unavailable, disable only its feature page/actions and show a clear optional-dependency message; do not crash or block other workflows.
 
-Do not attempt to import TypeScript packages directly into Python. Do not duplicate the Chrome capture, frame scheduling, FFmpeg encoding or audio-mix implementation in Python.
+Add a small local Node.js bridge only when the HyperFrames feature needs programmatic access to the SDK or Producer APIs. The Python app must communicate with that bridge through a versioned JSON request/response contract. Do not attempt to import TypeScript packages directly into Python. Do not duplicate the Chrome capture, frame scheduling, FFmpeg encoding or audio-mix implementation in Python.
 
 ## 4. Upstream HyperFrames capabilities to expose
 
@@ -98,7 +100,7 @@ The installed CLI version is the authority for command names and flags. The app 
 
 A HyperFrames composition is an editable HTML document, not a proprietary timeline JSON file.
 
-The application must preserve the source HTML and its project assets. The composition root declares:
+The HyperFrames module must preserve the source HTML and its project assets. The composition root declares:
 - A unique composition ID.
 - Start time.
 - Authored width and height.
@@ -119,7 +121,7 @@ Important implementation rules:
 - Keep media and required fonts inside the project where possible so preview and render use the same inputs.
 - Preserve stable element IDs for editing and automation.
 
-The Python app may keep its own project metadata in JSON or SQLite, but generated compositions must remain valid HyperFrames HTML projects.
+The Python app keeps its own project metadata and native timeline independent of HyperFrames. Only projects created/opened inside the optional HyperFrames module need to preserve valid HyperFrames HTML composition documents. Do not force every HyperFame project into the HyperFrames format.
 
 ### 4.3 Media support
 
@@ -142,13 +144,13 @@ Provide:
 - Safe copy/import without modifying original source files.
 - Used/unused tracking as HyperFame application metadata.
 
-HyperFrames itself handles timed media playback and rendering. The Python layer provides the documentary-oriented asset library and editorial workflow.
+HyperFrames itself handles timed media playback and rendering inside its optional module. The Python layer provides the shared documentary-oriented asset library and editorial workflow; the existing FFmpeg workflow remains available independently.
 
 ### 4.4 Animation and motion graphics
 
 GSAP is the primary documented animation runtime.
 
-The app must support authoring or preserving:
+The HyperFrames module must support authoring or preserving:
 - Paused GSAP timelines registered against the matching composition ID.
 - Explicit tween positions and seek-safe animation patterns.
 - Opacity and transform animation.
@@ -179,7 +181,7 @@ The app must report unsupported graphics capability clearly. It must not claim t
 
 ### 4.6 Preview and playback
 
-Initial preview integration:
+Inside the optional module, preview integration should:
 - Launch and manage the upstream preview command.
 - Open the local Studio URL from the desktop app.
 - Track preview process state.
@@ -199,7 +201,7 @@ The upstream Studio package contains React editor components and contexts. Its i
 
 ### 4.7 Programmatic editing
 
-Use the upstream SDK through the Node bridge for structured source edits.
+When the optional module is enabled, use the upstream SDK through the Node bridge for structured source edits.
 
 Expose supported operations such as:
 - Open a composition.
@@ -219,7 +221,7 @@ All AI-generated edits must target explicit element IDs and be validated before 
 
 ### 4.8 Audio and captions
 
-Expose HyperFrames audio and CLI workflows for:
+The optional module may expose HyperFrames audio and CLI workflows for:
 - Narration, music and sound-effect media.
 - Timed audio placement.
 - Source audio control.
@@ -242,7 +244,7 @@ Narration segmentation, keyword extraction, editorial media selection and AI sce
 
 ### 4.9 Rendering and export
 
-Use the upstream CLI or Producer for complete rendering.
+When the HyperFrames module is selected for a project, use the upstream CLI or Producer for complete HyperFrames rendering. This does not replace the application's existing FFmpeg-based export workflow.
 
 Supported Producer output formats documented by upstream include:
 - MP4.
@@ -362,9 +364,12 @@ HyperFameStudio/
       archive_manager.py
       job_manager.py
     integrations/
-      hyperframes_cli.py
-      hyperframes_node_bridge/
-      hyperframes_player.py
+      hyperframes/
+        feature_gate.py
+        dependency_check.py
+        cli_adapter.py
+        node_bridge/
+        player_adapter.py
       ai_providers/
       mcp_server/
     storage/
@@ -383,8 +388,8 @@ This is a proposed target structure, not a claim that these files already exist.
 
 ## 7. Project data and compatibility rules
 
-1. Keep the HyperFrames HTML composition as the renderable source of truth.
-2. Keep application-only state in a versioned project metadata file and/or SQLite.
+1. Keep the HyperFrames HTML composition as the renderable source of truth only for projects managed by the optional HyperFrames module.
+2. Keep the main application's native project state and timeline independent in a versioned project metadata file and/or SQLite.
 3. Store media references as project-relative paths wherever possible.
 4. Preserve original source media and transcript files.
 5. Record upstream HyperFrames version and render settings in project metadata.
@@ -412,17 +417,19 @@ This is a proposed target structure, not a claim that these files already exist.
 ### Phase 0 — repository and dependency baseline
 - Confirm the merged Python starter ZIP is available.
 - Inventory its actual files and tests.
-- Install/check Python, Node.js, HyperFrames CLI, FFmpeg and headless Chrome.
-- Pin the upstream HyperFrames revision and capture baseline test outputs.
+- Verify the base Python/FFmpeg application independently.
+- Treat Node.js, HyperFrames CLI and its browser runtime as optional dependencies.
+- Pin the upstream HyperFrames revision for the optional module and capture compatibility test outputs.
 
 ### Phase 1 — desktop foundation
-- Verify the PySide6 app starts.
+- Verify the PySide6 app starts and operates without HyperFrames installed.
 - Preserve the AI Video Studio and PowerShell MCP functions already delivered in the starter bundle.
 - Keep manual Start/Stop behavior for MCP and tunnels.
-- Add HyperFrames dependency diagnostics.
+- Add an optional HyperFrames feature toggle and isolated dependency diagnostics.
 
-### Phase 2 — HyperFrames project integration
-- Create a minimal project with the upstream CLI.
+### Phase 2 — optional HyperFrames module integration
+- Enable the module only when selected by the user.
+- Create a minimal HyperFrames project with the upstream CLI.
 - Open preview.
 - Run check/lint.
 - Render a short test composition.
@@ -458,14 +465,16 @@ This is a proposed target structure, not a claim that these files already exist.
 
 The first usable release is complete only when:
 
-- The Python desktop application launches reliably on Windows.
-- It detects and reports missing Node.js, FFmpeg or browser dependencies.
-- It creates and opens a real HyperFrames project.
-- It imports local media without damaging originals.
-- It generates a valid HTML composition with correct timing.
+- The Python desktop application launches reliably on Windows without HyperFrames installed.
+- The existing AI Video Studio/FFmpeg workflow remains usable with the HyperFrames feature disabled.
+- The optional HyperFrames module detects and reports missing Node.js, HyperFrames CLI or browser dependencies without affecting the base application.
+- When enabled, the HyperFrames module creates and opens a real HyperFrames project.
+- The shared media library imports local media without damaging originals.
+- The HyperFrames module generates a valid HTML composition with correct timing.
 - The composition previews through HyperFrames.
 - The upstream validator reports no blocking errors.
-- A short test composition renders to a playable output file.
+- A short HyperFrames test composition renders to a playable output file.
+- Disabling or uninstalling the HyperFrames module does not break ordinary app projects or the existing FFmpeg workflow.
 - Render progress, failure and cancellation are reported accurately.
 - Project assets remain available after the project is moved to another folder.
 - Automated edits can be backed up and reverted.
@@ -474,6 +483,8 @@ The first usable release is complete only when:
 ## 11. Explicit non-goals
 
 - Rewriting HyperFrames' renderer in Python.
+- Making HyperFrames mandatory for application startup, project management or ordinary FFmpeg exports.
+- Replacing the application's existing timeline and project model with HyperFrames HTML.
 - Replacing its HTML composition contract with an invented timeline format.
 - Claiming AI narration analysis or automatic editorial selection is an upstream engine feature.
 - Assuming every React Studio component can be embedded without its state/context.
