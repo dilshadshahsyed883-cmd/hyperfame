@@ -369,6 +369,9 @@ def _handler(name: str, services: HeadlessServices, registry: ToolRegistry) -> C
         except HeadlessMCPError as exc:
             outcome = exc.code
             raise
+        except Exception:
+            outcome = "internal_error"
+            raise
         finally:
             services.logger.info(
                 "headless_mcp_tool name=%s outcome=%s duration_ms=%d",
