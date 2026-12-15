@@ -119,26 +119,14 @@ def build_visual_plan(
     mix = allocate_media_mix(
         slot_count, video_percent=video_percent, image_percent=image_percent
     )
-    preferred_types = (
-        ["video"] * mix["video"] + ["image"] * mix["image"]
-    )
-    # Interleave the type budget so one media type is not clustered at the end.
-    if slot_count:
-        preferred_types.sort(
-            key=lambda kind: (
-                0 if kind == "video" else 1,
-                preferred_types.index(kind),
-            )
-        )
-        if mix["video"] and mix["image"]:
-            interleaved: list[str] = []
-            remaining = dict(mix)
-            while len(interleaved) < slot_count:
-                for kind in ("video", "image"):
-                    if remaining[kind] > 0:
-                        interleaved.append(kind)
-                        remaining[kind] -= 1
-            preferred_types = interleaved
+    # Interleave the exact type budget so one media type is not clustered at the end.
+    preferred_types: list[str] = []
+    remaining = dict(mix)
+    while len(preferred_types) < slot_count:
+        for kind in ("video", "image"):
+            if remaining[kind] > 0:
+                preferred_types.append(kind)
+                remaining[kind] -= 1
 
     available = list(assets)
     plan: list[VisualPlanItem] = []
