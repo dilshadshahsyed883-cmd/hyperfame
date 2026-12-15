@@ -1007,10 +1007,21 @@ class MediaService:
         source_info = _is_regular_single_link(source)
         kind = self._kind(source)
         digest = _sha256_file(source)
+        existing_asset = None
         with self.projects._lock:
-            for asset in session.document.get("assets", []):
-                if isinstance(asset, dict) and asset.get("sha256") == digest:
-                    return {"createdId": asset.get("id"), "asset": asset, "revision": self.projects.revisions.read(session.path, session.document), "alreadyImported": True}
+            existing_asset = next(
+                (asset for asset in session.document.get("assets", [])
+                 if isinstance(asset, dict) and asset.get("sha256") == digest),
+                None,
+            )
+            existing_path = Path(str(existing_asset.get("path", ""))) if existing_asset else None
+            already_portable = bool(existing_path and not existing_path.is_absolute())
+            if existing_asset and (not copy_to_project or already_portable):
+                return {
+                    "createdId": existing_asset.get("id"), "asset": existing_asset,
+                    "revision": self.projects.revisions.read(session.path, session.document),
+                    "alreadyImported": True,
+                }
         stored_path: Path = source
         if copy_to_project:
             if source_info.st_size < 1 or source_info.st_size > MAX_MEDIA_COPY_BYTES:
@@ -1056,9 +1067,15 @@ class MediaService:
             },
         }
         with self.projects._lock:
-            session.document.setdefault("assets", []).append(asset)
+            if existing_asset is not None:
+                # Upgrade a previously linked asset to a portable project-local copy.
+                asset["id"] = existing_asset["id"]
+                existing_asset.update(asset)
+                asset = existing_asset
+            else:
+                session.document.setdefault("assets", []).append(asset)
             revision = self.projects.revisions.after_mutation(session.path, session.document)
-        return {"createdId": asset["id"], "asset": asset, "revision": revision, "alreadyImported": False}
+        return {"createdId": asset["id"], "asset": asset, "revision": revision, "alreadyImported": existing_asset is not None}
 
 
 @dataclass
