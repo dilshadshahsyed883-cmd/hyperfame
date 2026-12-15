@@ -1,0 +1,1 @@
+"""Independent HyperFame Web application."""

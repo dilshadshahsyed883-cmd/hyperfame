@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% block title %}Concat{% endblock %}
+{% block subtitle %}Concat Production queue, rendered media and SaladCloud GPU connection{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="/static/cloud_render.css?v=20261104-v1">
+<section id="cloud-render" data-csrf="{{ csrf_token }}" aria-labelledby="cloud-heading">
+  <header class="cr-header">
+    <div><div class="cr-eyebrow">CONCAT STUDIO / ADMIN ONLY</div><h2 id="cloud-heading">Concat</h2><p>Queue Concat projects from Google Drive, render on SaladCloud and manage the verified MP4s.</p></div>
+    <span id="cr-health" class="cr-pill">Worker not connected</span>
+  </header>
+  <nav class="cr-tabs" aria-label="Concat tabs">
+    <button class="active" type="button" data-tab="production" aria-selected="true">Production</button>
+    <button type="button" data-tab="media" aria-selected="false">Media</button>
+    <button type="button" data-tab="gpu" aria-selected="false">GPU Config</button>
+  </nav>
+  <p id="cr-message" role="status" aria-live="polite"></p>
+  <section class="cr-section" id="cr-production">
+    <form class="cr-card" id="cr-production-form">
+      <h3>Add Concat projects</h3>
+      <div class="cr-field">
+        <label for="cr-drive-link">Google Drive folder or ZIP link</label>
+        <input id="cr-drive-link" type="url" placeholder="https://drive.google.com/..." autocomplete="off" required>
+      </div>
+      <p class="cr-note">Use a folder of Concat bundles or a single ZIP made with Prepare ZIP Only. Private links must be shared with the configured Drive account.</p>
+      <button class="cr-btn primary" id="cr-scan" type="submit">Scan &amp; Add to Queue</button>
+    </form>
+    <div class="cr-card">
+      <div class="cr-row cr-row-wrap">
+        <h3>Production queue</h3>
+        <span class="cr-pill" id="cr-queue-state">Stopped</span>
+      </div>
+      <div class="cr-actions">
+        <button class="cr-btn primary" id="cr-start-queue" type="button" disabled>Start Queue</button>
+        <button class="cr-btn secondary" id="cr-pause-queue" type="button" disabled>Pause Queue</button>
+        <button class="cr-btn primary" id="cr-resume-queue" type="button" disabled>Resume Queue</button>
+      </div>
+      <p class="cr-note">Projects render one at a time. Pausing holds new submissions. A project already accepted by the worker can finish and deliver its MP4.</p>
+    </div>
+    <div class="cr-list" id="cr-production-list"><p>Loading projects…</p></div>
+  </section>
+  <section class="cr-section" id="cr-media" hidden>
+    <div class="cr-statline">
+      <div class="cr-card"><span>Received files</span><b id="cr-count">0</b></div>
+      <div class="cr-card"><span>Ready on VPS</span><b id="cr-ready">0</b></div>
+      <div class="cr-card"><span>Verified Drive deliveries</span><b id="cr-delivered">0</b></div>
+    </div>
+    <div class="cr-card cr-autoline">
+      <label class="cr-check"><input type="checkbox" id="cr-auto"><b>Auto Upload New Jobs to Google Drive</b></label>
+      <p>OFF by default. When enabled, only newly received, verified MP4 jobs upload automatically. After remote size and MD5 verification, the VPS copy is removed. Failures retain the VPS file.</p>
+      <button class="cr-btn secondary" id="cr-save-auto" type="button">Save preference</button>
+    </div>
+    <div class="cr-row cr-row-wrap">
+      <div><h3>Media library</h3><p>Completed Concat outputs stored on VPS_1</p></div>
+      <button class="cr-btn secondary" id="cr-refresh" type="button">Refresh</button>
+    </div>
+    <div class="cr-list" id="cr-media-list"><p>Loading media...</p></div>
+    <p class="cr-note">VPS-ready MP4s have Copy Link for HyperFame Uploader (signed-in access required). Drive-delivered MP4s no longer have a local VPS link. Existing Upload to Drive, Rename, Preview, Download, and Delete controls are unchanged; deletion during active Drive transfers is blocked.</p>
+  </section>
+  <section class="cr-section" id="cr-gpu" hidden>
+    <div class="cr-card">
+      <div class="cr-row"><div><h3>SaladCloud GPU Configuration</h3><p>OmniVoice-style independent connection. Concat renderer image, not the OmniVoice image.</p></div><span id="cr-connection" class="cr-pill">Not connected</span></div>
+      <div class="cr-field"><label>Docker image (planned tag; verify in GHCR before activation)</label><input id="cr-image" disabled></div>
+      <div class="cr-technical" id="cr-requirements"></div>
+      <div class="cr-field"><label for="cr-endpoint">SaladCloud Gateway HTTPS URL</label><input id="cr-endpoint" placeholder="https://your-renderer.salad.cloud" inputmode="url" autocomplete="off"></div>
+      <div class="cr-fields">
+        <div class="cr-field"><label for="cr-salad-key">Salad API Key</label><input id="cr-salad-key" type="password" autocomplete="new-password" placeholder="Leave blank to keep saved key"><small id="cr-salad-key-state">Not saved</small></div>
+        <div class="cr-field"><label for="cr-worker-key">RENDERER_API_TOKEN</label><input id="cr-worker-key" type="password" autocomplete="new-password" placeholder="Leave blank to keep saved token"><small id="cr-worker-key-state">Not saved</small></div>
+      </div>
+      <div class="cr-fields">
+        <div class="cr-field"><label for="cr-priority">Salad priority</label><select id="cr-priority"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></div>
+        <div class="cr-field"><label for="cr-timeout">Request timeout (seconds)</label><input id="cr-timeout" type="number" min="10" max="1800"></div>
+      </div>
+      <div class="cr-field"><label for="cr-concurrency">GPU render concurrency (1 Salad replica)</label>
+        <select id="cr-concurrency"><option value="1">1 — Sequential (default)</option><option value="2">2 — Parallel renders</option></select>
+        <small>Same GPU, maximum 2 simultaneous renders. Changes do not interrupt running jobs.</small>
+        <small id="cr-concurrency-status" role="status">Setting is applied when the worker is reachable.</small>
+      </div>
+      <div class="cr-field"><label for="cr-health-path">Health path</label><input id="cr-health-path" value="/health/ready"></div>
+      <div class="cr-row cr-row-wrap">
+        <button class="cr-btn primary" id="cr-save-gpu" type="button">Save GPU Config</button>
+        <button class="cr-btn secondary" id="cr-test" type="button">Test Connection</button>
+        <button class="cr-btn secondary" id="cr-connect" type="button">Connect Worker</button>
+        <button class="cr-btn danger" id="cr-disconnect" type="button">Disconnect</button>
+      </div>
+      <p class="cr-note">GPU allocation, VRAM, CPU/RAM, registry image and priority are applied in SaladCloud deployment. Saving here does not purchase, resize or restart a SaladCloud container.</p>
+    </div>
+    <div class="cr-card">
+      <h3>GPU → VPS Output Receiver</h3>
+      <p>The renderer must upload chunks to <code>/api/cloud-render/ingest/{job_id}/chunk</code>, using <code>X-Cloud-Render-Token</code>. The receiver verifies MP4 signature and SHA256 before accepting the completed file.</p>
+      <button class="cr-btn secondary" id="cr-rotate" type="button">Generate / Rotate Receiver Token</button>
+      <pre id="cr-token" class="cr-token" hidden></pre>
+      <p class="cr-note">Token is displayed only after rotation. Configure the same token as RENDER_OUTPUT_TOKEN in the Salad worker; keep it secret. Rotation invalidates old worker access.</p>
+    </div>
+  </section>
+</section>
+<script defer src="/static/cloud_render.js?v=20261118-media-copy-link-1"></script>
+{% endblock %}
