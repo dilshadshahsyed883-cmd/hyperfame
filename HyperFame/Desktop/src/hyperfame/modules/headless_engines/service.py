@@ -442,7 +442,7 @@ def dispatch(name: str, arguments: dict[str, Any], services: Any) -> dict[str, A
                 raise PermissionError("sessionId does not match the preview owned by this MCP process.")
             result = hyperframes.preview_stop(str(args["path"]), services)
             runtime.preview_sessions.pop(str(root), None)
-            return result
+            return {**result, "sessionId": session.get("sessionId"), "sessionStopped": True}
 
         if name == "narration_transcribe":
             return _narration_transcribe(args, runtime, services)
