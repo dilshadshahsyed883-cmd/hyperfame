@@ -67,6 +67,7 @@ class AIStudioHost(QWidget):
             self._install_project_bridge()
             self._install_job_tracking()
             self.project_context.projectChanged.connect(self.set_active_project)
+            self.project_context.projectUpdated.connect(self._on_project_updated)
             if self.project_context.is_open:
                 self.set_active_project(self.project_context.root, self.project_context.document)
             else:
@@ -235,6 +236,37 @@ class AIStudioHost(QWidget):
         job = self.render_jobs.get(job_id)
         if job is not None and job.status not in {"failed", "cancelled"}:
             self.render_jobs.update(job_id, progress=100, message="Preview ready · awaiting export confirmation")
+    def _on_project_updated(self, root, document) -> None:
+        self._refresh_ffmpeg_capability(root)
+
+    def _refresh_ffmpeg_capability(self, root=None) -> None:
+        controller = self._controller
+        if controller is None or not hasattr(controller, "render_button"):
+            return
+        project_root = Path(root) if root else self.project_context.root
+        missing = []
+        if project_root is None:
+            missing.append("Open a HyperFame project")
+        else:
+            for relative in (Path("Narration") / "narration.mp3", Path("Analysis") / "transcript.json"):
+                if not (project_root / relative).is_file():
+                    missing.append(relative.as_posix())
+            media_dirs = ("Ratio_Studio_Images", "Scanned_Images", "media_clips")
+            if not any((project_root / name).is_dir() and any((project_root / name).rglob("*")) for name in media_dirs):
+                missing.append("pipeline images or extracted media clips")
+        ready = not missing
+        controller.render_button.setEnabled(ready)
+        if hasattr(controller, "render_status"):
+            if ready:
+                controller.render_status.setText(
+                    "Ready · original AI Video Studio FFmpeg export. This legacy renderer uses production artifacts, "
+                    "not C Builder scene timing or native keyframes."
+                )
+            else:
+                controller.render_status.setText("Not ready · missing " + ", ".join(missing))
+        controller.render_button.setToolTip(
+            "Renders the original AI Video Studio pipeline output; native C Builder timeline/keyframes are not mapped by this renderer."
+        )
     def set_active_project(self, root, document) -> None:
         if self._controller is None:
             return
@@ -249,6 +281,7 @@ class AIStudioHost(QWidget):
             controller.render_project_path.clear()
             controller.folder.setReadOnly(True)
             controller.project_name.setReadOnly(True)
+            self._refresh_ffmpeg_capability(None)
             return
 
         metadata = document.get("metadata", {})
@@ -286,6 +319,7 @@ class AIStudioHost(QWidget):
             controller.pipeline_project_path.setText(str(root))
         if hasattr(controller, "render_project_path"):
             controller.render_project_path.setText(str(root))
+        self._refresh_ffmpeg_capability(root)
 
     def navigate(self, index: int) -> None:
         if index in (0, 1, 2):
