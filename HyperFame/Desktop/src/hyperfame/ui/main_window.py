@@ -288,7 +288,7 @@ class MainWindow(QMainWindow):
             page = build_projects_page(self.navigate, self.project_context)
             page_name = "Projects"
 
-        if page_name not in self._pages or page_name in {"Projects", "Settings", "Logs"}:
+        if page_name not in self._pages or page_name == "Projects":
             old = self._pages.get(page_name)
             if old is not None:
                 self.stack.removeWidget(old)
