@@ -46,7 +46,7 @@ python -m hyperfame
 
 ## Desktop UI shell
 
-The modular PySide6 interface provides twelve destinations: Home, Projects, AI Video Studio, C Builder, HyperFrames, PowerShell MCP, Media Library, Narration & Script, Timeline Editor, Render & Export, Settings and Logs. It uses a centralized dark theme, reusable components, and a shared local preview/timeline workspace. New shell pages are frontend-first and use sample/local-only interactions where backend wiring is not yet implemented.
+The modular PySide6 interface provides twelve destinations: Home, Projects, AI Video Studio, C Builder, HyperFrames, PowerShell MCP, Media Library, Narration & Script, Timeline Editor, Render & Export, Settings and Logs. It uses a centralized dark theme, reusable components, and a shared local preview/timeline workspace. C Builder and HyperFrames have isolated native workspaces; other shell pages may still use sample/local-only interactions where backend wiring is not yet implemented.
 
 The AI Video Studio and PowerShell MCP destinations embed the already-integrated original production workspace and Windows MCP controls. The HyperFrames destination hosts its isolated official-engine workflow; the engine starts only when explicitly launched from that page. The MCP server and authenticated tunnel retain manual start/stop behavior; the UI does not auto-start them. The Render & Export destination also includes a Scene Builder GPU Worker tab for original-format ZIP preparation, worker validation, resumable upload, job management and MP4 download.
 
@@ -54,7 +54,7 @@ The AI Video Studio and PowerShell MCP destinations embed the already-integrated
 
 - **AI Video Studio:** original PySide6 production workflow, engines, pipeline and settings, embedded in the new shell.
 - **PowerShell MCP:** original Windows automation MCP server and manual control panel, embedded in the AI Video Studio workspace.
-- **C Builder:** Scene Builder migration target; the new UI page is currently a frontend workspace, not a completed engine port.
+- **C Builder:** native PySide6 narration-led media catalogue and timeline-generation workspace, including transcript/manifest ingestion, supporting inserts, caption metadata, timeline editing and a partial native Concat JSON bridge. See [C Builder Port](docs/C_BUILDER_PORT.md) for supported workflows and remaining gaps.
 - **HyperFrames:** optional official rendering engine with native project synchronization, staged media, configurable rendering, preview and process controls. It is not required to launch the base application.
 - **GPU Worker:** optional remote integration with the original Scene Builder CUDA/NVENC worker. HyperFame converts supported projects and uses the pinned original ZIP packager; the GPU runtime remains deployed separately. See [GPU Worker Integration](docs/GPU_WORKER_INTEGRATION.md).
 
@@ -71,7 +71,7 @@ The official [heygen-com/hyperframes](https://github.com/heygen-com/hyperframes)
 
 - [Scene Builder MCP Tools Reference](docs/SCENE_BUILDER_MCP_TOOLS.md)
 
-This catalogue is a migration reference; it does not mean the Scene Builder engine has already been ported.
+This catalogue is a migration reference. The C Builder module is a partial native port; it does not imply that the separate GPU renderer, web application or MCP tools have been ported into the desktop engine.
 
 ## Development constraint
 
