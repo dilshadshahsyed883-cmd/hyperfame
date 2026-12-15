@@ -47,6 +47,7 @@ from hyperfame.core.timeline_ops import (
     trim_clip,
 )
 from hyperfame.integrations.hyperframes.feature import HyperFramesFeature
+from hyperfame.modules.ai_video_studio.host import AIStudioHost
 
 
 class MainWindow(QMainWindow):
@@ -76,9 +77,10 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._narration_page(), "Narration")
         self.tabs.addTab(self._visual_plan_page(), "Visual Plan")
         self.tabs.addTab(self._timeline_page(), "Timeline")
-        self.tabs.addTab(self._planned_page("AI Video Studio"), "AI Video Studio")
+        self.ai_studio_host = AIStudioHost()
+        self.tabs.addTab(self.ai_studio_host, "AI Video Studio")
         self.tabs.addTab(self._planned_page("C Builder"), "C Builder")
-        self.tabs.addTab(self._planned_page("PowerShell MCP"), "PowerShell MCP")
+        self.tabs.addTab(self._mcp_module_page(), "PowerShell MCP")
         self.tabs.addTab(self._hyperframes_page(), "HyperFrames")
         self._refresh_hyperframes_status()
         self._refresh_project_status()
@@ -273,6 +275,30 @@ class MainWindow(QMainWindow):
         timeline_actions.addStretch(1)
         layout.addLayout(timeline_actions)
         return page
+
+    def _mcp_module_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.addWidget(QLabel("PowerShell MCP — Windows automation"))
+        layout.addWidget(
+            QLabel(
+                "The supplied merged source includes the PowerShell MCP server and "
+                "its manual Start/Stop, DPAPI key and tunnel controls inside the "
+                "AI Video Studio workspace."
+            )
+        )
+        open_button = QPushButton("Open integrated Windows MCP controls")
+        open_button.clicked.connect(self._open_integrated_mcp_controls)
+        layout.addWidget(open_button)
+        layout.addStretch(1)
+        return page
+
+    def _open_integrated_mcp_controls(self) -> None:
+        self.tabs.setCurrentWidget(self.ai_studio_host)
+        workspace = self.ai_studio_host.workspace
+        if workspace is not None:
+            # The imported merged workspace places Windows MCP at navigation index 5.
+            workspace.navigate(5)
 
     def _planned_page(self, name: str) -> QWidget:
         page = QWidget()
