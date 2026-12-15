@@ -193,6 +193,18 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
 </script></body></html>"""
 
 
+def _rendered_output_html(asset_url: str) -> str:
+    """Build a truthful player for the latest FFmpeg-produced project video."""
+    source = json.dumps(asset_url).replace("<", "\\\\u003c")
+    return """<!doctype html><html lang='en'><head><meta charset='utf-8'>
+    <meta name='viewport' content='width=device-width,initial-scale=1'><title>HyperFame Render Preview</title>
+    <style>html,body{margin:0;width:100%;height:100%;background:#0c0f16;color:#e9eaf2;font:14px Segoe UI,Arial}
+    body{display:grid;place-items:center;padding:20px;box-sizing:border-box}#stage{width:min(100%,1200px);}
+    video{display:block;width:100%;max-height:calc(100vh - 40px);background:#000;border:1px solid #30384a;border-radius:8px}</style>
+    </head><body><div id='stage'><video controls playsinline preload='metadata'></video></div>
+    <script>document.querySelector('video').src=""" + source + """;</script></body></html>"""
+
+
 class _LoopbackHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -235,6 +247,7 @@ class PreviewServer:
     def start(self, project_root: str | Path, document: dict[str, Any]) -> str:
         self.stop()
         root = Path(project_root).expanduser().resolve(strict=True)
+        self._token = secrets.token_urlsafe(24)
         workspace = (root / ".hyperfame" / "hyperframes").resolve()
         if workspace.is_dir() and (workspace / "index.html").is_file():
             try:
@@ -257,20 +270,29 @@ class PreviewServer:
                     resolved = _asset_file(root, item)
                     if resolved:
                         self._assets[asset_id] = resolved
-            urls = {
-                asset_id: f"/p/__TOKEN__/assets/{asset_id}"
-                for asset_id in self._assets
-            }
-            html = _native_preview_html(document, urls)
-            self._html_path.write_text(html.replace("/p/__TOKEN__/", "/p/" + self._token + "/"), encoding="utf-8")
-            self.mode = "native"
 
-        self._token = secrets.token_urlsafe(24)
-        if self.mode == "native" and self._html_path:
-            html = _native_preview_html(
-                document,
-                {asset_id: f"/p/{self._token}/assets/{asset_id}" for asset_id in self._assets},
-            )
+            timeline = document.get("timeline", {})
+            has_scenes = bool(timeline.get("clips")) if isinstance(timeline, dict) else False
+            rendered_output = None
+            if not has_scenes:
+                for candidate in (
+                    root / "Exports" / ".preview_pending.mp4",
+                    root / "Exports" / "final_video.mp4",
+                    root / "Exports" / ".pipeline_preview_pending.mp4",
+                ):
+                    if candidate.is_file():
+                        rendered_output = candidate.resolve()
+                        break
+            if rendered_output is not None:
+                self._assets["rendered-output"] = rendered_output
+                self.mode = "rendered-output"
+                html = _rendered_output_html(f"/p/{self._token}/assets/rendered-output")
+            else:
+                self.mode = "native"
+                html = _native_preview_html(
+                    document,
+                    {asset_id: f"/p/{self._token}/assets/{asset_id}" for asset_id in self._assets},
+                )
             self._html_path.write_text(html, encoding="utf-8")
 
         owner = self
@@ -376,7 +398,6 @@ class PreviewServer:
         self._thread = threading.Thread(target=self._server.serve_forever, name="hyperfame-preview", daemon=True)
         self._thread.start()
         return self.url
-
     def stop(self) -> None:
         if self._server is not None:
             self._server.shutdown()
