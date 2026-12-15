@@ -235,7 +235,8 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(page)
         layout.addWidget(QLabel("Application-owned timeline model"))
         self.timeline_status = QLabel(
-            "Open a project to inspect its timeline. Visual clip editing is a later module."
+            "Add media from the Media Library, manage tracks and remove clips. "
+            "Full drag-and-drop editing is a later module."
         )
         layout.addWidget(self.timeline_status)
         self.timeline_table = QTableWidget(0, 6)
@@ -524,6 +525,7 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Narration", str(exc))
             return
+        self.transcript_cues = cues
         self.transcript_table.setRowCount(len(cues))
         for row, cue in enumerate(cues):
             values = [
