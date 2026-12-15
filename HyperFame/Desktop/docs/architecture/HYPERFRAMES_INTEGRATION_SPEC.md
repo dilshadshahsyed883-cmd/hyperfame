@@ -19,9 +19,11 @@ Python owns the desktop workflow and application services. The optional HyperFra
 The application should combine:
 - A native desktop project and media-management experience.
 - Narration-led documentary planning and AI-assisted editorial decisions.
-- An application-owned timeline and video workflow.
-- An optional HyperFrames composition, animation, preview and rendering workspace.
+- HyperFame-owned native editing and keyframe animation for ordinary projects.
+- An optional HyperFrames adapter for advanced HTML-based composition, animation, preview and rendering.
 - Optional MCP automation and cloud-render integrations.
+
+The native editing and animation system is the default authoring path. HyperFrames must never become a mandatory dependency or silently replace the native project model. The approved Studio UI does not expose a multitrack editing timeline; native keyframes are edited through selected-object/property controls.
 
 ## 2. Repository audit and implementation status
 
