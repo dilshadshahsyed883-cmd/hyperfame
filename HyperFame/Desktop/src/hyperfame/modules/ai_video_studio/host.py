@@ -90,14 +90,25 @@ class AIStudioHost(QWidget):
         self.automation_enabled.setChecked(enabled)
         self.automation_enabled.toggled.connect(self._set_automation_enabled)
         layout.addWidget(self.automation_enabled)
+        permissions = QLabel(
+            "Tool approval: prompt before tool calls. File changes require confirmation; "
+            "autonomous workflows remain allowlisted."
+        )
+        permissions.setWordWrap(True)
+        permissions.setStyleSheet("color: #929bb1; padding: 4px 2px;")
+        layout.addWidget(permissions)
         original_panel.setEnabled(enabled)
         layout.addWidget(original_panel, 1)
         self.automation_control_widget = wrapper
 
     def _set_automation_enabled(self, enabled: bool) -> None:
         self.settings.set("automation_control.enabled", bool(enabled))
+        if not enabled and self._controller is not None:
+            stop_tunnel = getattr(self._controller, "_stop_mcp_tunnel", None)
+            if callable(stop_tunnel):
+                stop_tunnel()
         if self.automation_control_widget is not None:
-            content = self.automation_control_widget.layout().itemAt(1).widget()
+            content = self.automation_control_widget.layout().itemAt(2).widget()
             if content is not None:
                 content.setEnabled(bool(enabled))
 
