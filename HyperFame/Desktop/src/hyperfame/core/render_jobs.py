@@ -11,7 +11,7 @@ from PySide6.QtCore import QObject, Signal
 
 
 JOB_STATUSES = frozenset({
-    "queued", "running", "cancelling", "completed", "cancelled", "failed",
+    "queued", "running", "cancelling", "completed", "cancelled", "failed", "unknown",
 })
 
 
