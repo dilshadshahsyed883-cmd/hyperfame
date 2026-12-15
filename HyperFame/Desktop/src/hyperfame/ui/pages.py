@@ -172,7 +172,7 @@ def build_projects_page(navigate, project_context=None) -> QWidget:
         root = project_context.root
         document = project_context.document
         details = QLabel(
-            f"{document.get('title', root.name)}\\n{root}\\n"
+            f"{document.get('title', root.name)}\n{root}\n"
             f"{document.get('settings', {}).get('width', '?')} × "
             f"{document.get('settings', {}).get('height', '?')} · "
             f"{document.get('settings', {}).get('fps', '?')} fps"
