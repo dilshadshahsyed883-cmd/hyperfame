@@ -76,3 +76,46 @@ See the AI Video Studio + PowerShell MCP integration document.
 ## Workflow constraint
 
 This implementation status is based on committed source inspection. It is not a statement that the current code has passed tests, packaging or production rendering verification. The unified Studio/browser-preview work must add and run focused tests for navigation policy, active project sharing, preview lifecycle/path security, MCP settings placement and render adapter preflight.
+
+
+---
+
+## Unified Studio + Browser Preview branch update
+
+**Working branch:** `agent/unified-studio-browser-preview`  
+**Status:** implementation in progress; Windows GUI acceptance is not yet verified.
+
+### Implemented in this branch
+
+- Replaced the twelve-destination shell with app-level Projects, Studio, Settings and Logs navigation.
+- Added a shared `ProjectContext` for project open/create/save notifications and recent-project restoration.
+- Reused the original AI Video Studio production pages as panels inside Studio rather than displaying its second navigation shell.
+- Moved the original FFmpeg export panel into the unified engine selector.
+- Moved PowerShell MCP controls to Settings → Automation Control, with an enable/disable control. The original manual server/tunnel controls and DPAPI-backed credential implementation are retained.
+- Integrated C Builder against the shared project context. Its visible editing surface is a scene list and scene properties; internal timing/track data remains for engine interoperability.
+- Added an embedded Qt WebEngine preview panel with play/pause, seek, fullscreen and refresh controls.
+- Added an ephemeral loopback-only preview server. Native media is served through opaque project asset IDs; synchronized HyperFrames files are confined to the project's generated workspace; byte-range requests are supported for media seeking.
+- Added preview modes for native scene compositions, synchronized official HyperFrames compositions and the latest available AI Video Studio FFmpeg output.
+- Added a single Studio Render & Export engine selector for AI Video Studio/FFmpeg, optional HyperFrames and the remote GPU Worker.
+- Bound HyperFrames and GPU Worker UI hosts to the shared active project.
+- Kept the official HyperFrames submodule, original GPU Worker bundle/client implementation and independent website outside the scope of this UI refactor.
+
+### Verification added
+
+- Added desktop tests for loopback preview serving, asset allow-listing, path traversal rejection, media byte ranges, shared project persistence and navigation policy.
+- Added a GitHub Actions desktop smoke workflow to compile the package and run those tests.
+
+**Test status:** the workflow has been added, but no successful workflow run or Windows desktop launch is claimed in this status update. Check the branch's Actions results before treating these changes as verified.
+
+### Remaining work
+
+- Execute the desktop smoke workflow and resolve any failures.
+- Run the application on Windows and validate Qt WebEngine deployment, actual playback, seek, fullscreen, project switching and preview shutdown.
+- Capture screenshots from the real Windows application.
+- Finish a common render-job queue contract across all engines, including consistent preflight/capability reporting, progress, cancellation, errors and output history. The current engine selector hosts the original engine-specific controls; it is not yet a fully unified job queue.
+- Complete C Builder parity with the original Scene Builder/Concat workflows and validate all scene, caption, typography and media operations against real projects.
+- Validate the official HyperFrames synchronized preview against its pinned upstream runtime.
+- Test GPU Worker ZIP round-trip compatibility against the original source package and a live worker; the worker itself must remain unchanged.
+- Verify base application startup on Windows with HyperFrames and the remote GPU Worker unavailable.
+
+This branch update records code changes and newly added tests, not production readiness or completion of every acceptance criterion.
