@@ -212,6 +212,14 @@ class MainWindow(QMainWindow):
             # Both navigation destinations share one embedded workspace; select the
             # appropriate original inner page on every navigation event.
             host.navigate(0 if page_name == "AI Video Studio" else 5)
+        elif page_name == "C Builder":
+            # Load the full native C Builder workspace only when selected.
+            host = self._pages.get(page_name)
+            if host is None:
+                from hyperfame.modules.c_builder.host import CBuilderHost
+                host = CBuilderHost(self.settings)
+                self._pages[page_name] = host
+                self.stack.addWidget(host)
         elif page_name not in self._pages:
             if page_name == "HyperFrames":
                 # The official engine is optional and starts only from its own page.
