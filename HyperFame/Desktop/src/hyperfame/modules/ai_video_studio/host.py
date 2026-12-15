@@ -320,7 +320,28 @@ class AIStudioHost(QWidget):
             self.studio_widget.setCurrentIndex(index)
 
     def closeEvent(self, event) -> None:
-        if self._controller is not None and not self._controller.close():
-            event.ignore()
-            return
+        if self._controller is not None:
+            controller = self._controller
+            pipeline_thread = getattr(controller, "pipeline_thread", None)
+            if pipeline_thread is not None and pipeline_thread.isRunning():
+                cancel = getattr(controller, "cancel_pipeline", None)
+                if callable(cancel):
+                    cancel()
+                QMessageBox.information(
+                    self, "Production still running",
+                    "Pipeline cancellation was requested. Wait for it to finish, then close HyperFame.",
+                )
+                event.ignore()
+                return
+            render_thread = getattr(controller, "render_thread", None)
+            if render_thread is not None and render_thread.isRunning():
+                QMessageBox.information(
+                    self, "Render still running",
+                    "The original FFmpeg render cannot be cancelled. Wait for it to finish, then close HyperFame.",
+                )
+                event.ignore()
+                return
+            if not controller.close():
+                event.ignore()
+                return
         super().closeEvent(event)
