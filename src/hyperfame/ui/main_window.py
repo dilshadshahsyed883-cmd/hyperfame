@@ -1,13 +1,16 @@
-"""Initial HyperFame desktop shell with an isolated HyperFrames feature page."""
+"""HyperFame desktop workspace shell and initial project/media workflows."""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from PySide6.QtCore import QProcess
 from PySide6.QtWidgets import (
     QCheckBox,
+    QDoubleSpinBox,
     QFileDialog,
+    QFormLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -15,13 +18,24 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QPlainTextEdit,
+    QSpinBox,
     QTabWidget,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from hyperfame.core.feature_registry import FeatureInfo, FeatureRegistry, FeatureState
+from hyperfame.core.media_library import MediaAsset, scan_media_folder
+from hyperfame.core.project import (
+    PROJECT_FILENAME,
+    create_project,
+    load_project,
+    save_project,
+)
 from hyperfame.core.settings import SettingsStore
+from hyperfame.core.transcript import parse_subtitles
+from hyperfame.core.timeline import TimelineDocument, TimelineError
 from hyperfame.integrations.hyperframes.feature import HyperFramesFeature
 
 
@@ -30,25 +44,31 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.settings = settings
         self.hyperframes = HyperFramesFeature(settings)
-        self.registry = FeatureRegistry()
         self.process = QProcess(self)
         self.process.readyReadStandardOutput.connect(self._read_stdout)
         self.process.readyReadStandardError.connect(self._read_stderr)
         self.process.finished.connect(self._process_finished)
         self.process.errorOccurred.connect(self._process_error)
+        self.current_project_root: Path | None = None
+        self.current_project: dict | None = None
+        self.media_assets: list[MediaAsset] = []
 
         self.setWindowTitle("HyperFame Studio")
-        self.resize(1120, 760)
+        self.resize(1240, 820)
 
         self.tabs = QTabWidget()
         self.setCentralWidget(self.tabs)
         self.tabs.addTab(self._home_page(), "Home")
+        self.tabs.addTab(self._projects_page(), "Projects")
+        self.tabs.addTab(self._media_page(), "Media Library")
+        self.tabs.addTab(self._narration_page(), "Narration")
+        self.tabs.addTab(self._timeline_page(), "Timeline")
         self.tabs.addTab(self._planned_page("AI Video Studio"), "AI Video Studio")
         self.tabs.addTab(self._planned_page("C Builder"), "C Builder")
         self.tabs.addTab(self._planned_page("PowerShell MCP"), "PowerShell MCP")
         self.tabs.addTab(self._hyperframes_page(), "HyperFrames")
-
         self._refresh_hyperframes_status()
+        self._refresh_project_status()
 
     def _home_page(self) -> QWidget:
         page = QWidget()
@@ -58,18 +78,132 @@ class MainWindow(QMainWindow):
         layout.addWidget(title)
         layout.addWidget(
             QLabel(
-                "Modular Python desktop foundation. Optional integrations are "
-                "kept separate so the base application does not depend on them."
+                "A modular documentary-production desktop application. "
+                "Project, media, narration and timeline foundations are independent "
+                "of optional rendering integrations."
             )
         )
+        self.home_project_status = QLabel("No project open.")
+        layout.addWidget(self.home_project_status)
         layout.addWidget(
             QLabel(
-                "This repository currently contains the application shell and "
-                "integration foundation. Existing production modules must be "
-                "imported from their source archives before they can be activated."
+                "AI Video Studio, C Builder and PowerShell MCP are shown as "
+                "integration targets until their original source modules are ported."
             )
         )
         layout.addStretch(1)
+        return page
+
+    def _projects_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.addWidget(QLabel("Project Management"))
+
+        form = QFormLayout()
+        self.project_title = QLineEdit("Untitled Documentary")
+        self.project_parent = QLineEdit()
+        browse_parent = QPushButton("Choose folder…")
+        browse_parent.clicked.connect(self._browse_project_parent)
+        parent_row = QHBoxLayout()
+        parent_row.addWidget(self.project_parent, 1)
+        parent_row.addWidget(browse_parent)
+        form.addRow("Project title", self.project_title)
+        form.addRow("Create inside", parent_row)
+
+        self.project_width = QSpinBox()
+        self.project_width.setRange(320, 7680)
+        self.project_width.setValue(1920)
+        self.project_height = QSpinBox()
+        self.project_height.setRange(240, 4320)
+        self.project_height.setValue(1080)
+        self.project_fps = QDoubleSpinBox()
+        self.project_fps.setRange(1.0, 240.0)
+        self.project_fps.setDecimals(3)
+        self.project_fps.setValue(30.0)
+        form.addRow("Width", self.project_width)
+        form.addRow("Height", self.project_height)
+        form.addRow("Frame rate", self.project_fps)
+        layout.addLayout(form)
+
+        buttons = QHBoxLayout()
+        create_button = QPushButton("Create Project")
+        open_button = QPushButton("Open Project…")
+        create_button.clicked.connect(self._create_project)
+        open_button.clicked.connect(self._open_project)
+        buttons.addWidget(create_button)
+        buttons.addWidget(open_button)
+        buttons.addStretch(1)
+        layout.addLayout(buttons)
+
+        self.project_status = QLabel("No project open.")
+        self.project_status.setWordWrap(True)
+        layout.addWidget(self.project_status)
+        layout.addStretch(1)
+        return page
+
+    def _media_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.addWidget(QLabel("Non-destructive media inventory"))
+        buttons = QHBoxLayout()
+        scan_button = QPushButton("Scan Media Folder…")
+        add_button = QPushButton("Add Scan Results to Current Project")
+        scan_button.clicked.connect(self._scan_media)
+        add_button.clicked.connect(self._add_media_to_project)
+        buttons.addWidget(scan_button)
+        buttons.addWidget(add_button)
+        buttons.addStretch(1)
+        layout.addLayout(buttons)
+
+        self.media_status = QLabel("Choose a folder to inventory video, image and audio assets.")
+        layout.addWidget(self.media_status)
+        self.media_table = QTableWidget(0, 6)
+        self.media_table.setHorizontalHeaderLabels(
+            ["Filename", "Type", "Duration", "Dimensions", "Size", "Relative path"]
+        )
+        self.media_table.setSortingEnabled(True)
+        self.media_table.horizontalHeader().setStretchLastSection(True)
+        layout.addWidget(self.media_table, 1)
+        return page
+
+    def _narration_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.addWidget(QLabel("Narration transcript import"))
+        buttons = QHBoxLayout()
+        import_button = QPushButton("Import SRT / WebVTT…")
+        import_button.clicked.connect(self._import_transcript)
+        buttons.addWidget(import_button)
+        buttons.addStretch(1)
+        layout.addLayout(buttons)
+        self.transcript_status = QLabel("No transcript imported.")
+        layout.addWidget(self.transcript_status)
+        self.transcript_table = QTableWidget(0, 4)
+        self.transcript_table.setHorizontalHeaderLabels(
+            ["#", "Start", "End", "Narration text"]
+        )
+        self.transcript_table.setSortingEnabled(False)
+        self.transcript_table.horizontalHeader().setStretchLastSection(True)
+        layout.addWidget(self.transcript_table, 1)
+        return page
+
+    def _timeline_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.addWidget(QLabel("Application-owned timeline model"))
+        self.timeline_status = QLabel(
+            "Open a project to inspect its timeline. Visual clip editing is a later module."
+        )
+        layout.addWidget(self.timeline_status)
+        self.timeline_table = QTableWidget(0, 6)
+        self.timeline_table.setHorizontalHeaderLabels(
+            ["Clip", "Track", "Kind", "Start", "Duration", "End"]
+        )
+        self.timeline_table.horizontalHeader().setStretchLastSection(True)
+        layout.addWidget(self.timeline_table, 1)
+        refresh = QPushButton("Refresh Timeline")
+        refresh.clicked.connect(self._refresh_timeline)
+        layout.addWidget(refresh)
         return page
 
     def _planned_page(self, name: str) -> QWidget:
@@ -78,9 +212,8 @@ class MainWindow(QMainWindow):
         layout.addWidget(QLabel(name))
         layout.addWidget(
             QLabel(
-                "Module integration pending. This page is a navigation placeholder, "
+                "Source integration pending. This is a navigation placeholder, "
                 "not a claim that the original module has been ported."
-            )
             )
         )
         layout.addStretch(1)
@@ -89,7 +222,6 @@ class MainWindow(QMainWindow):
     def _hyperframes_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-
         heading = QLabel("HyperFrames — Optional Module")
         heading.setStyleSheet("font-size: 20px; font-weight: 600;")
         layout.addWidget(heading)
@@ -104,13 +236,13 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.hyperframes_status)
 
         path_row = QHBoxLayout()
-        self.project_path = QLineEdit(
+        self.hf_project_path = QLineEdit(
             str(self.settings.get("hyperframes.last_project", "") or "")
         )
-        self.project_path.setPlaceholderText("Choose a HyperFrames project folder")
+        self.hf_project_path.setPlaceholderText("Choose a HyperFrames project folder")
         browse = QPushButton("Browse…")
-        browse.clicked.connect(self._browse_project)
-        path_row.addWidget(self.project_path, 1)
+        browse.clicked.connect(self._browse_hf_project)
+        path_row.addWidget(self.hf_project_path, 1)
         path_row.addWidget(browse)
         layout.addLayout(path_row)
 
@@ -124,19 +256,211 @@ class MainWindow(QMainWindow):
         self.stop_button.clicked.connect(self._stop_process)
         self.render_button.clicked.connect(self._render_project)
         for button in (
-            self.check_button,
-            self.preview_button,
-            self.stop_button,
-            self.render_button,
+            self.check_button, self.preview_button, self.stop_button, self.render_button
         ):
             actions.addWidget(button)
         layout.addLayout(actions)
 
-        self.output = QPlainTextEdit()
-        self.output.setReadOnly(True)
-        self.output.setPlaceholderText("HyperFrames CLI output will appear here.")
-        layout.addWidget(self.output, 1)
+        self.hf_output = QPlainTextEdit()
+        self.hf_output.setReadOnly(True)
+        self.hf_output.setPlaceholderText("HyperFrames CLI output will appear here.")
+        layout.addWidget(self.hf_output, 1)
         return page
+
+    def _browse_project_parent(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Choose parent folder")
+        if folder:
+            self.project_parent.setText(folder)
+
+    def _create_project(self) -> None:
+        parent_text = self.project_parent.text().strip()
+        title = self.project_title.text().strip()
+        if not parent_text or not title:
+            QMessageBox.information(self, "Project", "Enter a project title and choose a folder.")
+            return
+        folder_name = re.sub(r"[^A-Za-z0-9._ -]+", "", title).strip(" .") or "Untitled Project"
+        root = Path(parent_text).expanduser() / folder_name
+        try:
+            document = create_project(
+                root,
+                title,
+                width=self.project_width.value(),
+                height=self.project_height.value(),
+                fps=self.project_fps.value(),
+            )
+            self._set_current_project(root, document)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Project", str(exc))
+
+    def _open_project(self) -> None:
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Open HyperFame project", "", f"HyperFame Project ({PROJECT_FILENAME})"
+        )
+        if not filename:
+            return
+        try:
+            root, document = load_project(filename)
+            self._set_current_project(root, document)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Project", str(exc))
+
+    def _set_current_project(self, root: Path, document: dict) -> None:
+        self.current_project_root = root
+        self.current_project = document
+        self.project_status.setText(f"Open project: {document.get('title', root.name)}\n{root}")
+        self._refresh_project_status()
+        self._refresh_timeline()
+
+    def _refresh_project_status(self) -> None:
+        if self.current_project is None or self.current_project_root is None:
+            message = "No project open."
+        else:
+            message = (
+                f"Current project: {self.current_project.get('title', self.current_project_root.name)} "
+                f"— {self.current_project_root}"
+            )
+        if hasattr(self, "project_status"):
+            self.project_status.setText(message)
+        if hasattr(self, "home_project_status"):
+            self.home_project_status.setText(message)
+
+    def _scan_media(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Choose media folder")
+        if not folder:
+            return
+        try:
+            self.media_assets = scan_media_folder(folder)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Media Library", str(exc))
+            return
+        self.media_table.setSortingEnabled(False)
+        self.media_table.setRowCount(len(self.media_assets))
+        for row, asset in enumerate(self.media_assets):
+            duration = f"{asset.duration:.3f}s" if asset.duration is not None else "—"
+            dimensions = (
+                f"{asset.width} × {asset.height}"
+                if asset.width and asset.height else "—"
+            )
+            values = [
+                asset.filename,
+                asset.media_type,
+                duration,
+                dimensions,
+                self._format_size(asset.size_bytes),
+                asset.relative_path,
+            ]
+            for column, value in enumerate(values):
+                self.media_table.setItem(row, column, QTableWidgetItem(value))
+        self.media_table.setSortingEnabled(True)
+        self.media_status.setText(
+            f"Found {len(self.media_assets)} supported media files in {folder}. "
+            "Original files were not modified."
+        )
+
+    def _add_media_to_project(self) -> None:
+        if self.current_project is None or self.current_project_root is None:
+            QMessageBox.information(self, "Media Library", "Open a project first.")
+            return
+        if not self.media_assets:
+            QMessageBox.information(self, "Media Library", "Scan a media folder first.")
+            return
+        existing = {
+            item.get("asset_id") for item in self.current_project.get("assets", [])
+            if isinstance(item, dict)
+        }
+        added = 0
+        for asset in self.media_assets:
+            if asset.asset_id not in existing:
+                self.current_project.setdefault("assets", []).append(asset.to_dict())
+                existing.add(asset.asset_id)
+                added += 1
+        try:
+            save_project(self.current_project_root, self.current_project)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Media Library", str(exc))
+            return
+        self.media_status.setText(
+            f"Added {added} new assets. Project now contains "
+            f"{len(self.current_project.get('assets', []))} media assets."
+        )
+
+    def _import_transcript(self) -> None:
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Import transcript", "", "Subtitles (*.srt *.vtt);;All files (*)"
+        )
+        if not filename:
+            return
+        try:
+            cues = parse_subtitles(filename)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Narration", str(exc))
+            return
+        self.transcript_table.setRowCount(len(cues))
+        for row, cue in enumerate(cues):
+            values = [
+                str(cue.index),
+                self._format_time(cue.start),
+                self._format_time(cue.end),
+                cue.text,
+            ]
+            for column, value in enumerate(values):
+                self.transcript_table.setItem(row, column, QTableWidgetItem(value))
+        if self.current_project is not None and self.current_project_root is not None:
+            self.current_project.setdefault("metadata", {})["transcript"] = {
+                "source_name": Path(filename).name,
+                "cues": [cue.to_dict() for cue in cues],
+            }
+            try:
+                save_project(self.current_project_root, self.current_project)
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(self, "Narration", f"Transcript loaded but not saved: {exc}")
+        self.transcript_status.setText(f"Imported {len(cues)} transcript cues from {filename}")
+
+    def _refresh_timeline(self) -> None:
+        if self.current_project is None:
+            self.timeline_table.setRowCount(0)
+            self.timeline_status.setText("Open a project to inspect its timeline.")
+            return
+        raw = self.current_project.get("timeline", {})
+        try:
+            timeline = TimelineDocument.from_dict(raw)
+        except (TimelineError, TypeError, ValueError) as exc:
+            self.timeline_status.setText(f"Timeline data needs attention: {exc}")
+            return
+        tracks = {track.track_id: track.name for track in timeline.tracks}
+        self.timeline_table.setRowCount(len(timeline.clips))
+        for row, clip in enumerate(sorted(timeline.clips, key=lambda item: item.start)):
+            values = [
+                clip.label or clip.clip_id[:8],
+                tracks.get(clip.track_id, clip.track_id),
+                clip.kind,
+                self._format_time(clip.start),
+                self._format_time(clip.duration),
+                self._format_time(clip.end),
+            ]
+            for column, value in enumerate(values):
+                self.timeline_table.setItem(row, column, QTableWidgetItem(value))
+        self.timeline_status.setText(
+            f"{len(timeline.tracks)} tracks · {len(timeline.clips)} clips · "
+            f"{self._format_time(timeline.duration)} declared duration"
+        )
+
+    @staticmethod
+    def _format_size(size: int) -> str:
+        value = float(size)
+        for unit in ("B", "KB", "MB", "GB", "TB"):
+            if value < 1024 or unit == "TB":
+                return f"{value:.1f} {unit}"
+            value /= 1024
+        return f"{value:.1f} TB"
+
+    @staticmethod
+    def _format_time(seconds: float) -> str:
+        total_ms = max(0, round(seconds * 1000))
+        hours, remainder = divmod(total_ms, 3_600_000)
+        minutes, remainder = divmod(remainder, 60_000)
+        secs, millis = divmod(remainder, 1000)
+        return f"{hours:02}:{minutes:02}:{secs:02}.{millis:03}"
 
     def _toggle_hyperframes(self, enabled: bool) -> None:
         self.hyperframes.set_enabled(enabled)
@@ -151,47 +475,53 @@ class MainWindow(QMainWindow):
             self.check_button.setEnabled(can_run)
             self.preview_button.setEnabled(can_run)
             self.render_button.setEnabled(can_run)
-            self.stop_button.setEnabled(self.process.state() != QProcess.ProcessState.NotRunning)
+            self.stop_button.setEnabled(
+                self.process.state() != QProcess.ProcessState.NotRunning
+            )
 
-    def _browse_project(self) -> None:
+    def _browse_hf_project(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Select HyperFrames project")
         if folder:
-            self.project_path.setText(folder)
+            self.hf_project_path.setText(folder)
             self.settings.set("hyperframes.last_project", folder)
 
     def _start_cli(self, command: list[str], working_directory: Path) -> None:
         if self.process.state() != QProcess.ProcessState.NotRunning:
             QMessageBox.information(self, "HyperFrames", "A HyperFrames process is already running.")
             return
-        self.output.appendPlainText(f"> {Path(command[0]).name} {' '.join(command[1:])}")
+        self.hf_output.appendPlainText(f"> {Path(command[0]).name} {' '.join(command[1:])}")
         self.process.setWorkingDirectory(str(working_directory))
         self.process.setProgram(command[0])
         self.process.setArguments(command[1:])
         self.process.start()
         self._refresh_hyperframes_status()
 
-    def _selected_project(self) -> Path:
-        project = self.hyperframes.adapter.project_directory(self.project_path.text())
+    def _selected_hf_project(self) -> Path:
+        project = self.hyperframes.adapter.project_directory(self.hf_project_path.text())
         self.settings.set("hyperframes.last_project", str(project))
         return project
 
     def _check_project(self) -> None:
         try:
-            command, project = self.hyperframes.adapter.check_command(self._selected_project())
+            command, project = self.hyperframes.adapter.check_command(
+                self._selected_hf_project()
+            )
             self._start_cli(command, project)
         except (OSError, ValueError, RuntimeError) as exc:
             QMessageBox.warning(self, "HyperFrames", str(exc))
 
     def _start_preview(self) -> None:
         try:
-            command, project = self.hyperframes.adapter.preview_command(self._selected_project())
+            command, project = self.hyperframes.adapter.preview_command(
+                self._selected_hf_project()
+            )
             self._start_cli(command, project)
         except (OSError, ValueError, RuntimeError) as exc:
             QMessageBox.warning(self, "HyperFrames", str(exc))
 
     def _render_project(self) -> None:
         try:
-            project = self._selected_project()
+            project = self._selected_hf_project()
             output, _ = QFileDialog.getSaveFileName(
                 self,
                 "Render HyperFrames project",
@@ -213,23 +543,23 @@ class MainWindow(QMainWindow):
         self.process.terminate()
         if not self.process.waitForFinished(2500):
             self.process.kill()
-        self.output.appendPlainText("[HyperFrames process stopped]")
+        self.hf_output.appendPlainText("[HyperFrames process stopped]")
         self._refresh_hyperframes_status()
 
     def _read_stdout(self) -> None:
         data = bytes(self.process.readAllStandardOutput()).decode("utf-8", errors="replace")
         if data:
-            self.output.appendPlainText(data.rstrip())
+            self.hf_output.appendPlainText(data.rstrip())
 
     def _read_stderr(self) -> None:
         data = bytes(self.process.readAllStandardError()).decode("utf-8", errors="replace")
         if data:
-            self.output.appendPlainText(data.rstrip())
+            self.hf_output.appendPlainText(data.rstrip())
 
     def _process_finished(self, exit_code: int, _exit_status: QProcess.ExitStatus) -> None:
-        self.output.appendPlainText(f"[Process finished: exit code {exit_code}]")
+        self.hf_output.appendPlainText(f"[Process finished: exit code {exit_code}]")
         self._refresh_hyperframes_status()
 
     def _process_error(self, _error: QProcess.ProcessError) -> None:
-        self.output.appendPlainText(f"[Process error: {self.process.errorString()}]")
+        self.hf_output.appendPlainText(f"[Process error: {self.process.errorString()}]")
         self._refresh_hyperframes_status()
