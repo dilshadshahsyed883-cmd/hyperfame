@@ -249,7 +249,7 @@ class MainWindow(QMainWindow):
         for txt in ["Main Controller  →  Project Scanner / Ratio Studio / TTS / Transcription",
                     "Media Preparation  →  Images / Short Video Clips",
                     "Random Media Assembly  →  FFmpeg Renderer (no captions)",
-                    "Windows Automation  →  PowerShell MCP / Desktop / Browser / Tunnel"]:
+                    "Project Operations  →  Shared Assets / FFmpeg / Export"]:
             p2l.addWidget(label("•  " + txt))
         row.addWidget(p2, 2)
         lay.addLayout(row)
