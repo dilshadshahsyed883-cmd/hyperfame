@@ -144,7 +144,7 @@ The exact 29 public names are stable. Descriptions and schemas must be ported fr
 | `project_get` | `path` | Return the current in-memory project document and its revision. |
 | `project_set_video` | `path`, `video` | Validate and update frame width, height and rational frame rate in the active project document. |
 
-The `video` object uses `width`, `height`, `rateNum`, and `rateDen`. Validate positive dimensions and a positive denominator; derive HyperFame's stored FPS without losing the supplied rational rate where the project model permits it.
+The `video` object uses `width`, `height`, `rateNum`, and `rateDen`, plus optional `colorSpace` (`sdr`, `hlg`, or `pq`). Validate positive dimensions and a positive denominator; derive HyperFame's stored FPS without losing the supplied rational rate where the project model permits it.
 
 ### Filesystem and workspace (13)
 
