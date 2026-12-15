@@ -7,7 +7,6 @@ They intentionally do not import PySide6 or the desktop application shell.
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import hmac
 import json
@@ -35,6 +34,8 @@ MAX_PAGE = 100
 MAX_TEXT_BYTES = 32_768
 MAX_READ_BYTES = 1024 * 1024
 MAX_MEDIA_COPY_BYTES = 8 * 1024 * 1024 * 1024
+MAX_KEYWORD_SCAN_BYTES = 2_000_000
+SCAN_TIME_BUDGET_SECONDS = 8
 TEXT_EXTENSIONS = {
     ".txt", ".json", ".jsonl", ".md", ".csv", ".tsv", ".xml", ".yaml",
     ".yml", ".toml", ".ini", ".srt", ".vtt", ".log", ".nfo", ".meta",
@@ -156,7 +157,8 @@ class WorkspaceService:
             except OSError:
                 continue
         self._roots = tuple(resolved)
-        self._cursor_secret = cursor_secret or secrets.token_bytes(32)
+        self._cursor_states: dict[str, dict[str, Any]] = {}
+        self._cursor_lock = RLock()
 
     @classmethod
     def default_roots(cls) -> list[Path]:
@@ -419,29 +421,33 @@ class WorkspaceService:
         return {"trashed": True, "originalPath": str(source), "trashPath": str(destination), "recoverable": True}
 
     def _cursor(self, action: str, path: Path, options: dict[str, Any], offset: int) -> str:
-        payload = _canonical_json({"action": action, "path": str(path), "options": options, "offset": offset})
-        signature = hmac.new(self._cursor_secret, payload, hashlib.sha256).digest()
-        encoded_payload = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
-        encoded_signature = base64.urlsafe_b64encode(signature).decode("ascii").rstrip("=")
-        return encoded_payload + "." + encoded_signature
+        token = secrets.token_urlsafe(24)
+        now = time.monotonic()
+        with self._cursor_lock:
+            self._cursor_states = {
+                key: state for key, state in self._cursor_states.items()
+                if now - state["created"] <= 120
+            }
+            if len(self._cursor_states) >= 64:
+                oldest = min(self._cursor_states, key=lambda key: self._cursor_states[key]["created"])
+                self._cursor_states.pop(oldest, None)
+            self._cursor_states[token] = {
+                "action": action, "path": str(path), "options": copy_options(options),
+                "offset": offset, "created": now,
+            }
+        return token
 
     def _read_cursor(self, token: str, action: str, path: Path, options: dict[str, Any]) -> int:
-        try:
-            encoded_payload, encoded_signature = token.split(".", 1)
-            payload = base64.urlsafe_b64decode((encoded_payload + "=" * (-len(encoded_payload) % 4)).encode("ascii"))
-            signature = base64.urlsafe_b64decode((encoded_signature + "=" * (-len(encoded_signature) % 4)).encode("ascii"))
-            expected = hmac.new(self._cursor_secret, payload, hashlib.sha256).digest()
-            if not hmac.compare_digest(signature, expected):
-                raise ValueError("signature")
-            data = json.loads(payload.decode("utf-8"))
-            if data.get("action") != action or data.get("path") != str(path) or data.get("options") != options:
-                raise ValueError("scope")
-            offset = int(data.get("offset", -1))
-            if offset < 0 or offset > MAX_ENTRIES:
-                raise ValueError("offset")
-            return offset
-        except Exception as exc:
-            raise HeadlessMCPError("invalid_arguments", "Invalid or expired scan cursor; restart the scan.") from exc
+        with self._cursor_lock:
+            state = self._cursor_states.pop(token, None)
+        if state is None or time.monotonic() - state["created"] > 120:
+            raise HeadlessMCPError("invalid_arguments", "Invalid, expired or already-used scan cursor; restart the scan.")
+        if state["action"] != action or state["path"] != str(path) or state["options"] != options:
+            raise HeadlessMCPError("invalid_arguments", "Scan cursor does not match the original path and arguments.")
+        offset = int(state["offset"])
+        if offset < 0 or offset > MAX_ENTRIES:
+            raise HeadlessMCPError("invalid_arguments", "Invalid scan cursor offset.")
+        return offset
 
     @staticmethod
     def _walk(root: Path, max_depth: int | None = None):
@@ -458,7 +464,7 @@ class WorkspaceService:
             if max_depth is not None and depth >= max_depth:
                 directories[:] = []
 
-    def list(self, raw_path: str, *, offset: int = 0, limit: int = 50, max_entries: int = 5000,
+    def list(self, raw_path: str, *, offset: int = 0, limit: int = 50, max_entries: int = MAX_ENTRIES,
              resume: bool = False, scan_cursor: str | None = None) -> dict[str, Any]:
         root = self.resolve(raw_path)
         if not root.is_dir():
@@ -478,13 +484,14 @@ class WorkspaceService:
         rows: list[dict[str, Any]] = []
         visited = 0
         more = False
+        started = time.monotonic()
         target = scan_offset + max_entries
         try:
             children = sorted(root.iterdir(), key=lambda p: p.name.lower())
             for child in children:
                 if _is_reparse_or_symlink(child):
                     continue
-                if visited >= target:
+                if visited >= target or time.monotonic() - started >= SCAN_TIME_BUDGET_SECONDS:
                     more = True
                     break
                 visited += 1
@@ -507,7 +514,7 @@ class WorkspaceService:
             "partial": more, "nextScanCursor": cursor,
         }
 
-    def inspect(self, raw_path: str, *, max_depth: int | None = None, max_entries: int = 5000,
+    def inspect(self, raw_path: str, *, max_depth: int | None = None, max_entries: int = MAX_ENTRIES,
                 offset: int = 0, limit: int = 50, resume: bool = False,
                 scan_cursor: str | None = None, counts_only: bool = False) -> dict[str, Any]:
         root = self.resolve(raw_path)
@@ -525,6 +532,7 @@ class WorkspaceService:
             scan_offset = self._read_cursor(scan_cursor, "inspect", root, options)
         folders = files = skipped = processed = 0
         total_bytes = 0
+        started = time.monotonic()
         entries: list[dict[str, Any]] = []
         page_start = scan_offset if resume else offset
         target = scan_offset + max_entries
@@ -535,7 +543,7 @@ class WorkspaceService:
                 if _is_reparse_or_symlink(item):
                     skipped += 1
                     continue
-                if processed >= target:
+                if processed >= target or time.monotonic() - started >= SCAN_TIME_BUDGET_SECONDS:
                     more = True
                     break
                 processed += 1
@@ -570,7 +578,7 @@ class WorkspaceService:
 
     def search(self, raw_path: str, *, filename: str | None = None, extension: str | None = None,
                keyword: str | None = None, offset: int = 0, limit: int = 50,
-               max_entries: int = 5000, resume: bool = False, scan_cursor: str | None = None) -> dict[str, Any]:
+               max_entries: int = MAX_ENTRIES, resume: bool = False, scan_cursor: str | None = None) -> dict[str, Any]:
         root = self.resolve(raw_path)
         if not root.is_dir():
             raise HeadlessMCPError("invalid_arguments", "filesystem_search requires a directory.")
@@ -590,7 +598,9 @@ class WorkspaceService:
             scan_offset = self._read_cursor(scan_cursor, "search", root, options)
         matches: list[dict[str, Any]] = []
         visited = skipped = matched = 0
+        keyword_bytes = 0
         more = False
+        started = time.monotonic()
         target = scan_offset + max_entries
         needle = keyword.lower() if keyword else None
         for current, directories, filenames in self._walk(root):
@@ -599,7 +609,7 @@ class WorkspaceService:
                 if _is_reparse_or_symlink(item):
                     skipped += 1
                     continue
-                if visited >= target:
+                if visited >= target or time.monotonic() - started >= SCAN_TIME_BUDGET_SECONDS:
                     more = True
                     break
                 visited += 1
@@ -610,9 +620,10 @@ class WorkspaceService:
                     if extension and item.suffix.lower() != extension.lower().lstrip(".") and item.suffix.lower() != "." + extension.lower().lstrip("."):
                         continue
                     if needle and needle not in item.name.lower():
-                        if item.suffix.lower() not in TEXT_EXTENSIONS or info.st_size > MAX_TEXT_BYTES:
+                        if item.suffix.lower() not in TEXT_EXTENSIONS or info.st_size > MAX_TEXT_BYTES or keyword_bytes + info.st_size > MAX_KEYWORD_SCAN_BYTES:
                             skipped += 1
                             continue
+                        keyword_bytes += info.st_size
                         try:
                             text = self.read(str(item), MAX_TEXT_BYTES)["content"]
                         except HeadlessMCPError:
