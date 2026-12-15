@@ -1405,6 +1405,48 @@ class CBuilderHost(QWidget):
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Scenes", str(exc))
 
+    def _move_scene_up(self) -> None:
+        self._move_scene(-1)
+
+    def _move_scene_down(self) -> None:
+        self._move_scene(1)
+
+    def _move_scene(self, direction: int) -> None:
+        if not self.project or not self.project_root:
+            QMessageBox.information(self, "Scenes", "Open a HyperFame project first.")
+            return
+        clip_id = self._selected_clip_id()
+        if not clip_id:
+            QMessageBox.information(self, "Scenes", "Select a scene first.")
+            return
+        try:
+            timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
+            selected = next(clip for clip in timeline.clips if clip.clip_id == clip_id)
+            starts = sorted({round(clip.start, 6) for clip in timeline.clips})
+            current = round(selected.start, 6)
+            index = starts.index(current)
+            target_index = index + direction
+            if target_index < 0 or target_index >= len(starts):
+                return
+            target = starts[target_index]
+            selected_group = [clip for clip in timeline.clips if abs(clip.start - current) < 0.000001]
+            target_group = [clip for clip in timeline.clips if abs(clip.start - target) < 0.000001]
+            for clip in selected_group:
+                clip.start = target
+            for clip in target_group:
+                clip.start = current
+            timeline.duration = max((clip.end for clip in timeline.clips), default=0.0)
+            timeline.validate()
+            self.project["timeline"] = timeline.to_dict()
+            self._save_active_project()
+            self._refresh_timeline()
+            for row in range(self.timeline_table.rowCount()):
+                item = self.timeline_table.item(row, 0)
+                if item and item.data(Qt.ItemDataRole.UserRole) == clip_id:
+                    self.timeline_table.selectRow(row)
+                    break
+        except (StopIteration, ValueError) as exc:
+            QMessageBox.warning(self, "Scenes", str(exc))
     def _selected_clip_id(self) -> str | None:
         row = self.timeline_table.currentRow()
         item = self.timeline_table.item(row, 0) if row >= 0 else None
