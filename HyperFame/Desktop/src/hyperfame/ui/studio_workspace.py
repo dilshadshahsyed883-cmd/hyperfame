@@ -80,4 +80,5 @@ class StudioWorkspace(QWidget):
             event.ignore()
             return
         self.browser_preview.close()
+        self.hyperframes.stop_all_processes()
         super().closeEvent(event)
