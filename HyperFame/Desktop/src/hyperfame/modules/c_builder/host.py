@@ -51,9 +51,10 @@ class _ScanWorker(QThread):
 class CBuilderHost(QWidget):
     """Isolated C Builder module; shares HyperFame's project and timeline contracts."""
 
-    def __init__(self, settings: SettingsStore | None = None, parent: QWidget | None = None) -> None:
+    def __init__(self, settings: SettingsStore | None = None, project_context=None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.settings = settings or SettingsStore()
+        self.project_context = project_context
         self.project_root: Path | None = None
         self.project: dict | None = None
         self.assets: list[MediaAsset] = []
@@ -68,19 +69,26 @@ class CBuilderHost(QWidget):
         heading.setStyleSheet("font-size: 22px; font-weight: 600;")
         layout.addWidget(heading)
         layout.addWidget(QLabel(
-            "Narration-led media selection, timeline generation, captions and scene metadata. "
+            "Narration-led media selection, scene composition, captions and typography. "
             "Source media remains untouched."
         ))
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._project_tab(), "Project")
+        if self.project_context is None:
+            self.tabs.addTab(self._project_tab(), "Project")
+        else:
+            self.tabs.addTab(self._shared_project_tab(), "Active Project")
         self.tabs.addTab(self._media_tab(), "Media Library")
         self.tabs.addTab(self._narration_tab(), "Narration & Script")
-        self.tabs.addTab(self._planning_tab(), "Timeline Builder")
-        self.timeline_tab = self._timeline_tab()
-        self.tabs.addTab(self.timeline_tab, "Timeline Editing")
-        self.tabs.addTab(self._style_tab(), "Typography & Scenes")
+        self.tabs.addTab(self._planning_tab(), "Scene Planning")
+        self.timeline_tab = self._scene_tab()
+        self.tabs.addTab(self.timeline_tab, "Scenes")
+        self.tabs.addTab(self._style_tab(), "Typography & Composition")
         layout.addWidget(self.tabs, 1)
+        if self.project_context is not None:
+            self.project_context.projectChanged.connect(self._on_shared_project_changed)
+            if self.project_context.is_open:
+                self._on_shared_project_changed(self.project_context.root, self.project_context.document)
 
     def _project_tab(self) -> QWidget:
         page = QWidget()
@@ -124,6 +132,52 @@ class CBuilderHost(QWidget):
         layout.addStretch(1)
         return page
 
+    def _shared_project_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        self.project_path = QLineEdit()
+        self.project_path.setReadOnly(True)
+        self.project_path.setPlaceholderText("No active project")
+        self.project_status = QLabel("Open a project from the HyperFame project selector.")
+        self.project_status.setWordWrap(True)
+        layout.addWidget(QLabel("Shared active project"))
+        layout.addWidget(self.project_path)
+        layout.addWidget(self.project_status)
+        layout.addWidget(QLabel("Project selection is managed by HyperFame. All Studio tools use this same project."))
+        layout.addStretch(1)
+        return page
+
+    def _on_shared_project_changed(self, root, document) -> None:
+        self.project_root = Path(root) if root else None
+        self.project = document
+        self.assets = []
+        self.cues = []
+        self.narration_sections = []
+        if not self.project_root or not self.project:
+            self.project_path.clear()
+            self.project_status.setText("No active project. Open or create one in HyperFame.")
+            self.media_status.setText("No active project.")
+            self.media_table.setRowCount(0)
+            self.keyword_table.setRowCount(0)
+            self.support_table.setRowCount(0)
+            self.cue_table.setRowCount(0)
+            self.section_table.setRowCount(0)
+            self.timeline_table.setRowCount(0)
+            return
+        self.project_path.setText(str(self.project_root))
+        self.project_status.setText(f"{self.project.get('title', self.project_root.name)}\\n{self.project_root}")
+        self._set_default_folders(self.project_root)
+        self._restore_preferences()
+        self._scan_media()
+        self._refresh_timeline()
+
+    def _save_active_project(self) -> None:
+        if not self.project or not self.project_root:
+            raise ValueError("Open a HyperFame project first.")
+        save_project(self.project_root, self.project)
+        if self.project_context is not None:
+            self.project_context.replace_document(self.project, persist=False)
+
     def _media_tab(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -151,7 +205,7 @@ class CBuilderHost(QWidget):
         self.scan_button = QPushButton("Scan Libraries")
         self.scan_button.clicked.connect(self._scan_media)
         actions.addWidget(self.scan_button)
-        add_selected = QPushButton("Add Selected Asset to Timeline")
+        add_selected = QPushButton("Add Selected Asset to Scenes")
         add_selected.clicked.connect(self._add_selected_media)
         actions.addWidget(add_selected)
         self.media_status = QLabel("No media scanned.")
@@ -281,7 +335,7 @@ class CBuilderHost(QWidget):
         self.captions_enabled.setChecked(True)
         form.addRow("Captions", self.captions_enabled)
         layout.addLayout(form)
-        generate = QPushButton("Generate / Refresh C Builder Timeline")
+        generate = QPushButton("Generate / Refresh Scene Composition")
         generate.clicked.connect(self._generate_timeline)
         layout.addWidget(generate)
         self.plan_status = QLabel("The local planner matches transcript keywords to media filenames. It is deterministic, not an AI editorial model.")
@@ -349,19 +403,21 @@ class CBuilderHost(QWidget):
         layout.addStretch(1)
         return page
 
-    def _timeline_tab(self) -> QWidget:
+    def _scene_tab(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        self.timeline_status = QLabel("Generate a timeline to begin editing.")
+        self.timeline_status = QLabel("Generate a scene composition to begin.")
         layout.addWidget(self.timeline_status)
-        self.timeline_table = QTableWidget(0, 6)
-        self.timeline_table.setHorizontalHeaderLabels(["Clip ID", "Track", "Type", "Start", "Duration", "Label"])
-        self.timeline_table.setColumnHidden(0, True)
+        self.timeline_table = QTableWidget(0, 5)
+        self.timeline_table.setHorizontalHeaderLabels(["Scene", "Media", "Type", "Duration", "Label"])
         self.timeline_table.horizontalHeader().setStretchLastSection(True)
+        self.timeline_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         layout.addWidget(self.timeline_table, 1)
         self.timeline_table.itemSelectionChanged.connect(self._load_clip_inspector)
-        inspector = QFormLayout()
+        # Track identity remains internal for render interoperability; it is not exposed as lanes.
         self.clip_track = QComboBox()
+        self.clip_track.hide()
+        inspector = QFormLayout()
         self.clip_source_in = QDoubleSpinBox()
         self.clip_source_in.setRange(0, 86400)
         self.clip_source_in.setDecimals(3)
@@ -377,30 +433,21 @@ class CBuilderHost(QWidget):
         self.clip_opacity.setRange(0, 1.0)
         self.clip_opacity.setSingleStep(0.05)
         self.clip_opacity.setValue(1.0)
-        inspector.addRow("Track", self.clip_track)
         inspector.addRow("Source in (seconds)", self.clip_source_in)
         inspector.addRow("Playback speed", self.clip_speed)
         inspector.addRow("Audio gain", self.clip_volume)
         inspector.addRow("Opacity", self.clip_opacity)
         layout.addLayout(inspector)
-        apply_clip = QPushButton("Apply Selected Clip Properties")
+        apply_clip = QPushButton("Apply Scene Properties")
         apply_clip.clicked.connect(self._apply_clip_properties)
         layout.addWidget(apply_clip)
         actions = QHBoxLayout()
-        for label, callback in (
-            ("Add Track", self._add_track),
-            ("Move", self._move_clip),
-            ("Trim", self._trim_clip),
-            ("Split", self._split_clip),
-            ("Remove", self._remove_clip),
-            ("Save", self._save_project),
-        ):
+        for label, callback in (("Reorder Scene", self._move_clip), ("Trim Scene", self._trim_clip), ("Split Scene", self._split_clip), ("Remove Scene", self._remove_clip), ("Save Project", self._save_project)):
             button = QPushButton(label)
             button.clicked.connect(callback)
             actions.addWidget(button)
         layout.addLayout(actions)
         return page
-
     def _browse_project(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Choose C Builder project folder")
         if folder:
@@ -1275,11 +1322,14 @@ class CBuilderHost(QWidget):
         if not self.project:
             return
         timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
-        track_names = {track.track_id: track.name for track in timeline.tracks}
-        self.timeline_table.setRowCount(len(timeline.clips))
-        for row, clip in enumerate(sorted(timeline.clips, key=lambda item: (item.start, item.track_id))):
-            values = [clip.clip_id, track_names.get(clip.track_id, clip.track_id), clip.kind,
-                      f"{clip.start:.3f}", f"{clip.duration:.3f}", clip.label]
+        asset_names = {
+            item.get("asset_id"): item.get("filename") or item.get("path") or item.get("asset_id")
+            for item in self.project.get("assets", []) if isinstance(item, dict)
+        }
+        ordered = sorted(timeline.clips, key=lambda item: (item.start, item.track_id))
+        self.timeline_table.setRowCount(len(ordered))
+        for row, clip in enumerate(ordered):
+            values = [str(row + 1), str(asset_names.get(clip.asset_id, clip.asset_id)), clip.kind, f"{clip.duration:.2f}s", clip.label]
             for column, value in enumerate(values):
                 cell = QTableWidgetItem(str(value))
                 if column == 0:
@@ -1289,7 +1339,7 @@ class CBuilderHost(QWidget):
         for track in timeline.tracks:
             self.clip_track.addItem(track.name, track.track_id)
         self.timeline_status.setText(
-            f"{len(timeline.tracks)} tracks · {len(timeline.clips)} clips · {timeline.duration:.2f}s"
+            f"{len(timeline.clips)} scenes · {timeline.duration:.2f}s composition"
         )
         self._load_clip_inspector()
 
