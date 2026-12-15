@@ -20,6 +20,7 @@ Use this index to find the canonical documentation. The independent website keep
 
 ## Development
 - [Implementation status](development/IMPLEMENTATION_STATUS.md)
+- [Windows per-user installation and desktop shortcut plan](development/WINDOWS_INSTALLATION.md)
 
 ## Repository boundaries
 
