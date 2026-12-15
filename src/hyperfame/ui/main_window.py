@@ -38,7 +38,14 @@ from hyperfame.core.project import (
 from hyperfame.core.settings import SettingsStore
 from hyperfame.core.transcript import parse_subtitles
 from hyperfame.core.timeline import TimelineClip, TimelineDocument, TimelineError
-from hyperfame.core.timeline_ops import add_clip, add_track, remove_clip
+from hyperfame.core.timeline_ops import (
+    add_clip,
+    add_track,
+    move_clip,
+    remove_clip,
+    split_clip,
+    trim_clip,
+)
 from hyperfame.integrations.hyperframes.feature import HyperFramesFeature
 
 
@@ -250,14 +257,19 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.timeline_table, 1)
         timeline_actions = QHBoxLayout()
         add_track_button = QPushButton("Add Track")
+        move_clip_button = QPushButton("Move Clip")
+        trim_clip_button = QPushButton("Trim Duration")
+        split_clip_button = QPushButton("Split at Time")
         remove_clip_button = QPushButton("Remove Selected Clip")
         refresh = QPushButton("Refresh Timeline")
         add_track_button.clicked.connect(self._add_timeline_track)
+        move_clip_button.clicked.connect(self._move_selected_timeline_clip)
+        trim_clip_button.clicked.connect(self._trim_selected_timeline_clip)
+        split_clip_button.clicked.connect(self._split_selected_timeline_clip)
         remove_clip_button.clicked.connect(self._remove_selected_timeline_clip)
         refresh.clicked.connect(self._refresh_timeline)
-        timeline_actions.addWidget(add_track_button)
-        timeline_actions.addWidget(remove_clip_button)
-        timeline_actions.addWidget(refresh)
+        for button in (add_track_button, move_clip_button, trim_clip_button, split_clip_button, remove_clip_button, refresh):
+            timeline_actions.addWidget(button)
         timeline_actions.addStretch(1)
         layout.addLayout(timeline_actions)
         return page
@@ -493,6 +505,77 @@ class MainWindow(QMainWindow):
         try:
             timeline = TimelineDocument.from_dict(self.current_project.get("timeline", {}))
             add_track(timeline, name)
+            self.current_project["timeline"] = timeline.to_dict()
+            save_project(self.current_project_root, self.current_project)
+            self._refresh_timeline()
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Timeline", str(exc))
+
+    def _selected_timeline_clip_id(self) -> str | None:
+        row = self.timeline_table.currentRow()
+        if row < 0 or self.timeline_table.item(row, 0) is None:
+            return None
+        value = self.timeline_table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        return str(value) if value else None
+
+    def _move_selected_timeline_clip(self) -> None:
+        if self.current_project is None or self.current_project_root is None:
+            QMessageBox.information(self, "Timeline", "Open a project first.")
+            return
+        clip_id = self._selected_timeline_clip_id()
+        if not clip_id:
+            QMessageBox.information(self, "Timeline", "Select a clip first.")
+            return
+        value, accepted = QInputDialog.getDouble(
+            self, "Move Clip", "New timeline start (seconds):",
+            0.0, 0.0, 100000.0, 3,
+        )
+        if not accepted:
+            return
+        self._edit_timeline_clip(
+            clip_id, lambda timeline: move_clip(timeline, clip_id, start=value)
+        )
+
+    def _trim_selected_timeline_clip(self) -> None:
+        if self.current_project is None or self.current_project_root is None:
+            QMessageBox.information(self, "Timeline", "Open a project first.")
+            return
+        clip_id = self._selected_timeline_clip_id()
+        if not clip_id:
+            QMessageBox.information(self, "Timeline", "Select a clip first.")
+            return
+        value, accepted = QInputDialog.getDouble(
+            self, "Trim Clip", "New visible duration (seconds):",
+            5.0, 0.001, 100000.0, 3,
+        )
+        if not accepted:
+            return
+        self._edit_timeline_clip(
+            clip_id, lambda timeline: trim_clip(timeline, clip_id, duration=value)
+        )
+
+    def _split_selected_timeline_clip(self) -> None:
+        if self.current_project is None or self.current_project_root is None:
+            QMessageBox.information(self, "Timeline", "Open a project first.")
+            return
+        clip_id = self._selected_timeline_clip_id()
+        if not clip_id:
+            QMessageBox.information(self, "Timeline", "Select a clip first.")
+            return
+        value, accepted = QInputDialog.getDouble(
+            self, "Split Clip", "Absolute timeline time (seconds):",
+            1.0, 0.0, 100000.0, 3,
+        )
+        if not accepted:
+            return
+        self._edit_timeline_clip(
+            clip_id, lambda timeline: split_clip(timeline, clip_id, at_time=value)
+        )
+
+    def _edit_timeline_clip(self, clip_id: str, operation) -> None:
+        try:
+            timeline = TimelineDocument.from_dict(self.current_project.get("timeline", {}))
+            operation(timeline)
             self.current_project["timeline"] = timeline.to_dict()
             save_project(self.current_project_root, self.current_project)
             self._refresh_timeline()
