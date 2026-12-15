@@ -395,7 +395,7 @@ class CBuilderHost(QWidget):
         apply_button.clicked.connect(self._apply_style)
         layout.addWidget(apply_button)
         note = QLabel(
-            "Typography, fit, transition, opacity and background settings are stored as native timeline metadata. "
+            "Typography, fit, transition, opacity and background settings are stored as native composition metadata. "
             "A rendering adapter is still required to produce a rendered preview or final video."
         )
         note.setWordWrap(True)
@@ -543,7 +543,7 @@ class CBuilderHost(QWidget):
             )
             return
         answer = QMessageBox.question(
-            self, "Replace Active Project Timeline",
+            self, "Replace Active Project Scenes",
             "Importing will replace this project's title, media inventory and active timeline. "
             "Referenced media files will not be copied. Continue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -573,8 +573,8 @@ class CBuilderHost(QWidget):
             self.cue_table.setRowCount(0)
             self.section_table.setRowCount(0)
             self.narration_combo.setEnabled(True)
-            self.manifest_status.setText("Native Concat timeline imported.")
-            save_project(self.project_root, self.project)
+            self.manifest_status.setText("Native Concat scenes imported.")
+            self._save_active_project()
             self._scan_finished(assets)
             self._refresh_timeline()
             self.project_status.setText(
@@ -939,7 +939,7 @@ class CBuilderHost(QWidget):
 
     def _add_selected_media(self) -> None:
         if not self.project or not self.project_root:
-            QMessageBox.information(self, "Timeline", "Open a project first.")
+            QMessageBox.information(self, "Scenes", "Open a HyperFame project first.")
             return
         row = self.media_table.currentRow()
         item = self.media_table.item(row, 0) if row >= 0 else None
@@ -965,10 +965,10 @@ class CBuilderHost(QWidget):
             known = {entry.get("asset_id") for entry in project_assets if isinstance(entry, dict)}
             if asset.asset_id not in known:
                 project_assets.append(asset.to_dict())
-            save_project(self.project_root, self.project)
+            self._save_active_project()
             self._refresh_timeline()
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "Timeline", str(exc))
+            QMessageBox.warning(self, "Scenes", str(exc))
 
     @staticmethod
     def _path_is_within(path: Path, folder: Path) -> bool:
@@ -1062,7 +1062,7 @@ class CBuilderHost(QWidget):
                     for cue in self.cues
                 ]
                 state["narration_cues_configured"] = False
-                save_project(self.project_root, self.project)
+                self._save_active_project()
         except (OSError, ValueError) as exc:
             self.manifest_status.setText(f"Manifest load failed: {exc}")
             if show_errors:
@@ -1113,7 +1113,7 @@ class CBuilderHost(QWidget):
                 "narration_cues_configured",
             ):
                 state.pop(key, None)
-            save_project(self.project_root, self.project)
+            self._save_active_project()
 
     def _import_transcript(self) -> None:
         filename, _ = QFileDialog.getOpenFileName(
@@ -1270,14 +1270,16 @@ class CBuilderHost(QWidget):
                 supporting_placements=supporting_placements,
                 narration_sections=self.narration_sections or None,
             )
+            self.project["timeline"] = timeline.to_dict()
+            self._save_active_project()
             self.cues = cues
             self._refresh_cues()
             self._refresh_timeline()
             filled = sum(1 for item in plan if item.get("asset_id"))
             self.plan_status.setText(
-                f"Timeline saved: {filled}/{len(plan)} visual slots filled, "
+                f"Scene composition saved: {filled}/{len(plan)} visual slots filled, "
                 f"{len(supporting_placements)} supporting inserts, "
-                f"{len(timeline.clips)} total clips, {timeline.duration:.2f}s duration."
+                f"{len(timeline.clips)} scenes, {timeline.duration:.2f}s duration."
             )
             self.tabs.setCurrentWidget(self.timeline_tab)
         except (OSError, ValueError) as exc:
@@ -1311,10 +1313,10 @@ class CBuilderHost(QWidget):
             self.project["timeline"] = timeline.to_dict()
             state = self.project.setdefault("metadata", {}).setdefault("c_builder", {})
             state["preferences"] = preferences.to_dict()
-            save_project(self.project_root, self.project)
+            self._save_active_project()
             self.preferences = preferences
             self._refresh_timeline()
-            self.plan_status.setText("C Builder style settings saved to the project timeline metadata.")
+            self.plan_status.setText("C Builder style settings saved to project composition metadata.")
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Typography & Scenes", str(exc))
 
@@ -1398,7 +1400,7 @@ class CBuilderHost(QWidget):
                 return
             add_track(timeline, name.strip(), kind=kind)
             self.project["timeline"] = timeline.to_dict()
-            save_project(self.project_root, self.project)
+            self._save_active_project()
             self._refresh_timeline()
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Timeline", str(exc))
@@ -1414,19 +1416,19 @@ class CBuilderHost(QWidget):
             return
         clip_id = self._selected_clip_id()
         if not clip_id:
-            QMessageBox.information(self, "Timeline", "Select a clip first.")
+            QMessageBox.information(self, "Scenes", "Select a scene first.")
             return
         try:
             timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
             operation(timeline, clip_id)
             self.project["timeline"] = timeline.to_dict()
-            save_project(self.project_root, self.project)
+            self._save_active_project()
             self._refresh_timeline()
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Timeline", str(exc))
 
     def _move_clip(self) -> None:
-        value, ok = QInputDialog.getDouble(self, "Move Clip", "New start time (seconds):", 0, 0, 86400, 3)
+        value, ok = QInputDialog.getDouble(self, "Reorder Scene", "New scene position (seconds):", 0, 0, 86400, 3)
         if ok:
             self._edit_clip(lambda timeline, ident: move_clip(timeline, ident, start=value))
 
@@ -1436,7 +1438,7 @@ class CBuilderHost(QWidget):
             self._edit_clip(lambda timeline, ident: trim_clip(timeline, ident, duration=value))
 
     def _split_clip(self) -> None:
-        value, ok = QInputDialog.getDouble(self, "Split Clip", "Absolute timeline time (seconds):", 2, 0, 86400, 3)
+        value, ok = QInputDialog.getDouble(self, "Split Scene", "Split position (seconds):", 2, 0, 86400, 3)
         if ok:
             self._edit_clip(lambda timeline, ident: split_clip(timeline, ident, value))
 
@@ -1450,7 +1452,7 @@ class CBuilderHost(QWidget):
         try:
             preferences = self._preferences()
             self.project.setdefault("metadata", {}).setdefault("c_builder", {})["preferences"] = preferences.to_dict()
-            save_project(self.project_root, self.project)
+            self._save_active_project()
             self.plan_status.setText("Project saved.")
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "C Builder", str(exc))
