@@ -112,7 +112,7 @@ This implementation status is based on committed source inspection. It is not a 
 ### Verification
 
 - Added a Linux desktop smoke workflow and a dedicated original Concat pack/restore round-trip job. The latest completed run for commit `43a29f8` passed: desktop suite **23 passed, 1 skipped**; original Concat ZIP round-trip **1 passed**.
-- Added a Windows startup job that tests the actual unified shell with optional engines unavailable and uploads a real application screenshot artifact. Its first run is still pending.
+- Added a Windows startup job to the same desktop workflow. It tests the actual unified shell with optional engines unavailable and uploads a real application screenshot artifact. Its first run is still pending.
 - Added tests for shared project persistence, loopback preview asset access/range requests/path traversal, rendered-output preview, HyperFrames sync freshness, no-open CLI arguments, native keyframe interpolation and navigation/editor boundaries.
 **Not yet verified:** the new Windows startup job, Qt WebEngine playback/fullscreen on Windows, and live rendering against a deployed GPU Worker. The Linux startup smoke test now confirms the unified shell and original AI Video Studio host load when optional HyperFrames/GPU engines are unavailable.
 
