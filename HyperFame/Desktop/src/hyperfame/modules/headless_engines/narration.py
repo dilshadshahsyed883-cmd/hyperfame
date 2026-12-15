@@ -70,15 +70,24 @@ def _load_payload(path: Path) -> dict[str, Any]:
     value = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(value, dict):
         raise ValueError("Transcript JSON must be an object.")
-    segments = value.get("segments", value.get("cues", value.get("sourceSegments")))
+    nested = value.get("narration") if isinstance(value.get("narration"), dict) else (
+        value.get("transcript") if isinstance(value.get("transcript"), dict) else {}
+    )
+    segments = value.get("segments") or value.get("cues") or value.get("sourceSegments")
+    if segments is None:
+        segments = nested.get("segments") or nested.get("cues") or nested.get("sourceSegments")
     if not isinstance(segments, list):
         raise ValueError("Transcript JSON must contain a segments or cues array.")
     clean_segments = []
     for index, row in enumerate(segments, 1):
         if not isinstance(row, dict):
             raise ValueError(f"Transcript segment {index} must be an object.")
-        start = row.get("start", row.get("startSeconds"))
-        end = row.get("end", row.get("endSeconds"))
+        start = row.get("start")
+        end = row.get("end")
+        if start is None:
+            start = row.get("startSeconds")
+        if end is None:
+            end = row.get("endSeconds")
         if start is None and isinstance(row.get("startMs"), (int, float)):
             start = float(row["startMs"]) / 1000
         if end is None and isinstance(row.get("endMs"), (int, float)):
@@ -90,7 +99,9 @@ def _load_payload(path: Path) -> dict[str, Any]:
             raise ValueError(f"Transcript segment {index} has invalid timing or text.")
         clean_segments.append({"text": text.strip(), "start": float(start), "end": float(end)})
     clean_segments.sort(key=lambda row: (row["start"], row["end"]))
-    words = value.get("words", [])
+    words = value.get("words")
+    if words is None:
+        words = nested.get("words", [])
     if words is None:
         words = []
     if not isinstance(words, list):
@@ -101,6 +112,14 @@ def _load_payload(path: Path) -> dict[str, Any]:
             raise ValueError(f"Transcript word {index} must be an object.")
         start = row.get("start")
         end = row.get("end")
+        if start is None:
+            start = row.get("startSeconds")
+        if end is None:
+            end = row.get("endSeconds")
+        if start is None and isinstance(row.get("startMs"), (int, float)):
+            start = float(row["startMs"]) / 1000
+        if end is None and isinstance(row.get("endMs"), (int, float)):
+            end = float(row["endMs"]) / 1000
         word = row.get("word", row.get("text", ""))
         if (isinstance(start, bool) or isinstance(end, bool)
                 or not isinstance(start, (int, float)) or not isinstance(end, (int, float))
@@ -112,12 +131,12 @@ def _load_payload(path: Path) -> dict[str, Any]:
         "version": 1,
         "segments": clean_segments,
         "words": clean_words,
-        "text": str(value.get("text") or " ".join(row["text"] for row in clean_segments)),
-        "source": value.get("source"),
-        "sourceClipId": value.get("sourceClipId"),
-        "model": value.get("model"),
-        "language": value.get("language"),
-        "duration": value.get("duration"),
+        "text": str(value.get("text") or nested.get("text") or " ".join(row["text"] for row in clean_segments)),
+        "source": value.get("source") or nested.get("source"),
+        "sourceClipId": value.get("sourceClipId") or nested.get("sourceClipId"),
+        "model": value.get("model") or nested.get("model"),
+        "language": value.get("language") or nested.get("language"),
+        "duration": value.get("duration") or nested.get("duration"),
     }
 
 
@@ -265,7 +284,7 @@ def import_transcript(root: Path, project: dict[str, Any], clip_id: str, filenam
     if source.suffix.lower() == ".json":
         payload = _load_payload(source)
     else:
-        cues = parse_transcript_file(source)
+        cues = parse_subtitles(source)
         payload = {
             "version": 1,
             "segments": [{"text": cue.text, "start": cue.start, "end": cue.end} for cue in cues],

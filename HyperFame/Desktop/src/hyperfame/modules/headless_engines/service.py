@@ -301,7 +301,6 @@ def dispatch(name: str, arguments: dict[str, Any], services: Any) -> dict[str, A
                 css=str(args.get("css") or ""), javascript=str(args.get("javascript") or ""),
                 start=float(args.get("start", 0)), duration=float(args["duration"]) if args.get("duration") is not None else None,
                 replace_existing=bool(args.get("replaceExisting", False)),
-                source_clip_id=args.get("sourceClipId"),
             )
         if name == "hyperframes_motion_assert":
             root, _project_doc = _project(str(args["path"]))
@@ -324,6 +323,7 @@ def dispatch(name: str, arguments: dict[str, Any], services: Any) -> dict[str, A
                 bottom_margin=float(args.get("bottomMargin", 90)),
                 start=float(args.get("start", 0)),
                 replace_existing=bool(args.get("replaceExisting", False)),
+                source_clip_id=args.get("sourceClipId"),
             )
         if name == "hyperframes_media_audit":
             return hyperframes.media_audit(str(args["path"]))

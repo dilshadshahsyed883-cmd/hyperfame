@@ -231,6 +231,7 @@ def test_narration_sync_plan_maps_source_time_to_timeline_time(tmp_path):
     root, project = _audio_project(tmp_path)
     clip = project["timeline"]["clips"][0]
     clip.update({"start": 10, "source_in": 1, "duration": 1, "playback_rate": 2})
+    project["timeline"]["duration"] = 11
     project["timeline"]["tracks"].append(
         {"track_id": "video-track", "name": "Video", "kind": "video", "order": 1}
     )
@@ -261,6 +262,7 @@ def test_caption_word_times_are_mapped_into_trimmed_narration_clip(tmp_path):
     project["timeline"]["clips"][0].update(
         {"start": 10, "source_in": 1, "duration": 1, "playback_rate": 2}
     )
+    project["timeline"]["duration"] = 11
     save_project(root, project)
     transcript = root / "timed-transcript.json"
     transcript.write_text(json.dumps({
