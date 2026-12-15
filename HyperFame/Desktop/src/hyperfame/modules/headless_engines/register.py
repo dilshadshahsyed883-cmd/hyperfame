@@ -49,7 +49,10 @@ def _native_export_preview_ready(services: Any) -> bool:
         if backend is not None:
             break
     if backend is None and isinstance(providers, dict):
-        backend = providers.get("export_preview") or providers.get("headless_export_preview")
+        if set(NATIVE_EXPORT_PREVIEW_TOOL_NAMES).issubset(providers):
+            backend = {name: providers[name] for name in NATIVE_EXPORT_PREVIEW_TOOL_NAMES}
+        else:
+            backend = providers.get("export_preview") or providers.get("headless_export_preview")
     if backend is None:
         return False
     names = getattr(backend, "tool_names", None) or getattr(backend, "supported_tools", None)
@@ -61,7 +64,11 @@ def _native_export_preview_ready(services: Any) -> bool:
     if callable(supports):
         return all(bool(supports(name)) for name in NATIVE_EXPORT_PREVIEW_TOOL_NAMES)
     if isinstance(backend, dict):
-        return all(callable(backend.get(name)) for name in NATIVE_EXPORT_PREVIEW_TOOL_NAMES)
+        def provider_ready(provider: Any) -> bool:
+            return callable(provider) or any(
+                callable(getattr(provider, method, None)) for method in ("call", "invoke", "execute", "run")
+            )
+        return all(provider_ready(backend.get(name)) for name in NATIVE_EXPORT_PREVIEW_TOOL_NAMES)
     return all(callable(getattr(backend, name, None)) for name in NATIVE_EXPORT_PREVIEW_TOOL_NAMES)
 
 

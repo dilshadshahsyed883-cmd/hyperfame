@@ -98,7 +98,7 @@ These tools execute with the current user's OS permissions. They must remain cov
 10. preview_frames_cancel
 11. preview_frames_resume
 
-These tools call the shared backend injected under services.headless_backend (or the compatible providers["export_preview"], concat_backend, native_backend or export_preview_backend aliases). The backend must advertise support for all 11 names through tool_names, supported_tools or supports_tool(name), or implement all 11 same-named methods.
+These tools call the shared backend injected under services.headless_backend, providers["export_preview"], or individual providers[name] entries for all 11 names (also accepting concat_backend, native_backend or export_preview_backend aliases). The backend must advertise support for all 11 names through tool_names, supported_tools or supports_tool(name), or implement all 11 same-named methods.
 
 export_wait polls export_status. A backend state of done/completed is not exposed as verified completion until a non-empty output artifact is found or the backend explicitly supplies verified:true/outputVerified:true. Preview batch completion is likewise held in verifying until frame files are present or the backend explicitly verifies them.
 

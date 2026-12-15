@@ -14,6 +14,7 @@ import time
 from typing import Any
 
 from .context import project_context, revision_for, resolve_path, save_project_context
+from .catalog import NATIVE_EXPORT_PREVIEW_TOOL_NAMES
 from . import hyperframes
 from .captions import create_captions
 from .jobs import JobManager
@@ -91,7 +92,10 @@ def _backend(services: Any) -> Any:
     if value is None:
         providers = _get(services, "providers", default={})
         if isinstance(providers, dict):
-            value = providers.get("export_preview") or providers.get("headless_export_preview")
+            if set(NATIVE_EXPORT_PREVIEW_TOOL_NAMES).issubset(providers):
+                value = {name: providers[name] for name in NATIVE_EXPORT_PREVIEW_TOOL_NAMES}
+            else:
+                value = providers.get("export_preview") or providers.get("headless_export_preview")
     if value is None:
         raise HeadlessEnginesError(
             "The native export/preview provider is not configured. Inject a backend "
@@ -103,8 +107,16 @@ def _backend(services: Any) -> Any:
 
 def _backend_call(services: Any, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     backend = _backend(services)
-    if isinstance(backend, dict) and callable(backend.get(name)):
-        result = backend[name](arguments)
+    if isinstance(backend, dict) and backend.get(name) is not None:
+        provider = backend[name]
+        if callable(provider):
+            result = provider(arguments)
+        else:
+            method = next((getattr(provider, item, None) for item in ("call", "invoke", "execute", "run")
+                           if callable(getattr(provider, item, None))), None)
+            if method is None:
+                raise HeadlessEnginesError(f"Native provider for {name} has no callable interface.")
+            result = method(arguments)
         return result if isinstance(result, dict) else {"result": result}
     for method_name in ("call_tool", "invoke", "execute_tool", "call"):
         method = getattr(backend, method_name, None)

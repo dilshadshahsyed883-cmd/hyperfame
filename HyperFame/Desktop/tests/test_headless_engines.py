@@ -370,3 +370,13 @@ def test_process_job_cancellation_terminates_its_process_tree(tmp_path):
     )
     result = jobs.cancel(started["jobId"])
     assert result["state"] == "cancelled"
+
+
+def test_individual_native_export_preview_providers_enable_registration():
+    from hyperfame.modules.headless_engines.catalog import NATIVE_EXPORT_PREVIEW_TOOL_NAMES
+
+    registry = Registry()
+    providers = {name: (lambda arguments: {"success": True}) for name in NATIVE_EXPORT_PREVIEW_TOOL_NAMES}
+    registered = register_tools(registry, {"providers": providers})
+    assert len(registered) == 44
+    assert set(NATIVE_EXPORT_PREVIEW_TOOL_NAMES).issubset(registered)
