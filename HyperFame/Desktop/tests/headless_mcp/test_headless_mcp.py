@@ -1,0 +1,201 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Focused acceptance tests for Agent 1's Headless MCP foundation.
+
+Run from HyperFame/Desktop:
+    python -m unittest discover -s tests/headless_mcp -v
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import struct
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+
+from hyperfame.modules.headless_mcp import HeadlessMCPError, ToolRegistry, build_services, register_tools
+from hyperfame.modules.headless_mcp.tools import validate_arguments
+
+
+EXPECTED_TOOLS = {
+    "concat_version", "project_list", "project_recent_list", "project_delete",
+    "project_remove_from_recent", "project_create", "project_open", "project_save",
+    "project_close", "project_summary", "editing_capabilities", "editor_readiness",
+    "project_get", "project_set_video", "filesystem_roots", "filesystem_list",
+    "filesystem_inspect", "filesystem_search", "filesystem_read", "filesystem_metadata",
+    "filesystem_hash", "filesystem_mkdir", "filesystem_copy", "filesystem_write",
+    "filesystem_move", "filesystem_rename", "filesystem_delete", "media_probe",
+    "media_import",
+}
+
+
+class HeadlessMCPTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name).resolve()
+        self.services = build_services(roots=[self.root], logger=None)
+        self.registry = ToolRegistry()
+        self.registered = register_tools(self.registry, self.services)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def call(self, name, **args):
+        return self.registry.call_tool(name, args)
+
+    def create_project(self, name="Sample"):
+        return self.call("project_create", location=str(self.root), name=name)
+
+    def test_discovery_has_exactly_29_unique_tools(self):
+        discovered = self.registry.list_tools()
+        names = [tool["name"] for tool in discovered]
+        self.assertEqual(len(names), 29)
+        self.assertEqual(len(set(names)), 29)
+        self.assertEqual(set(names), EXPECTED_TOOLS)
+        self.assertEqual(set(self.registered), EXPECTED_TOOLS)
+        for item in discovered:
+            self.assertEqual(item["inputSchema"]["type"], "object")
+            self.assertIn("properties", item["inputSchema"])
+
+    def test_schema_validation_rejects_missing_unknown_and_wrong_types(self):
+        schema = self.registry.tools["project_create"].input_schema
+        with self.assertRaises(HeadlessMCPError):
+            validate_arguments(schema, {"name": "Missing location"}, "project_create")
+        with self.assertRaises(HeadlessMCPError):
+            validate_arguments(schema, {"location": str(self.root), "name": "X", "unknown": True}, "project_create")
+        with self.assertRaises(HeadlessMCPError):
+            validate_arguments(self.registry.tools["filesystem_delete"].input_schema,
+                               {"path": str(self.root / "x"), "confirm": False}, "filesystem_delete")
+
+    def test_project_create_open_get_save_revision_and_close(self):
+        created = self.create_project()
+        project_path = created["project"]["path"]
+        self.assertTrue((Path(project_path) / "hyperfame.project.json").is_file())
+        initial = self.call("project_get", path=project_path)
+        self.assertIn("revision", initial)
+        changed = self.call("project_set_video", path=project_path, video={
+            "width": 1280, "height": 720, "rateNum": 30000, "rateDen": 1001,
+        })
+        self.assertNotEqual(initial["revision"], changed["revision"])
+        saved = self.call("project_save", path=project_path, name="Renamed Sample")
+        self.assertEqual(saved["project"]["name"], "Renamed Sample")
+        closed = self.call("project_close", path=project_path, save=False)
+        self.assertTrue(closed["closed"])
+        reopened = self.call("project_open", path=project_path)
+        self.assertEqual(reopened["project"]["name"], "Renamed Sample")
+        self.assertEqual(reopened["project"]["fps"], 30000 / 1001)
+
+    def test_project_save_detects_external_disk_revision_conflict(self):
+        created = self.create_project()
+        project_path = Path(created["project"]["path"])
+        manifest = project_path / "hyperfame.project.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data["metadata"]["external_change"] = True
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaises(HeadlessMCPError) as context:
+            self.call("project_save", path=str(project_path))
+        self.assertEqual(context.exception.code, "conflict")
+
+    def test_recent_history_and_missing_entry_removal(self):
+        created = self.create_project("History")
+        project_path = Path(created["project"]["path"])
+        self.call("project_close", path=str(project_path))
+        shutil.rmtree(project_path)
+        history = self.call("project_recent_list")
+        row = next(item for item in history["projects"] if item["path"] == str(project_path))
+        self.assertFalse(row["present"])
+        removed = self.call("project_remove_from_recent", path=str(project_path), confirm=True)
+        self.assertTrue(removed["removedFromRecent"])
+        self.assertFalse(removed["filesDeleted"])
+
+    def test_project_delete_is_confirmed_and_recoverable(self):
+        created = self.create_project("Trash Me")
+        project_path = Path(created["project"]["path"])
+        self.call("project_close", path=str(project_path))
+        result = self.call("project_delete", path=str(project_path), expectedName="Trash Me", confirm=True)
+        self.assertTrue(result["recoverable"])
+        self.assertFalse(project_path.exists())
+        self.assertTrue(Path(result["trashPath"]).is_dir())
+
+    def test_filesystem_read_write_hash_copy_move_rename_and_trash(self):
+        source = self.root / "source.txt"
+        payload = "HyperFame Headless\n"
+        written = self.call("filesystem_write", path=str(source), content=payload, confirm=True)
+        self.assertEqual(written["sha256"], self.call("filesystem_hash", path=str(source))["sha256"])
+        self.assertEqual(payload, self.call("filesystem_read", path=str(source))["content"])
+        copied_path = self.root / "copy.txt"
+        self.call("filesystem_copy", path=str(source), destination=str(copied_path), confirm=True)
+        moved_path = self.root / "moved.txt"
+        self.call("filesystem_move", path=str(copied_path), destination=str(moved_path), confirm=True)
+        renamed_path = self.root / "renamed.txt"
+        self.call("filesystem_rename", path=str(moved_path), destination=str(renamed_path), confirm=True)
+        self.assertTrue(renamed_path.is_file())
+        trashed = self.call("filesystem_delete", path=str(renamed_path), confirm=True)
+        self.assertTrue(trashed["recoverable"])
+        self.assertTrue(Path(trashed["trashPath"]).is_file())
+
+    def test_filesystem_list_inspect_search_and_mkdir(self):
+        folder = self.root / "folder"
+        self.call("filesystem_mkdir", path=str(folder), confirm=True)
+        (folder / "notes.md").write_text("timeline and captions", encoding="utf-8")
+        listing = self.call("filesystem_list", path=str(folder))
+        self.assertEqual(listing["total"], 1)
+        inspection = self.call("filesystem_inspect", path=str(folder), maxEntries=20)
+        self.assertEqual(inspection["files"], 1)
+        search = self.call("filesystem_search", path=str(folder), keyword="captions")
+        self.assertEqual(search["totalMatches"], 1)
+
+    def test_filesystem_root_authorization_and_symlink_rejection(self):
+        outside = Path(tempfile.gettempdir()) / f"hyperfame-outside-{os.getpid()}.txt"
+        outside.write_text("outside", encoding="utf-8")
+        try:
+            with self.assertRaises(HeadlessMCPError):
+                self.call("filesystem_read", path=str(outside))
+        finally:
+            outside.unlink(missing_ok=True)
+        target = self.root / "target.txt"
+        target.write_text("safe", encoding="utf-8")
+        link = self.root / "linked.txt"
+        try:
+            link.symlink_to(target)
+        except (OSError, NotImplementedError):
+            self.skipTest("Symlink creation is unavailable in this environment.")
+        with self.assertRaises(HeadlessMCPError):
+            self.call("filesystem_read", path=str(link))
+
+    def test_media_probe_and_import(self):
+        created = self.create_project("Media")
+        project_path = created["project"]["path"]
+        audio_path = self.root / "tone.wav"
+        with wave.open(str(audio_path), "wb") as stream:
+            stream.setnchannels(1)
+            stream.setsampwidth(2)
+            stream.setframerate(8000)
+            stream.writeframes(struct.pack("<h", 0) * 800)
+        probe = self.call("media_probe", path=str(audio_path))
+        self.assertEqual(probe["mediaType"], "audio")
+        imported = self.call("media_import", path=project_path, file=str(audio_path), copyToProject=True)
+        self.assertTrue(imported["createdId"])
+        self.assertTrue((Path(project_path) / imported["asset"]["path"]).is_file())
+        duplicate = self.call("media_import", path=project_path, file=str(audio_path), copyToProject=True)
+        self.assertTrue(duplicate["alreadyImported"])
+        self.assertEqual(imported["createdId"], duplicate["createdId"])
+
+    def test_readiness_and_version_are_explicitly_headless(self):
+        version = self.call("concat_version")
+        readiness = self.call("editor_readiness")
+        self.assertEqual(version["mcp"]["mode"], "headless")
+        self.assertFalse(readiness["guiStateSupported"])
+        self.assertTrue(readiness["ready"])
+
+    def test_importing_headless_services_does_not_load_pyside(self):
+        # This process has not imported the desktop application; services themselves stay GUI-free.
+        import sys
+        self.assertNotIn("PySide6", sys.modules)
+
+
+if __name__ == "__main__":
+    unittest.main()
