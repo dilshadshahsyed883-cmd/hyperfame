@@ -290,7 +290,9 @@ class HyperFramesWorkspace(QWidget):
     def _refresh_hyperframes_status(self) -> None:
         status = self.feature.status()
         self.hyperframes_status.setText(status.message)
-        can_run = status.enabled and status.installed and self.current_project_root is not None
+        can_run = self.can_preview()
+        if hasattr(self, "sync_button"):
+            self.sync_button.setEnabled(self.current_project_root is not None)
         for button in (
             getattr(self, "check_button", None),
             getattr(self, "render_button", None),
