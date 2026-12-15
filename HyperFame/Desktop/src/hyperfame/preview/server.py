@@ -7,6 +7,7 @@ arbitrary filesystem paths.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import mimetypes
 import secrets
@@ -51,6 +52,26 @@ def _asset_file(root: Path, asset: dict[str, Any]) -> Path | None:
         return None
     return candidate if candidate.is_file() else None
 
+
+def _project_fingerprint(project: dict[str, Any]) -> str:
+    payload = dict(project)
+    payload.pop("modified_at", None)
+    metadata = payload.get("metadata", {})
+    if isinstance(metadata, dict):
+        metadata = dict(metadata)
+        metadata.pop("hyperframes", None)
+        payload["metadata"] = metadata
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _is_current_hyperframes_workspace(workspace: Path, document: dict[str, Any]) -> bool:
+    manifest_path = workspace / "hyperfame-sync.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return manifest.get("native_project_sha256") == _project_fingerprint(document)
 
 def _native_preview_html(document: dict[str, Any], asset_urls: dict[str, str]) -> str:
     """Build a browser-playable composition from the active project's scene data."""
@@ -259,7 +280,11 @@ class PreviewServer:
         root = Path(project_root).expanduser().resolve(strict=True)
         self._token = secrets.token_urlsafe(24)
         workspace = (root / ".hyperfame" / "hyperframes").resolve()
-        if workspace.is_dir() and (workspace / "index.html").is_file():
+        if (
+            workspace.is_dir()
+            and (workspace / "index.html").is_file()
+            and _is_current_hyperframes_workspace(workspace, document)
+        ):
             try:
                 workspace.relative_to(root)
             except ValueError as exc:
