@@ -1,22 +1,22 @@
 # HyperFame Studio — Python Desktop Edition
 
-This repository starts the Python desktop migration by combining the two supplied projects: the PySide6 AI Video Studio production workflow and the PowerShell MCP Windows automation server.
+This repository is the starting point for the Python desktop migration. The first merged starter combines the two supplied projects: the PySide6 AI Video Studio production workflow and the PowerShell MCP Windows automation server.
 
-## Download the merged starter
+## Starter bundle
 
-Download `HyperFame_Studio_Python_MCP_Merged.zip` from this repository and extract it. Run `AI_Video_Studio/run.bat` on Windows. The installer creates/reuses `%LOCALAPPDATA%\\AI Video Studio\\.venv`.
+The merged source bundle is delivered separately as `HyperFame_Studio_Python_MCP_Merged.zip` in the development handoff. Extract it on Windows and run `AI_Video_Studio/run.bat`. The launcher creates/reuses `%LOCALAPPDATA%\\AI Video Studio\\.venv`.
 
-Optional UI Automation, managed Chromium browser automation, and OCR dependencies can be installed with `AI_Video_Studio/install-advanced.bat`.
+Run `AI_Video_Studio/install-advanced.bat` for optional UI Automation, managed Chromium browser automation, and OCR dependencies.
 
-## Included
+## Included in the merged starter
 
 - Existing AI Video Studio project queue, media preparation, narration, transcription, clip extraction, FFmpeg assembly, preview and export.
-- Integrated PowerShell MCP tools for Windows control, UI/browser automation, diagnostics and file management.
-- A single PySide6 Windows MCP page for server registration, authenticated tunnel start/stop, Doctor, dashboard, and DPAPI key storage.
+- PowerShell MCP tools for Windows control, UI/browser automation, diagnostics and file management.
+- A unified PySide6 Windows MCP page for server registration, authenticated tunnel start/stop, Doctor, dashboard, and DPAPI key storage.
 - Manual-only startup: the MCP server and tunnel do not auto-start.
 
 ## Important boundary
 
-The two source archives do not contain the complete Scene Builder source tree or the HyperFrames upstream source. This is the first merged Python desktop foundation, not a completed native HyperFrames timeline rewrite. The next phase is to port the Scene Builder editor modules and connect the HyperFrames preview/render adapter.
+The two supplied archives do not contain the complete Scene Builder source tree or the HyperFrames upstream source. This is the first merged Python desktop foundation, not a completed native HyperFrames timeline rewrite. The next phase is to port the Scene Builder editor modules and connect the HyperFrames preview/render adapter.
 
-See `AI_Video_Studio/Core/README.md` inside the ZIP for setup, features, and security notes.
+See `Core/README.md` inside the merged ZIP for setup, features, and security notes.
