@@ -1,8 +1,7 @@
-"""Loopback-only, project-scoped HTTP preview server.
+"""Loopback-only, project-scoped HTTP preview server for native compositions and rendered output.
 
-The server exposes either the synchronized official HyperFrames workspace or a
-basic native scene composition. Native media is served by opaque asset IDs, not
-arbitrary filesystem paths.
+Official HyperFrames previews are served by the official HyperFrames CLI, never by
+this native preview server. Native media is served by opaque asset IDs, not paths.
 """
 
 from __future__ import annotations
@@ -21,21 +20,6 @@ from urllib.parse import unquote, urlsplit
 from hyperfame.core.project import ProjectError
 from hyperfame.core.settings import application_data_dir
 from hyperfame.core.timeline import TimelineDocument
-
-
-def _safe_file(root: Path, relative: str) -> Path | None:
-    """Resolve a relative static path without permitting traversal or symlink escape."""
-    if not relative or "\x00" in relative:
-        return None
-    parts = Path(unquote(relative)).parts
-    if any(part in {"..", "."} or part.startswith(".") for part in parts):
-        return None
-    candidate = (root / Path(*parts)).resolve()
-    try:
-        candidate.relative_to(root.resolve())
-    except ValueError:
-        return None
-    return candidate if candidate.is_file() else None
 
 
 def _asset_file(root: Path, asset: dict[str, Any]) -> Path | None:
@@ -406,7 +390,6 @@ class PreviewServer:
         if self._cache_dir is not None:
             shutil.rmtree(self._cache_dir, ignore_errors=True)
             self._cache_dir = None
-        self._project_root = None
         self._html_path = None
         self._assets = {}
         self._token = ""
