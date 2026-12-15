@@ -48,7 +48,7 @@ class RenderJobsPanel(QWidget):
     def refresh(self) -> None:
         jobs = self.job_store.all()
         self.table.setRowCount(len(jobs))
-        counts = {"queued": 0, "running": 0, "completed": 0, "failed": 0, "cancelled": 0, "cancelling": 0}
+        counts = {"queued": 0, "running": 0, "completed": 0, "failed": 0, "cancelled": 0, "cancelling": 0, "unknown": 0}
         for row, job in enumerate(jobs):
             counts[job.status] = counts.get(job.status, 0) + 1
             progress = "—" if job.progress is None else f"{job.progress:.0f}%"
@@ -61,7 +61,8 @@ class RenderJobsPanel(QWidget):
                 self.table.setItem(row, column, item)
         self.summary.setText(
             f"{len(jobs)} jobs · {counts['running']} running · "
-            f"{counts['queued']} queued · {counts['completed']} completed · {counts['failed']} failed"
+            f"{counts['queued']} queued · {counts['completed']} completed · "
+            f"{counts['failed']} failed · {counts['unknown']} unknown"
         )
         self._update_cancel_button()
 
