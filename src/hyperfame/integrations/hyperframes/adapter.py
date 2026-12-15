@@ -1,15 +1,20 @@
-"""Safe process adapter for the official HyperFrames CLI.
+"""Process adapter for the official, optional HyperFrames CLI.
 
-HyperFrames remains an upstream dependency. This module does not reimplement
-its composition runtime, browser capture, encoding or audio pipeline.
+The renderer, browser capture, composition runtime and encoding pipeline remain
+owned by the upstream HyperFrames project. This adapter only discovers and
+launches its supported CLI surface.
 """
 
 from __future__ import annotations
 
 import os
-import shutil
 from pathlib import Path
+import shutil
+import signal
+import subprocess
 from typing import Sequence
+
+from hyperfame.integrations.hyperframes.render_config import HyperFramesRenderConfig
 
 
 class HyperFramesUnavailable(RuntimeError):
@@ -17,41 +22,31 @@ class HyperFramesUnavailable(RuntimeError):
 
 
 class HyperFramesAdapter:
-    """Discover and prepare allow-listed HyperFrames CLI commands."""
+    """Discover the official CLI and build constrained process invocations."""
 
-    ALLOWED_COMMANDS = frozenset(
-        {
-            "add",
-            "audio",
-            "benchmark",
-            "beats",
-            "browser",
-            "catalog",
-            "check",
-            "cloud",
-            "cloudrun",
-            "compositions",
-            "doctor",
-            "info",
-            "init",
-            "keyframes",
-            "lambda",
-            "lint",
-            "normalize-audio",
-            "preview",
-            "render",
-            "snapshot",
-            "timeline",
-            "transcribe",
-            "tts",
-        }
-    )
+    ALLOWED_COMMANDS = frozenset({
+        "add", "audio", "benchmark", "beats", "browser", "catalog", "check",
+        "cloud", "cloudrun", "compositions", "doctor", "info", "init",
+        "keyframes", "lambda", "lint", "normalize-audio", "preview", "render",
+        "snapshot", "timeline", "transcribe", "tts",
+    })
 
     def __init__(self, configured_path: str | None = None) -> None:
         self.configured_path = configured_path or ""
 
+    @staticmethod
+    def _repository_root() -> Path:
+        return Path(__file__).resolve().parents[4]
+
+    def _local_upstream_cli(self) -> Path | None:
+        script = self._repository_root() / "vendor" / "hyperframes" / "packages" / "cli" / "bin" / "hyperframes.mjs"
+        distribution = script.parent.parent / "dist" / "cli.js"
+        if script.is_file() and distribution.is_file() and shutil.which("node"):
+            return script
+        return None
+
     def executable(self) -> str | None:
-        """Return the configured or PATH-discovered CLI executable."""
+        """Return a configured CLI, PATH installation, or prepared submodule CLI."""
         candidates = [self.configured_path] if self.configured_path else []
         candidates.extend(("hyperframes", "hyperframes.cmd", "hyperframes.exe"))
         for candidate in candidates:
@@ -63,13 +58,17 @@ class HyperFramesAdapter:
             located = shutil.which(candidate)
             if located:
                 return located
-        return None
+        local_cli = self._local_upstream_cli()
+        return str(local_cli) if local_cli else None
 
     def is_available(self) -> bool:
-        return self.executable() is not None
+        executable = self.executable()
+        if executable and executable.lower().endswith(".mjs"):
+            return shutil.which("node") is not None
+        return executable is not None
 
     def command(self, arguments: Sequence[str]) -> list[str]:
-        """Build an argv list; never invoke a shell or accept arbitrary commands."""
+        """Build an argv vector for a known CLI command; never accept shell snippets."""
         if not arguments:
             raise ValueError("A HyperFrames command is required.")
         command_name = str(arguments[0]).strip().lower()
@@ -78,37 +77,78 @@ class HyperFramesAdapter:
         executable = self.executable()
         if executable is None:
             raise HyperFramesUnavailable(
-                "HyperFrames CLI was not found. Install the official HyperFrames "
-                "CLI or configure its executable path in HyperFame settings."
+                "Official HyperFrames CLI was not found. Install HyperFrames or set "
+                "the executable path in HyperFame settings. The upstream submodule "
+                "can be initialized and built independently."
             )
-        return [executable, command_name, *(str(item) for item in arguments[1:])]
+        suffix = Path(executable).suffix.lower()
+        values = [str(item) for item in arguments]
+        if suffix == ".mjs":
+            node = shutil.which("node")
+            if not node:
+                raise HyperFramesUnavailable("Node.js is required to run the upstream HyperFrames CLI.")
+            return [node, executable, *values]
+        if suffix in {".cmd", ".bat"}:
+            # cmd.exe is required for Windows npm shims. Reject shell metacharacters
+            # rather than allowing user-selected paths to become command syntax.
+            if any(any(char in value for char in "&|<>^%!\r\n") for value in values):
+                raise ValueError("The selected path contains characters unsupported by the Windows CLI shim.")
+            command_line = subprocess.list2cmdline([executable, *values])
+            shell = os.environ.get("COMSPEC", "cmd.exe")
+            return [shell, "/d", "/s", "/c", command_line]
+        return [executable, *values]
 
     @staticmethod
     def project_directory(value: str | Path) -> Path:
         if not str(value).strip():
-            raise ValueError("Choose a HyperFrames project folder first.")
+            raise ValueError("Choose or synchronize a HyperFrames project first.")
         path = Path(value).expanduser().resolve()
         if not path.exists() or not path.is_dir():
             raise ValueError(f"HyperFrames project directory does not exist: {path}")
+        if not (path / "index.html").is_file():
+            raise ValueError(f"HyperFrames project has no index.html composition: {path}")
         return path
 
     def preview_command(self, project_dir: str | Path) -> tuple[list[str], Path]:
         project = self.project_directory(project_dir)
-        return self.command(["preview"]), project
+        return self.command(["preview", "--foreground"]), project
 
     def check_command(self, project_dir: str | Path) -> tuple[list[str], Path]:
         project = self.project_directory(project_dir)
         return self.command(["check"]), project
 
     def render_command(
-        self, project_dir: str | Path, output_file: str | Path
+        self,
+        project_dir: str | Path,
+        output_file: str | Path,
+        config: HyperFramesRenderConfig | None = None,
     ) -> tuple[list[str], Path]:
         project = self.project_directory(project_dir)
         output = Path(output_file).expanduser().resolve()
         output.parent.mkdir(parents=True, exist_ok=True)
-        return self.command(["render", "--output", str(output)]), project
+        settings = config or HyperFramesRenderConfig()
+        return self.command(settings.to_arguments(output)), project
 
     @staticmethod
     def process_environment() -> dict[str, str]:
-        """Return a copy of the current environment for QProcess/subprocess use."""
+        """Return an independent environment mapping for QProcess/subprocess use."""
         return dict(os.environ)
+
+    @staticmethod
+    def stop_process_tree(process_id: int) -> None:
+        """Stop a CLI process and its descendants without affecting other app jobs."""
+        if process_id <= 0:
+            return
+        if os.name == "nt":
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(process_id), "/T", "/F"],
+                    capture_output=True, text=True, timeout=8, check=False,
+                )
+            except subprocess.TimeoutExpired:
+                pass
+            return
+        try:
+            os.kill(process_id, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
