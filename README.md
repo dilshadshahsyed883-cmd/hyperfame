@@ -55,6 +55,12 @@ $env:PYTHONPATH = "src"
 python -m hyperfame
 ```
 
+### Planned Windows installation experience
+
+The intended end-user setup is a per-user installation under `%LOCALAPPDATA%\HyperFame\`, with the Git checkout and Python runtime kept off the Desktop and a **HyperFame Studio** shortcut created for one-click launch. Settings, logs and projects will remain separate from Git-managed application code so routine updates do not overwrite user work.
+
+This installer/shortcut/updater experience is documented as a plan and is **not yet implemented**. See [Windows Installation Plan](docs/development/WINDOWS_INSTALLATION.md).
+
 ## Website
 
 The independent website lives under `hyperfame-web/`. Its own dependencies, configuration, tests, deployment instructions and package metadata remain inside that directory. See [HyperFame Web README](hyperfame-web/README.md).
