@@ -291,8 +291,9 @@ class GPUWorkerPage(QWidget):
             "completed": "completed", "complete": "completed",
             "failed": "failed", "error": "failed",
             "cancelled": "cancelled", "canceled": "cancelled",
+            "unavailable": "unknown", "unknown": "unknown",
         }
-        normalized = state_map.get(state, "queued")
+        normalized = state_map.get(state, "unknown")
         progress = status.get("progress_percent", status.get("progress"))
         if not isinstance(progress, (int, float)):
             progress = None
