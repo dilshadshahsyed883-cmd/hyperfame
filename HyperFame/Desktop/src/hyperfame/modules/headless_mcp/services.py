@@ -775,6 +775,10 @@ class ProjectService:
             document = project_store.create_project(project_path, title, width=width, height=height, fps=rate_num / rate_den)
             document["settings"]["rate_num"] = rate_num
             document["settings"]["rate_den"] = rate_den
+            color_space = str(video.get("colorSpace", "sdr")).lower()
+            if color_space not in {"sdr", "hlg", "pq"}:
+                raise HeadlessMCPError("invalid_arguments", "colorSpace must be sdr, hlg or pq.")
+            document["settings"]["color_space"] = color_space
             project_store.save_project(project_path, document)
         except Exception as exc:
             raise HeadlessMCPError("internal_error", "Unable to create the HyperFame project.") from exc
@@ -877,6 +881,7 @@ class ProjectService:
         return {
             "project": {"id": document.get("project_id"), "name": document.get("title"), "path": str(session.path),
                         "width": settings.get("width"), "height": settings.get("height"), "fps": settings.get("fps")},
+            "colorSpace": settings.get("color_space", "sdr"),
             "revision": revision, "assetCount": len(assets) if isinstance(assets, list) else 0,
             "trackCount": len(tracks) if isinstance(tracks, list) else 0,
             "clipCount": len(clips) if isinstance(clips, list) else 0,
@@ -897,10 +902,14 @@ class ProjectService:
             raise HeadlessMCPError("invalid_arguments", "width, height, rateNum and rateDen must be integers.")
         if width < 1 or height < 1 or rate_num < 1 or rate_den < 1 or rate_num / rate_den > 240:
             raise HeadlessMCPError("invalid_arguments", "Video dimensions and frame rate are outside supported limits.")
+        color_space = str(video.get("colorSpace", "sdr")).lower()
+        if color_space not in {"sdr", "hlg", "pq"}:
+            raise HeadlessMCPError("invalid_arguments", "colorSpace must be sdr, hlg or pq.")
         with self._lock:
             settings = session.document["settings"]
             settings.update({"width": width, "height": height, "fps": rate_num / rate_den,
-                             "aspect_ratio": f"{width}:{height}", "rate_num": rate_num, "rate_den": rate_den})
+                             "aspect_ratio": f"{width}:{height}", "rate_num": rate_num, "rate_den": rate_den,
+                             "color_space": color_space})
             revision = self.revisions.after_mutation(session.path, session.document)
         result = self.summary(str(session.path))
         result["revision"] = revision
