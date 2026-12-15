@@ -281,7 +281,12 @@ class PreviewServer:
                     root / "Exports" / ".pipeline_preview_pending.mp4",
                 ):
                     if candidate.is_file():
-                        rendered_output = candidate.resolve()
+                        try:
+                            resolved_output = candidate.resolve(strict=True)
+                            resolved_output.relative_to(root)
+                        except (OSError, ValueError):
+                            continue
+                        rendered_output = resolved_output
                         break
             if rendered_output is not None:
                 self._assets["rendered-output"] = rendered_output
