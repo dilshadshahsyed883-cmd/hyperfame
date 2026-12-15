@@ -17,7 +17,7 @@ from hyperfame.core.project import PROJECT_FILENAME, create_project, load_projec
 from hyperfame.core.settings import SettingsStore
 from hyperfame.core.timeline import TimelineClip, TimelineDocument
 from hyperfame.core.transcript import TranscriptCue
-from hyperfame.core.timeline_ops import add_clip, add_track, move_clip, trim_clip, split_clip, remove_clip
+from hyperfame.core.timeline_ops import add_clip, add_track, remove_clip
 
 from .catalog import scan_library, merge_catalogs, keyword_for_asset
 from .concat_bridge import import_concat_document, export_concat_document
@@ -1383,28 +1383,6 @@ class CBuilderHost(QWidget):
 
         self._edit_clip(apply)
 
-    def _add_track(self) -> None:
-        if not self.project or not self.project_root:
-            QMessageBox.information(self, "Scenes", "Open a HyperFame project first.")
-            return
-        name, accepted = QInputDialog.getText(self, "Add Track", "Track name:")
-        if not accepted or not name.strip():
-            return
-        try:
-            timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
-            kind, kind_ok = QInputDialog.getItem(
-                self, "Track Type", "Choose track type:",
-                ["video", "image", "audio", "text", "overlay"], 0, False
-            )
-            if not kind_ok:
-                return
-            add_track(timeline, name.strip(), kind=kind)
-            self.project["timeline"] = timeline.to_dict()
-            self._save_active_project()
-            self._refresh_timeline()
-        except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "Scenes", str(exc))
-
     def _move_scene_up(self) -> None:
         self._move_scene(-1)
 
@@ -1467,22 +1445,7 @@ class CBuilderHost(QWidget):
             self._save_active_project()
             self._refresh_timeline()
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "Timeline", str(exc))
-
-    def _move_clip(self) -> None:
-        value, ok = QInputDialog.getDouble(self, "Reorder Scene", "New scene position (seconds):", 0, 0, 86400, 3)
-        if ok:
-            self._edit_clip(lambda timeline, ident: move_clip(timeline, ident, start=value))
-
-    def _trim_clip(self) -> None:
-        value, ok = QInputDialog.getDouble(self, "Trim Clip", "New duration (seconds):", 4, 0.001, 86400, 3)
-        if ok:
-            self._edit_clip(lambda timeline, ident: trim_clip(timeline, ident, duration=value))
-
-    def _split_clip(self) -> None:
-        value, ok = QInputDialog.getDouble(self, "Split Scene", "Split position (seconds):", 2, 0, 86400, 3)
-        if ok:
-            self._edit_clip(lambda timeline, ident: split_clip(timeline, ident, value))
+            QMessageBox.warning(self, "Scenes", str(exc))
 
     def _remove_clip(self) -> None:
         self._edit_clip(lambda timeline, ident: remove_clip(timeline, ident))
