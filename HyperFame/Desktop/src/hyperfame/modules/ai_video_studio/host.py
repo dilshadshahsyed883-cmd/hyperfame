@@ -129,10 +129,9 @@ class AIStudioHost(QWidget):
             def refresh_after_output(*args, _callback=original_callback, **kwargs):
                 _callback(*args, **kwargs)
                 if self.project_context.is_open:
-                    try:
-                        self.project_context.refresh()
-                    except (OSError, ValueError):
-                        pass
+                    self.project_context.replace_document(
+                        self.project_context.document, persist=False
+                    )
 
             setattr(controller, callback_name, refresh_after_output)
     def _install_job_tracking(self) -> None:
