@@ -2,7 +2,7 @@
 import json
 import sys
 
-REPO = "dilshadshahsyed883-cmd/scenebuilder"
+REPO = "dilshadshahsyed883-cmd/hyperfame"
 WORKFLOWS = {"hyperfame-web-foundation-ci.yml", "hyperfame-web-admin-security-ci.yml"}
 
 def verified(payload, sha, workflow):

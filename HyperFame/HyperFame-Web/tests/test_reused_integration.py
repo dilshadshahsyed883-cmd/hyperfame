@@ -23,7 +23,7 @@ from app.modules.concat.tenant import get_registry, owner_key
 ROOT = Path(__file__).resolve().parents[1]
 UPLOADER = ROOT / "reused" / "uploader" / "part01"
 STAGE_SOURCE = UPLOADER / "lum_engine" / "concat_source.py"
-ORIGIN = "https://hyperfame.example"
+ORIGIN = "https://hyperfame.scenebuilder.online"
 VIDEO_ID = "render-alice"
 MP4 = b"\x00\x00\x00\x10ftypisomtest-data"
 
@@ -46,6 +46,8 @@ class FinalIntegration(unittest.TestCase):
             "CONCAT_WEB_IN_PROCESS": "1",
             "CONCAT_CLOUD_RENDER_ROOT": str(self.cloud),
             "CONCAT_PUBLIC_ORIGIN": ORIGIN,
+            "HYPERFAME_WEB_PUBLIC_ORIGIN": ORIGIN,
+            "HYPERFAME_PUBLIC_ORIGIN": ORIGIN,
             "LUM_DATA_DIR": str(self.uploads),
             "LUM_SESSION_SECRET": "unit-test-secret-is-never-used-in-prod-1234",
             "LUM_ENGINE_INSTANCE": "concat",
@@ -237,14 +239,14 @@ from app.main import create_app
 from app.modules.uploader.gateway import backend_for
 
 app = create_app()
-with TestClient(app, base_url="https://hyperfame.example") as client:
+with TestClient(app, base_url="https://hyperfame.scenebuilder.online") as client:
     page = client.get("/auth/login")
     assert page.status_code == 200
     token = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
     response = client.post("/auth/login",
         data={"username": "alice", "password": "Long-Standalone-Admin-Test-Password",
               "csrf": token},
-        headers={"Origin": "https://hyperfame.example"},
+        headers={"Origin": "https://hyperfame.scenebuilder.online"},
         follow_redirects=False)
     assert response.status_code == 303, response.text
     response = client.get("/concat-uploader/queue")
@@ -267,6 +269,8 @@ print("STANDALONE_UPLOADER_UI=PASS_PRIVATE_ROOT")
             "CONCAT_WEB_SECURITY_DB": str(Path(self.tmp.name) / "single-admin.sqlite3"),
             "CONCAT_WEB_DATA_ROOT": str(self.cloud),
             "CONCAT_WEB_PUBLIC_ORIGIN": ORIGIN,
+            "HYPERFAME_WEB_PUBLIC_ORIGIN": ORIGIN,
+            "HYPERFAME_PUBLIC_ORIGIN": ORIGIN,
             "LUM_DATA_DIR": str(self.uploads),
             "LUM_ENGINE_INSTANCE": "concat",
             "LUM_BASE_PATH": "/concat-uploader",

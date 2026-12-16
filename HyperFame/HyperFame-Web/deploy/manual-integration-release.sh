@@ -15,9 +15,9 @@ verify_web_release() {
     fail 'Invalid approved commit'
   git -C "$repo" rev-list --first-parent "$main_tip" | grep -Fx "$approved" >/dev/null ||
     fail 'Approved SHA is not on canonical main first-parent history'
-  approved_tree="$(git -C "$repo" rev-parse --verify "$approved:hyperfame-web")" ||
+  approved_tree="$(git -C "$repo" rev-parse --verify "$approved:HyperFame/HyperFame-Web")" ||
     fail 'Approved Web tree missing'
-  main_tree="$(git -C "$repo" rev-parse --verify "$main_tip:hyperfame-web")" ||
+  main_tree="$(git -C "$repo" rev-parse --verify "$main_tip:HyperFame/HyperFame-Web")" ||
     fail 'Current Web tree missing'
   [[ "$(git -C "$repo" cat-file -t "$approved_tree")" == tree ]] ||
     fail 'Approved Web path is not a tree'
@@ -101,14 +101,14 @@ verify_web_release "$WORK/source" "$SHA" "$REMOTE"
 git -C "$WORK/source" checkout --quiet --detach "$SHA"
 [[ "$(git -C "$WORK/source" rev-parse HEAD)" == "$SHA" ]] ||
   fail 'Cloned Git source differs from approved main SHA'
-[[ -f "$WORK/source/hyperfame-web/deploy/guarded-release.sh" ]] || fail 'Missing guarded helper'
-[[ -f "$WORK/source/hyperfame-web/deploy/init-local-admin.py" ]] || fail 'Missing private admin setup'
-bash -n "$WORK/source/hyperfame-web/deploy/guarded-release.sh" || fail 'Helper shell syntax invalid'
+[[ -f "$WORK/source/HyperFame/HyperFame-Web/deploy/guarded-release.sh" ]] || fail 'Missing guarded helper'
+[[ -f "$WORK/source/HyperFame/HyperFame-Web/deploy/init-local-admin.py" ]] || fail 'Missing private admin setup'
+bash -n "$WORK/source/HyperFame/HyperFame-Web/deploy/guarded-release.sh" || fail 'Helper shell syntax invalid'
 for workflow in hyperfame-web-foundation-ci.yml hyperfame-web-admin-security-ci.yml; do
   curl -fsS --proto '=https' --connect-timeout 10 --max-time 25 \
     -H 'Accept: application/vnd.github+json' \
     "https://api.github.com/repos/dilshadshahsyed883-cmd/hyperfame/actions/workflows/$workflow/runs?branch=main&event=push&head_sha=$SHA&per_page=20" \
-    | python3 "$WORK/source/hyperfame-web/deploy/verify-ci.py" "$SHA" "$workflow"
+    | python3 "$WORK/source/HyperFame/HyperFame-Web/deploy/verify-ci.py" "$SHA" "$workflow"
 done
 
 # Keep rollback copies private. Never display env values or contents.
@@ -144,13 +144,13 @@ print('HYPERFAME_SQLITE_BACKUP=PASS')
 PY
 
 # Replace only HyperFame helper. Never modify the VPS1 production deploy helper.
-install -o root -g root -m 0750 "$WORK/source/hyperfame-web/deploy/guarded-release.sh" \
+install -o root -g root -m 0750 "$WORK/source/HyperFame/HyperFame-Web/deploy/guarded-release.sh" \
     /usr/local/sbin/hyperfame-web-deploy
 HELPER_CHANGED=1
 if [[ ! -e /etc/hyperfame-web/hyperfame-web.env ]]; then
   [[ -r /dev/tty ]] || fail 'Terminal required for private admin password setup'
   # Host-only interactive getpass; no credentials in shell arguments or logs.
-  python3 "$WORK/source/hyperfame-web/deploy/init-local-admin.py" < /dev/tty
+  python3 "$WORK/source/HyperFame/HyperFame-Web/deploy/init-local-admin.py" < /dev/tty
 fi
 /usr/local/sbin/hyperfame-web-deploy preflight "$SHA"
 printf 'HYPERFAME_MAIN_PREFLIGHT=PASS\n'
@@ -163,7 +163,7 @@ fi
 ARCHIVE="/tmp/hyperfame-web-$SHA.tgz"
 [[ ! -e "$ARCHIVE" && ! -L "$ARCHIVE" ]] || fail 'Exact release archive path already exists'
 tar --sort=name --mtime='UTC 2020-01-01' --owner=0 --group=0 \
-    --numeric-owner -czf "$ARCHIVE" -C "$WORK/source/hyperfame-web" \
+    --numeric-owner -czf "$ARCHIVE" -C "$WORK/source/HyperFame/HyperFame-Web" \
     --exclude='__pycache__' --exclude='*.pyc' --exclude='.pytest_cache' \
     app reused deploy run.py pyproject.toml
 chmod 0600 "$ARCHIVE"
