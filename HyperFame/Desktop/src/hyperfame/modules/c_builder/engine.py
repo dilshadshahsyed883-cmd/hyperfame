@@ -216,7 +216,8 @@ def _weighted_visual_plan(
 
 
 def validate_production_readiness(
-    project_root, project, assets, cues, preferences, *, keyword_rules=None, plan=None
+    project_root, project, assets, cues, preferences, *, keyword_rules=None, plan=None,
+    has_narration_sections=False,
 ):
     """Report actionable production preflight errors and warnings without mutation."""
     errors, warnings = [], []
@@ -243,7 +244,7 @@ def validate_production_readiness(
         narration = next((a for a in asset_list if a.asset_id == preferences.narration_asset_id), None)
         if narration is None or narration.media_type != "audio":
             errors.append("The selected narration audio is missing from the scanned library.")
-    else:
+    elif not has_narration_sections:
         warnings.append("No narration audio is selected; the plan will use transcript timing only.")
     if preferences.intro_mode == "automatic" and preferences.intro_asset_id:
         intro = next((a for a in asset_list if a.asset_id == preferences.intro_asset_id), None)
@@ -253,11 +254,19 @@ def validate_production_readiness(
         music = next((a for a in asset_list if a.asset_id == preferences.music_asset_id), None)
         if music is None or music.media_type != "audio":
             errors.append("Background music is enabled, but no valid music audio is selected.")
-    if keyword_rules is not None and not any(
-        isinstance(rule, dict) and rule.get("enabled", True) and int(rule.get("weight", 0)) > 0
-        for rule in keyword_rules.values()
-    ):
-        errors.append("Enable at least one keyword group with a weight above zero.")
+    if keyword_rules is not None:
+        active_rule = False
+        for rule in keyword_rules.values():
+            if not isinstance(rule, dict) or not rule.get("enabled", True):
+                continue
+            try:
+                active_rule = int(rule.get("weight", 0)) > 0
+            except (TypeError, ValueError):
+                active_rule = False
+            if active_rule:
+                break
+        if not active_rule:
+            errors.append("Enable at least one keyword group with a weight above zero.")
     output = Path(preferences.output_folder.strip() or "exports").expanduser()
     if not output.is_absolute():
         output = root / output
@@ -358,7 +367,10 @@ def build_timeline(
         asset for asset in (selected or [
             item for item in asset_list if item.media_type in {"video", "image"}
         ])
-        if asset.asset_id != preferences.intro_asset_id
+        if not (
+            preferences.intro_mode == "automatic"
+            and asset.asset_id == preferences.intro_asset_id
+        )
     ]
     if not candidates:
         raise ValueError("Scan and select at least one image or video asset.")
@@ -376,6 +388,7 @@ def build_timeline(
     ]
     if keyword_rules is not None and not active_groups:
         raise ValueError("Enable at least one keyword group with a weight above zero.")
+    narration_asset = by_id.get(preferences.narration_asset_id) if preferences.narration_asset_id else None
     narration_duration = max(
         max((cue.end for cue in cues), default=0.0),
         max((
@@ -383,6 +396,7 @@ def build_timeline(
             + float(section.get("duration_seconds", 0.0))
             for section in section_rows
         ), default=0.0),
+        narration_asset.duration if narration_asset and narration_asset.duration else 0.0,
     )
     plan = _weighted_visual_plan(
         cues, candidates,
@@ -440,8 +454,6 @@ def build_timeline(
             properties={"c_builder_generated": True, "role": "intro_music"},
         ))
 
-    narration_asset = by_id.get(preferences.narration_asset_id) if preferences.narration_asset_id else None
-    narration_duration = max((cue.end for cue in cues), default=0.0)
     if section_rows:
         cursor = 0.0
         for index, section in enumerate(section_rows, 1):
@@ -478,7 +490,10 @@ def build_timeline(
             cursor = offset + duration
         narration_duration = cursor
     elif narration_asset and narration_asset.media_type == "audio":
-        narration_duration = narration_asset.duration or narration_duration
+        narration_duration = max(
+            narration_asset.duration or 0.0,
+            max((cue.end for cue in cues), default=0.0),
+        )
         if narration_duration > 0:
             add_clip(timeline, TimelineClip(
                 asset_id=narration_asset.asset_id, track_id=narration_track.track_id,
@@ -522,15 +537,45 @@ def build_timeline(
         if music_asset is None or music_asset.media_type != "audio":
             raise ValueError("Choose a valid audio file for background music, or disable music.")
         music_track = _track(timeline, "C Builder — Music", "audio")
-        music_duration = max((clip.end for clip in timeline.clips), default=0.0) - intro_duration
-        if music_duration > 0:
-            add_clip(timeline, TimelineClip(
-                asset_id=music_asset.asset_id, track_id=music_track.track_id,
-                start=intro_duration, duration=music_duration, kind="audio",
-                volume=preferences.music_volume,
-                label=f"Music — {music_asset.filename}",
-                properties={"c_builder_generated": True, "role": "music"},
-            ))
+        music_end = max((clip.end for clip in timeline.clips), default=0.0)
+        music_start = intro_duration
+        if music_end > music_start:
+            supporting_ranges = [
+                (max(music_start, clip.start), clip.end)
+                for clip in timeline.clips
+                if clip.properties.get("role") == "supporting" and clip.end > music_start
+            ]
+            boundaries = {music_start, music_end}
+            for start, end in supporting_ranges:
+                if end > start:
+                    boundaries.add(start)
+                    boundaries.add(end)
+            ordered = sorted(boundaries)
+            for segment_start, segment_end in zip(ordered, ordered[1:]):
+                if segment_end <= segment_start:
+                    continue
+                ducked = any(
+                    start < segment_end and end > segment_start
+                    for start, end in supporting_ranges
+                )
+                add_clip(timeline, TimelineClip(
+                    asset_id=music_asset.asset_id,
+                    track_id=music_track.track_id,
+                    start=segment_start,
+                    duration=segment_end - segment_start,
+                    source_in=max(0.0, segment_start - music_start),
+                    kind="audio",
+                    volume=(
+                        preferences.music_supporting_volume
+                        if ducked else preferences.music_volume
+                    ),
+                    label=f"Music — {music_asset.filename}",
+                    properties={
+                        "c_builder_generated": True,
+                        "role": "music",
+                        "ducked_for_supporting": ducked,
+                    },
+                ))
 
     timeline.duration = max((clip.end for clip in timeline.clips), default=0.0)
     timeline.validate()
@@ -548,6 +593,7 @@ def build_timeline(
     metadata = project.setdefault("metadata", {})
     builder_state = metadata.setdefault("c_builder", {})
     builder_state["preferences"] = preferences.to_dict()
+    builder_state["output_folder"] = preferences.output_folder.strip() or "exports"
     builder_state["selected_asset_ids"] = [asset.asset_id for asset in selected]
     builder_state["keyword_rules"] = keyword_rules or {}
     builder_state["supporting_placements"] = supporting_placements or []
@@ -562,6 +608,16 @@ def build_timeline(
         "narration_sections": len(section_rows),
         "timeline_duration": timeline.duration,
         "renderer": "renderer-neutral",
+        "random_seed": preferences.random_seed,
+        "opening_video_percent": preferences.opening_video_percent,
+        "ending_video_percent": preferences.ending_video_percent,
+        "image_duration_range": [preferences.image_min_seconds, preferences.image_max_seconds],
+        "video_duration_range": [preferences.video_min_seconds, preferences.video_max_seconds],
+        "max_consecutive_video": preferences.max_consecutive_video,
+        "max_consecutive_image": preferences.max_consecutive_image,
+        "repeat_limit": preferences.repeat_limit,
+        "music_supporting_volume": preferences.music_supporting_volume,
     }
-    save_project(project_root, project)
+    if persist:
+        save_project(project_root, project)
     return plan_to_dict(plan), timeline
