@@ -661,9 +661,10 @@ class CBuilderHost(QWidget):
             field.setText(folder)
 
     def _browse_output_folder(self) -> None:
-        initial = self.output_folder.text().strip() or (
-            str(self.project_root / "exports") if self.project_root else str(Path.home())
-        )
+        configured = Path(self.output_folder.text().strip() or "exports").expanduser()
+        if not configured.is_absolute() and self.project_root:
+            configured = self.project_root / configured
+        initial = str(configured if configured.is_dir() else configured.parent)
         folder = QFileDialog.getExistingDirectory(self, "Choose render output folder", initial)
         if folder:
             self.output_folder.setText(folder)
