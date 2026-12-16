@@ -171,7 +171,7 @@ def _font_catalogue(root: Path) -> tuple[list[dict[str, Any]], dict[str, str], s
             token = "NotoSansCJK"
         license_name = f"LICENSE-{token}.txt"
         license_path = font_root / license_name
-        if not license_path.is_file():
+        if license_path.is_symlink() or not license_path.is_file():
             raise AssetSourceUnavailable(f"Bundled font license notice is missing: {license_name}")
         rows.append({
             "id": "font." + re.sub(r"[^a-z0-9]+", "-", family.casefold()).strip("-"),
