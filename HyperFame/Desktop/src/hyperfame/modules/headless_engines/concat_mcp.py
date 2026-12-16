@@ -206,10 +206,13 @@ class NativeConcatMCPProvider:
         self._custom_command = self._configured_command()
         self._source_root = self._find_source_root()
         self._binary = self._find_binary()
+        build_opt_in = os.environ.get("HYPERFAME_BUILD_CONCAT_MCP", "").strip().lower() in {
+            "1", "true", "yes",
+        }
         self._available = bool(
             self._custom_command
             or self._binary
-            or (self._source_root and shutil.which("cargo"))
+            or (build_opt_in and self._source_root and shutil.which("cargo"))
         )
         atexit.register(self.close)
 
@@ -288,10 +291,14 @@ class NativeConcatMCPProvider:
             return list(self._custom_command), cwd
         binary = self._find_binary()
         if binary is None:
-            if not self._source_root or not shutil.which("cargo"):
+            build_opt_in = os.environ.get("HYPERFAME_BUILD_CONCAT_MCP", "").strip().lower() in {
+                "1", "true", "yes",
+            }
+            if not self._source_root or not shutil.which("cargo") or not build_opt_in:
                 raise NativeConcatUnavailable(
-                    "The pinned Scene Builder concat-mcp executable is unavailable. "
-                    "Bundle Desktop/bin/concat-mcp or install the upstream Rust build."
+                    "The original Concat MCP executable is not installed. Run "
+                    "HyperFame/Desktop/scripts/build_concat_mcp.py and restart the Headless server, "
+                    "or explicitly set HYPERFAME_BUILD_CONCAT_MCP=1 to allow a first-use source build."
                 )
             build_env = os.environ.copy()
             build_env.setdefault("CARGO_BUILD_JOBS", "1")

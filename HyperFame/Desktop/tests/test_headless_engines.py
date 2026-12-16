@@ -693,3 +693,18 @@ def test_remaining_hyperframes_narration_gpu_and_powershell_dispatch_paths(monke
     assert service.dispatch("powershell_stop", {"jobId": "powershell-1"}, services)["state"] == "cancelled"
 
     assert len(calls) == 14
+
+
+def test_native_concat_source_build_requires_explicit_opt_in(monkeypatch, tmp_path):
+    from hyperfame.modules.headless_engines.concat_mcp import NativeConcatMCPProvider
+    monkeypatch.setattr(NativeConcatMCPProvider, "_find_source_root", lambda self: tmp_path)
+    monkeypatch.setattr(NativeConcatMCPProvider, "_find_binary", lambda self: None)
+    monkeypatch.setattr("hyperfame.modules.headless_engines.concat_mcp.shutil.which", lambda name: "cargo" if name == "cargo" else None)
+    monkeypatch.delenv("HYPERFAME_BUILD_CONCAT_MCP", raising=False)
+    provider = NativeConcatMCPProvider({})
+    assert provider.available is False
+    monkeypatch.setenv("HYPERFAME_BUILD_CONCAT_MCP", "1")
+    opted_in = NativeConcatMCPProvider({})
+    assert opted_in.available is True
+    provider.close()
+    opted_in.close()
