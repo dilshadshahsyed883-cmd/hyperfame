@@ -8,7 +8,6 @@ existing Windows automation tools and HyperFame's native production tools.
 from __future__ import annotations
 
 import asyncio
-import base64
 import copy
 import json
 import logging
@@ -17,12 +16,14 @@ from typing import Any
 logger = logging.getLogger("hyperfame.headless_mcp.bridge")
 
 
-def _convert_native_result(result: Any) -> Any:
-    """Preserve native MCP image blocks when returning through FastMCP."""
-    if not isinstance(result, dict) or not isinstance(result.get("content"), list):
-        return result
+def _content_blocks(result: Any) -> list[Any]:
+    """Convert registry results to MCP content blocks across supported SDK versions."""
+    from mcp.types import ImageContent, TextContent
 
-    from mcp.server.fastmcp import Image
+    if result is None:
+        return []
+    if not isinstance(result, dict) or not isinstance(result.get("content"), list):
+        return [TextContent(type="text", text=json.dumps(result, ensure_ascii=False, default=str))]
 
     payload = copy.deepcopy(result)
     images: list[Any] = []
@@ -34,28 +35,30 @@ def _convert_native_result(result: Any) -> Any:
             and isinstance(block.get("data"), str)
         ):
             mime_type = block.get("mimeType") or block.get("mime_type") or ""
-            try:
-                image_bytes = base64.b64decode(block["data"], validate=True)
-            except (ValueError, TypeError):
-                safe_content.append(block)
+            if isinstance(mime_type, str) and mime_type.startswith("image/"):
+                images.append(
+                    ImageContent(
+                        type="image",
+                        data=block["data"],
+                        mimeType=mime_type,
+                    )
+                )
+                safe_content.append(
+                    {
+                        key: value
+                        for key, value in block.items()
+                        if key not in {"data", "mime_type"}
+                    }
+                )
                 continue
-            if not isinstance(mime_type, str) or not mime_type.startswith("image/"):
-                safe_content.append(block)
-                continue
-            image_format = mime_type.split("/", 1)[1].split(";", 1)[0].strip() or "png"
-            images.append(Image(data=image_bytes, format=image_format))
-            safe_content.append(
-                {
-                    key: value
-                    for key, value in block.items()
-                    if key not in {"data", "mime_type"}
-                }
-            )
-        else:
-            safe_content.append(block)
+        safe_content.append(block)
 
     payload["content"] = safe_content
-    return [json.dumps(payload, ensure_ascii=False, default=str), *images]
+    text = TextContent(
+        type="text",
+        text=json.dumps(payload, ensure_ascii=False, default=str),
+    )
+    return [text, *images]
 
 
 class _NativeRegistryTool:
@@ -63,17 +66,27 @@ class _NativeRegistryTool:
 
     def __init__(self, definition: dict[str, Any], registry: Any) -> None:
         self.name = str(definition["name"])
+        self.title = None
         self.description = str(definition.get("description") or "")
         self.parameters = copy.deepcopy(definition["inputSchema"])
+        self.output_schema = None
+        self.annotations = None
+        self.icons = None
+        self.meta = None
         self._registry = registry
 
-    async def run(self, arguments: dict[str, Any], context: Any = None) -> Any:
+    async def run(
+        self,
+        arguments: dict[str, Any],
+        context: Any = None,
+        convert_result: bool = False,
+    ) -> Any:
         result = await asyncio.to_thread(
             self._registry.call_tool,
             self.name,
             arguments or {},
         )
-        return _convert_native_result(result)
+        return _content_blocks(result)
 
 
 def register_native_tools(fastmcp_server: Any, registry: Any | None = None) -> tuple[str, ...]:
