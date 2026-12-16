@@ -45,7 +45,7 @@ These are approved requirements, not claims that the UI refactor or browser prev
 - Apply a generated visual plan to project data, replacing only prior plan-generated items.
 - Official HyperFrames repository declared as an optional Git submodule pinned to 3a8ff7f672d9ccc7424709f274f2520235af7ee9.
 
-### Baseline gaps before unified Studio branch implementation (historical snapshot; see the branch update below)
+### Not yet implemented / remaining gaps
 - Final unified Studio refactor: current shell still exposes separate navigation destinations and the AI Studio host embeds the original complete workspace.
 - Settings-only PowerShell MCP placement: current shell still exposes a separate PowerShell MCP navigation destination.
 - Removal of the visible multitrack Timeline Editor and its sample-driven workspace.
@@ -78,6 +78,9 @@ See the AI Video Studio + PowerShell MCP integration document.
 ## Workflow constraint
 
 This implementation status is based on committed source inspection. It is not a statement that the current code has passed tests, packaging or production rendering verification. The unified Studio/browser-preview work must add and run focused tests for navigation policy, active project sharing, preview lifecycle/path security, MCP settings placement and render adapter preflight.
+
+> The baseline gap list above predates this branch implementation update; the implementation and remaining-work details below are the current status.
+
 
 ---
 
@@ -125,4 +128,5 @@ This implementation status is based on committed source inspection. It is not a 
 - Project edit notifications are now separate from project switches. C Builder keeps its media/narration state on saves, and stale background media scans are discarded after project changes.
 
 This branch update records implementation and automated checks, not production readiness or completion of all acceptance criteria.
+
 
