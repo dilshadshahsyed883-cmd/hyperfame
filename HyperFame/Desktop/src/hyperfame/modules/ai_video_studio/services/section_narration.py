@@ -360,6 +360,11 @@ def transcribe_sectioned_narration(
             _atomic_json(manifest_path, manifest)
             raise
         except Exception as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                section["transcription"] = {"status": "cancelled", "error": "Cancelled by user."}
+                manifest["transcription_engine"] = "Groq API"
+                _atomic_json(manifest_path, manifest)
+                raise InterruptedError("Groq section transcription cancelled.") from exc
             section.pop("transcript_file", None)
             section.pop("transcript", None)
             section["transcription"] = {"status": "failed", "error": str(exc)}
