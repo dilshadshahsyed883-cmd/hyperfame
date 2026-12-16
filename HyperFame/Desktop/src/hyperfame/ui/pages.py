@@ -79,14 +79,14 @@ def build_home_page(navigate) -> QWidget:
     ))
 
     hero = Panel()
-    hero.setStyleSheet("QFrame#Panel { background: #17172a; border: 1px solid #3a3264; }")
+    hero.setStyleSheet("QFrame#Panel { background: #f7f7f8; border: 1px solid #e5e7eb; }")
     hero_row = QHBoxLayout()
     hero_row.setSpacing(22)
     hero_copy = QVBoxLayout()
     eyebrow = QLabel("HYPERFAME STUDIO  /  CREATIVE WORKSPACE")
     eyebrow.setObjectName("Eyebrow")
     headline = QLabel("From first idea to final frame.")
-    headline.setStyleSheet("font-size: 23pt; font-weight: 750; color: #f8f7ff;")
+    headline.setStyleSheet("font-size: 23pt; font-weight: 750; color: #202123;")
     headline.setWordWrap(True)
     description = muted("Plan scenes, shape your story, organize media and prepare every detail in a single focused workspace.")
     hero_copy.addWidget(eyebrow)
@@ -105,7 +105,7 @@ def build_home_page(navigate) -> QWidget:
     mark = QLabel("HF")
     mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
     mark.setFixedSize(118, 118)
-    mark.setStyleSheet("font-size: 34pt; font-weight: 800; color: #e6ddff; background: #33275f; border: 1px solid #6651a9; border-radius: 28px;")
+    mark.setStyleSheet("font-size: 34pt; font-weight: 800; color: #2f6fda; background: #e8f0fe; border: 1px solid #c7dcff; border-radius: 28px;")
     hero_row.addWidget(mark)
     hero.layout_box.addLayout(hero_row)
     layout.addWidget(hero)
@@ -337,12 +337,12 @@ def build_hyperframes_page() -> QWidget:
     preview_title.setStyleSheet("font-size: 22pt; font-weight: 800; letter-spacing: 3px; color: #f5f2ff; background: transparent;")
     canvas_layout.addWidget(preview_title)
     preview_sub = QLabel("A CINEMATIC DOCUMENTARY")
-    preview_sub.setStyleSheet("color: #b8a9f3; letter-spacing: 2px; background: transparent;")
+    preview_sub.setStyleSheet("color: #c7dcff; letter-spacing: 2px; background: transparent;")
     canvas_layout.addWidget(preview_sub, 0, Qt.AlignmentFlag.AlignCenter)
     preview.layout_box.addWidget(canvas, 1)
     transport = QHBoxLayout()
     preview_time = QLabel("00:00:12:08")
-    preview_time.setStyleSheet("font-family: Consolas; color: #c7baff;")
+    preview_time.setStyleSheet("font-family: Consolas; color: #2f6fda;")
     transport.addWidget(preview_time)
     transport.addStretch(1)
     previous_scene = ActionButton("◀", "ghost")
@@ -398,7 +398,7 @@ def build_powershell_page() -> QWidget:
     banner = Panel(subtle=True)
     status_row = QHBoxLayout()
     status_icon = QLabel("●")
-    status_icon.setStyleSheet("color: #e5b45e; font-size: 18pt;")
+    status_icon.setStyleSheet("color: #b45309; font-size: 18pt;")
     status_copy = QVBoxLayout()
     status_copy.addWidget(QLabel("MCP server not connected"))
     status_copy.addWidget(muted("Connection and execution are intentionally disabled in this UI-only build."))
@@ -475,14 +475,14 @@ def build_media_library_page() -> QWidget:
     grid.setContentsMargins(0, 0, 0, 0)
     grid.setSpacing(12)
     assets = [
-        ("◫", "mountain_aerial_04.mp4", "VIDEO  ·  00:18", "01.8 GB", "#252e4b"),
-        ("▧", "city_night_wide.jpg", "IMAGE  ·  4K", "8.4 MB", "#32284d"),
-        ("♫", "narration_take_02.wav", "AUDIO  ·  02:14", "42 MB", "#263d43"),
-        ("◫", "ocean_drone_12.mp4", "VIDEO  ·  00:32", "2.2 GB", "#243b4b"),
-        ("▧", "archive_portrait_01.png", "IMAGE  ·  2K", "5.1 MB", "#3a2b42"),
-        ("♫", "ambient_score.wav", "AUDIO  ·  01:48", "31 MB", "#3a354a"),
-        ("◫", "studio_broll_06.mp4", "VIDEO  ·  00:21", "980 MB", "#29364d"),
-        ("▧", "texture_filmgrain.png", "IMAGE  ·  4K", "12 MB", "#453047"),
+        ("◫", "mountain_aerial_04.mp4", "VIDEO  ·  00:18", "01.8 GB", "#dbeafe"),
+        ("▧", "city_night_wide.jpg", "IMAGE  ·  4K", "8.4 MB", "#ede9fe"),
+        ("♫", "narration_take_02.wav", "AUDIO  ·  02:14", "42 MB", "#dcfce7"),
+        ("◫", "ocean_drone_12.mp4", "VIDEO  ·  00:32", "2.2 GB", "#e0f2fe"),
+        ("▧", "archive_portrait_01.png", "IMAGE  ·  2K", "5.1 MB", "#fce7f3"),
+        ("♫", "ambient_score.wav", "AUDIO  ·  01:48", "31 MB", "#f3e8ff"),
+        ("◫", "studio_broll_06.mp4", "VIDEO  ·  00:21", "980 MB", "#dbeafe"),
+        ("▧", "texture_filmgrain.png", "IMAGE  ·  4K", "12 MB", "#fce7f3"),
     ]
     cards = []
     for index, (glyph, filename, kind, size, shade) in enumerate(assets):
@@ -490,7 +490,7 @@ def build_media_library_page() -> QWidget:
         thumb = QLabel(glyph)
         thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
         thumb.setMinimumHeight(92)
-        thumb.setStyleSheet(f"background: {shade}; border-radius: 8px; color: #d7ceff; font-size: 29pt;")
+        thumb.setStyleSheet(f"background: {shade}; border-radius: 8px; color: #334155; font-size: 29pt;")
         card.layout_box.addWidget(thumb)
         name = QLabel(filename)
         name.setStyleSheet("font-weight: 650;")
