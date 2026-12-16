@@ -18,7 +18,8 @@ The HyperFame target already provides project persistence, media scanning, subti
 | Source workflow | Python C Builder implementation |
 | --- | --- |
 | Project selection, identity and folder discovery | Shared HyperFame project selection; editable project title/metadata, project-relative default export folder, and configurable output folder |
-| Media library | Background scans, metadata, image/video/audio inventory, filename keyword groups, asset selection and per-group enable/weight controls |
+| Media library | Background scans, metadata, image/video/audio inventory, searchable media-type filters, cached image/video/audio previews, filename keyword groups, asset selection and per-group enable/weight controls |
+| Headless inventory extension | Read-only `media_inventory` tool with stable asset IDs, used/unused/library-only/missing status, SHA-256 verified duplicate groups, and project/file-revision-bound pagination |
 | Narration input | SRT, WebVTT, common JSON segment formats, and ordered `concat.cbuilder.project` v1 manifests with multiple audio sections |
 | Script workflow | Editable script with approximate paragraph timing |
 | Narration duration fallback | FFprobe duration when no timestamped transcript is supplied |
@@ -38,7 +39,7 @@ Supporting inserts are limited to 500 per generation and use a narration-clock a
 These features are intentionally not represented as complete:
 
 - Full native Concat project-bundle compatibility beyond the active-timeline JSON import/export bridge.
-- AI-authored complete native timeline plans, revision-bound inventory validation and contact-sheet visual review.
+- AI-authored complete native timeline plans and MCP contact-sheet visual review. A text metadata inventory and revision-bound paging are now available through the HyperFame-specific `media_inventory` extension.
 - Persistent media scan cache, learned keyword rules, selection-budget redistribution and journaled used/ archival.
 - Full native project-bundle packaging and media relocation/copying.
 - Switching between multiple native Concat timelines inside HyperFame; import edits the active timeline while preserving inactive timelines for export.
@@ -49,7 +50,7 @@ These features are intentionally not represented as complete:
 - Pixel-accurate scene preview and actual typography rasterization.
 - Advanced effect parity and pixel-perfect final-render equivalence; browser previews use HyperFame's shared native preview server and may differ from final export for unsupported effects.\n- Native transition/effect/animation parity, keyframe curves, masks, particles, color grading, overlays and SFX.
 - FFmpeg export, CUDA/NVDEC/NVENC rendering, resumable GPU jobs and cloud-worker submission.
-- Live/Headless MCP C Builder tools.
+- Full C Builder Headless MCP parity: AI-authored timeline generation, MCP contact-sheet visual previews and native project-generation workflow. The separate HyperFame `media_inventory` extension does not claim this full parity.
 
 Keyword groups can be enabled or disabled and assigned a 0–100 planning weight. Project-specific intro folders are discovered from common project and sibling Scene Builder layouts and can also be selected manually. The current local planner is a transparent heuristic. It is not an embedded AI model and does not infer scene content from image pixels.
 
@@ -59,8 +60,8 @@ Keyword groups can be enabled or disabled and assigned a 0–100 planning weight
 | --- | --- |
 | Python + PySide6 | Required; PySide6 is already in the base HyperFame requirements |
 | FFprobe | Optional; improves video/audio metadata, validates supporting-video source ranges, and enables duration-based narration fallback |
-| FFmpeg | Not needed for timeline editing; required by a future local preview/export adapter |
-| Pillow | Not required by this module yet; future thumbnail/contact-sheet support may use it |
+| FFmpeg | Optional for local video-frame thumbnails and audio-waveform previews; not used as a replacement export/render engine |
+| Pillow | Not required; Qt image handling is used for local previews |
 | CUDA, CuPy, NVDEC, NVENC | Not required for C Builder editing; required only for the separate GPU rendering path |
 | AI provider credentials | Not configured; AI-authored timeline planning is not implemented here |
 
