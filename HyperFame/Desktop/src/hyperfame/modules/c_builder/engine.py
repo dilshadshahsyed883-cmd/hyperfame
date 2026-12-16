@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from math import isfinite
+from math import ceil, floor, isfinite
 from pathlib import Path
+from random import Random
 from typing import Iterable
 
 from hyperfame.core.editorial_planner import VisualPlanItem, allocate_media_mix, extract_keywords, plan_to_dict, score_asset
@@ -24,89 +25,253 @@ def _track(timeline: TimelineDocument, name: str, kind: str) -> TimelineTrack:
 
 
 
-def _weighted_visual_plan(cues, assets, *, video_percent, image_percent, keyword_rules, section_context=None):
-    """Narration planner with explicit per-keyword enable/weight controls."""
-    slot_count = len(cues)
-    mix = allocate_media_mix(
-        slot_count, video_percent=video_percent, image_percent=image_percent
+def _sequence_can_finish(video_left: int, image_left: int, max_video: int, max_image: int) -> bool:
+    return (
+        (not max_video or video_left <= max_video * (image_left + 1))
+        and (not max_image or image_left <= max_image * (video_left + 1))
     )
-    preferred_types = []
-    remaining = dict(mix)
-    while len(preferred_types) < slot_count:
-        for kind in ("video", "image"):
-            if remaining[kind] > 0:
-                preferred_types.append(kind)
-                remaining[kind] -= 1
 
-    available = list(assets)
-    plan = []
-    for cue_index, cue in enumerate(cues):
-        context_text = cue.text
+
+def _plan_media_types(slot_count, preferences, video_percent, rng):
+    mix = allocate_media_mix(
+        slot_count, video_percent=video_percent, image_percent=100.0 - video_percent
+    )
+    video_left, image_left = mix["video"], mix["image"]
+    if not _sequence_can_finish(
+        video_left, image_left,
+        preferences.max_consecutive_video, preferences.max_consecutive_image,
+    ):
+        raise ValueError("The selected image/video mix cannot satisfy the consecutive-run limits.")
+    scores = [
+        preferences.opening_video_percent
+        + (preferences.ending_video_percent - preferences.opening_video_percent)
+        * (index / max(1, slot_count - 1))
+        + rng.random() * 1e-8
+        for index in range(slot_count)
+    ]
+    threshold = sorted(scores, reverse=True)[video_left - 1] if video_left else float("inf")
+    result, previous, run_length = [], "", 0
+    for score in scores:
+        preferred = "video" if score >= threshold else "image"
+        chosen = None
+        for kind in (preferred, "image" if preferred == "video" else "video"):
+            remaining = video_left if kind == "video" else image_left
+            limit = (
+                preferences.max_consecutive_video if kind == "video"
+                else preferences.max_consecutive_image
+            )
+            if remaining <= 0 or (limit and previous == kind and run_length >= limit):
+                continue
+            next_video = video_left - (kind == "video")
+            next_image = image_left - (kind == "image")
+            if not _sequence_can_finish(
+                next_video, next_image,
+                preferences.max_consecutive_video, preferences.max_consecutive_image,
+            ):
+                continue
+            chosen = kind
+            break
+        if chosen is None:
+            raise ValueError("The sequence limits cannot produce a complete image/video order.")
+        if chosen == "video":
+            video_left -= 1
+        else:
+            image_left -= 1
+        run_length = run_length + 1 if chosen == previous else 1
+        previous = chosen
+        result.append(chosen)
+    return result
+
+
+def _find_slot_types(total_duration, preferences, video_percent, rng):
+    image_mean = (preferences.image_min_seconds + preferences.image_max_seconds) / 2.0
+    video_mean = (preferences.video_min_seconds + preferences.video_max_seconds) / 2.0
+    video_share = video_percent / 100.0
+    average = image_mean * (1.0 - video_share) + video_mean * video_share
+    target = max(1, round(total_duration / max(0.1, average)))
+    minimum = min(preferences.image_min_seconds, preferences.video_min_seconds)
+    max_count = min(10000, max(1, floor(total_duration / minimum) + 1))
+    candidates = sorted(range(1, max_count + 1), key=lambda n: (abs(n - target), n))
+    for count in candidates:
+        mix = allocate_media_mix(
+            count, video_percent=video_percent, image_percent=100.0 - video_percent
+        )
+        low = mix["image"] * preferences.image_min_seconds + mix["video"] * preferences.video_min_seconds
+        high = mix["image"] * preferences.image_max_seconds + mix["video"] * preferences.video_max_seconds
+        if low - 0.001 <= total_duration <= high + 0.001:
+            try:
+                return _plan_media_types(count, preferences, video_percent, rng)
+            except ValueError:
+                pass
+    raise ValueError(
+        "Narration duration cannot fit the configured image/video duration ranges and run limits. "
+        "Adjust the minimum/maximum durations or sequence limits."
+    )
+
+
+def _allocate_slot_durations(media_types, total_duration, preferences, rng):
+    bounds = {
+        "image": (preferences.image_min_seconds, preferences.image_max_seconds),
+        "video": (preferences.video_min_seconds, preferences.video_max_seconds),
+    }
+    total_ms = round(total_duration * 1000)
+    minimums = [ceil(bounds[k][0] * 1000 - 1e-9) for k in media_types]
+    maximums = [floor(bounds[k][1] * 1000 + 1e-9) for k in media_types]
+    if total_ms < sum(minimums) or total_ms > sum(maximums):
+        raise ValueError("Configured media durations cannot cover the complete narration.")
+    durations = [rng.randint(low, high) for low, high in zip(minimums, maximums)]
+    delta = total_ms - sum(durations)
+    order = list(range(len(durations)))
+    rng.shuffle(order)
+    for index in order:
+        if delta > 0:
+            change = min(delta, maximums[index] - durations[index])
+            durations[index] += change
+            delta -= change
+        elif delta < 0:
+            change = min(-delta, durations[index] - minimums[index])
+            durations[index] -= change
+            delta += change
+        if delta == 0:
+            break
+    if delta:
+        raise ValueError("Unable to distribute the exact narration duration within the configured ranges.")
+    return [value / 1000.0 for value in durations]
+
+
+def _weighted_visual_plan(
+    cues, assets, *, video_percent, image_percent, keyword_rules,
+    section_context=None, total_duration=None, preferences=None,
+):
+    """Build a deterministic narration-synchronised plan with hard sequence limits."""
+    preferences = (preferences or CBuilderPreferences()).validate()
+    cue_list = list(cues)
+    duration = float(total_duration or max((cue.end for cue in cue_list), default=0.0))
+    if not isfinite(duration) or duration <= 0:
+        raise ValueError("Narration duration must be a finite positive number.")
+    rng = Random(preferences.random_seed)
+    kinds = {asset.media_type for asset in assets}
+    if "video" not in kinds:
+        video_percent, image_percent = 0.0, 100.0
+    elif "image" not in kinds:
+        video_percent, image_percent = 100.0, 0.0
+    if abs(video_percent + image_percent - 100.0) > 0.001:
+        raise ValueError("Image and video percentages must total 100.")
+    media_types = _find_slot_types(duration, preferences, video_percent, rng)
+    durations = _allocate_slot_durations(media_types, duration, preferences, rng)
+    uses, plan, cursor = {}, [], 0.0
+    max_uses = preferences.repeat_limit + 1
+    for slot_index, (media_type, slot_duration) in enumerate(zip(media_types, durations)):
+        slot_end = cursor + slot_duration
+        overlapping = [cue for cue in cue_list if cue.start < slot_end and cue.end > cursor]
+        context_text = " ".join(cue.text.strip() for cue in overlapping if cue.text.strip())
         if not context_text and section_context:
             context_text = " ".join(
                 str(section.get("text", "")).strip()
                 for section in section_context
                 if section.get("text")
-                and cue.start < section["offset_seconds"] + section["duration_seconds"]
-                and cue.end > section["offset_seconds"]
+                and cursor < float(section.get("offset_seconds", 0.0))
+                    + float(section.get("duration_seconds", 0.0))
+                and slot_end > float(section.get("offset_seconds", 0.0))
             )
         keywords = extract_keywords(context_text)
-        preferred = preferred_types[cue_index]
         ranked = []
-        for asset in available:
-            if asset.media_type != preferred:
+        for asset in assets:
+            if asset.media_type != media_type or uses.get(asset.asset_id, 0) >= max_uses:
+                continue
+            if media_type == "video" and asset.duration is not None and asset.duration + 0.001 < slot_duration:
                 continue
             group = keyword_for_asset(asset)
-            rule = keyword_rules.get(f"{asset.media_type}:{group}", {"enabled": True, "weight": 50})
-            if not rule.get("enabled", True):
+            rule = (keyword_rules or {}).get(
+                f"{asset.media_type}:{group}", {"enabled": True, "weight": 50}
+            )
+            if not isinstance(rule, dict) or not rule.get("enabled", True):
                 continue
-            weight = int(rule.get("weight", 50))
+            try:
+                weight = int(rule.get("weight", 50))
+            except (TypeError, ValueError):
+                weight = 0
             if weight <= 0:
                 continue
             raw_score = score_asset(keywords, asset)
-            ranked.append(((raw_score + 0.001) * weight / 100.0, raw_score, asset))
-        if not ranked:
-            fallback = "image" if preferred == "video" else "video"
-            for asset in available:
-                if asset.media_type != fallback:
-                    continue
-                group = keyword_for_asset(asset)
-                rule = keyword_rules.get(f"{asset.media_type}:{group}", {"enabled": True, "weight": 50})
-                if not rule.get("enabled", True):
-                    continue
-                weight = int(rule.get("weight", 50))
-                if weight <= 0:
-                    continue
-                raw_score = score_asset(keywords, asset)
-                ranked.append(((raw_score + 0.001) * weight / 100.0, raw_score, asset))
-        ranked.sort(key=lambda row: (-row[0], -row[1], row[2].relative_path.casefold()))
-        if ranked:
-            _weighted_score, _raw_score, chosen = ranked[0]
-            available.remove(chosen)
-            plan.append(VisualPlanItem(
-                cue_index=cue.index,
-                start=cue.start,
-                duration=cue.duration,
-                narration=context_text,
-                keywords=keywords,
-                asset_id=chosen.asset_id,
-                asset_path=chosen.path,
-                media_type=chosen.media_type,
-                match_score=_raw_score,
+            ranked.append((
+                uses.get(asset.asset_id, 0),
+                -(raw_score + 0.001) * min(weight, 100) / 100.0,
+                -raw_score, rng.random(), asset.relative_path.casefold(), asset,
             ))
-        else:
-            plan.append(VisualPlanItem(
-                cue_index=cue.index,
-                start=cue.start,
-                duration=cue.duration,
-                narration=context_text,
-                keywords=keywords,
-                asset_id=None,
-                asset_path=None,
-                media_type=None,
-                match_score=0.0,
-            ))
+        ranked.sort(key=lambda row: row[:-1])
+        chosen = ranked[0][-1] if ranked else None
+        if chosen:
+            uses[chosen.asset_id] = uses.get(chosen.asset_id, 0) + 1
+        plan.append(VisualPlanItem(
+            cue_index=overlapping[0].index if overlapping else slot_index + 1,
+            start=cursor, duration=slot_duration, narration=context_text, keywords=keywords,
+            asset_id=chosen.asset_id if chosen else None,
+            asset_path=chosen.path if chosen else None,
+            media_type=chosen.media_type if chosen else media_type,
+            match_score=score_asset(keywords, chosen) if chosen else 0.0,
+        ))
+        cursor = slot_end
     return plan
+
+
+def validate_production_readiness(
+    project_root, project, assets, cues, preferences, *, keyword_rules=None, plan=None
+):
+    """Report actionable production preflight errors and warnings without mutation."""
+    errors, warnings = [], []
+    try:
+        preferences.validate()
+    except ValueError as exc:
+        errors.append(str(exc))
+    root = Path(project_root).expanduser()
+    if not root.is_dir():
+        errors.append("The selected project folder does not exist.")
+    if not isinstance(project, dict) or not isinstance(project.get("timeline"), dict):
+        errors.append("The HyperFame project or native timeline is invalid.")
+    asset_list, cue_list = list(assets), list(cues)
+    if not cue_list:
+        errors.append("Narration transcript or timed cues are missing.")
+    elif any(
+        not isfinite(cue.start) or not isfinite(cue.end)
+        or cue.start < 0 or cue.end <= cue.start for cue in cue_list
+    ):
+        errors.append("Narration contains invalid cue timing.")
+    if not any(asset.media_type in {"image", "video"} for asset in asset_list):
+        errors.append("Scan and select at least one image or video asset.")
+    if preferences.narration_asset_id:
+        narration = next((a for a in asset_list if a.asset_id == preferences.narration_asset_id), None)
+        if narration is None or narration.media_type != "audio":
+            errors.append("The selected narration audio is missing from the scanned library.")
+    else:
+        warnings.append("No narration audio is selected; the plan will use transcript timing only.")
+    if preferences.intro_mode == "automatic" and preferences.intro_asset_id:
+        intro = next((a for a in asset_list if a.asset_id == preferences.intro_asset_id), None)
+        if intro is None or intro.media_type != "video":
+            errors.append("The selected intro must be an available video asset.")
+    if preferences.music_enabled:
+        music = next((a for a in asset_list if a.asset_id == preferences.music_asset_id), None)
+        if music is None or music.media_type != "audio":
+            errors.append("Background music is enabled, but no valid music audio is selected.")
+    if keyword_rules is not None and not any(
+        isinstance(rule, dict) and rule.get("enabled", True) and int(rule.get("weight", 0)) > 0
+        for rule in keyword_rules.values()
+    ):
+        errors.append("Enable at least one keyword group with a weight above zero.")
+    output = Path(preferences.output_folder.strip() or "exports").expanduser()
+    if not output.is_absolute():
+        output = root / output
+    if output.exists() and not output.is_dir():
+        errors.append("The configured output path exists but is not a folder.")
+    elif not output.exists() and not output.parent.is_dir():
+        warnings.append("The output folder will need to be created by the render/export service.")
+    if plan is not None:
+        unfilled = sum(1 for item in plan if not item.get("asset_id"))
+        if unfilled:
+            warnings.append(
+                f"{unfilled} visual slot(s) have no eligible media. Add assets or increase the repeat limit."
+            )
+    return {"ready": not errors, "errors": errors, "warnings": warnings}
 
 
 def build_timeline(
@@ -119,6 +284,7 @@ def build_timeline(
     keyword_rules: dict | None = None,
     supporting_placements: list[dict] | None = None,
     narration_sections: list[dict] | None = None,
+    persist: bool = True,
 ) -> tuple[list[dict], TimelineDocument]:
     """Replace only C Builder-generated clips; preserve unrelated timeline work."""
     preferences.validate()
