@@ -334,13 +334,16 @@ def import_user_sound_to_mine(source_file: str | Path) -> dict[str, Any]:
     target = folder / f"{digest}.wav"
     sidecar = folder / f"{digest}.json"
     _write_once(target, payload)
-    if sidecar.is_file() and not sidecar.is_symlink():
+    if sidecar.is_symlink():
+        raise CreativeAssetError("Symbolic-link Mine metadata is not accepted.")
+    if sidecar.is_file():
         try:
             existing = json.loads(sidecar.read_text(encoding="utf-8"))
-            if existing.get("sha256") == digest:
+            if isinstance(existing, dict) and existing.get("sha256") == digest:
                 return {**existing, "path": str(target)}
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError):
             pass
+        sidecar.unlink()
     record = {
         "id": "mine-" + digest[:24],
         "name": source.stem,
@@ -372,7 +375,8 @@ def list_mine_sounds() -> list[dict[str, Any]]:
         record = {}
         if sidecar.is_file() and not sidecar.is_symlink():
             try:
-                record = json.loads(sidecar.read_text(encoding="utf-8"))
+                loaded = json.loads(sidecar.read_text(encoding="utf-8"))
+                record = loaded if isinstance(loaded, dict) else {}
             except (OSError, ValueError):
                 record = {}
         if record.get("sha256") not in {None, digest}:
