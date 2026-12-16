@@ -1,0 +1,703 @@
+"""Project-owned asset materialization and non-destructive effect operations."""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import shutil
+import struct
+import tempfile
+import wave
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+import uuid
+
+from hyperfame.core.settings import application_data_dir
+from hyperfame.core.timeline import TimelineClip, TimelineDocument, TimelineTrack
+
+from .catalog import build_catalogue, source_root
+
+
+class CreativeAssetError(ValueError):
+    """A creative asset cannot be safely imported or applied."""
+
+
+class ColorGradingRecipeUnavailable(CreativeAssetError):
+    """A named preset is visible but its source-verified recipe is not available."""
+
+
+ADJUST_BOUNDS = {
+    "temperature": (2000.0, 11000.0),
+    "exposure": (-3.0, 3.0),
+    "tint": (-100.0, 100.0),
+    "saturation": (-100.0, 100.0),
+    "brightness": (-100.0, 100.0),
+    "contrast": (-100.0, 100.0),
+    "highlights": (-100.0, 100.0),
+    "shadows": (-100.0, 100.0),
+    "whites": (-100.0, 100.0),
+    "blacks": (-100.0, 100.0),
+    "sharpen": (0.0, 100.0),
+    "fade": (0.0, 100.0),
+    "vignette": (0.0, 100.0),
+}
+
+
+def _open_project(context) -> tuple[Path, dict[str, Any]]:
+    if context is None or not getattr(context, "is_open", False):
+        raise CreativeAssetError("Open a HyperFame project first.")
+    root = Path(context.root).expanduser().resolve(strict=True)
+    document = context.document
+    if not isinstance(document, dict):
+        raise CreativeAssetError("The active project document is unavailable.")
+    return root, deepcopy(document)
+
+
+def _safe_project_target(root: Path, relative: str) -> Path:
+    candidate = (root / relative).absolute()
+    if not candidate.is_relative_to(root):
+        raise CreativeAssetError("Asset path escapes the active project.")
+    parent = candidate.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    resolved_parent = parent.resolve(strict=True)
+    if not resolved_parent.is_relative_to(root):
+        raise CreativeAssetError("Asset directory resolves outside the active project.")
+    cursor = parent
+    while cursor != root:
+        if cursor.is_symlink():
+            raise CreativeAssetError("Project asset directories cannot be symbolic links.")
+        cursor = cursor.parent
+    if candidate.exists() or candidate.is_symlink():
+        if candidate.is_symlink() or not candidate.is_file():
+            raise CreativeAssetError("Refusing to replace a non-regular project asset.")
+    return candidate
+
+
+def _write_once(path: Path, payload: bytes) -> Path:
+    if not payload:
+        raise CreativeAssetError("Refusing to write an empty creative asset.")
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        if path.is_symlink() or not path.is_file() or path.read_bytes() != payload:
+            raise CreativeAssetError(f"Existing project asset differs; refusing to overwrite: {path.name}")
+        return path
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except BaseException:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def _sha256(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _asset_record(
+    document: dict[str, Any],
+    root: Path,
+    *,
+    asset_id: str,
+    path: Path,
+    media_type: str,
+    creative_asset: dict[str, Any],
+    duration: float | None = None,
+    width: int | None = None,
+    height: int | None = None,
+) -> dict[str, Any]:
+    assets = document.setdefault("assets", [])
+    if not isinstance(assets, list):
+        raise CreativeAssetError("Project assets must be a list.")
+    relative = path.resolve(strict=True).relative_to(root).as_posix()
+    record = {
+        "asset_id": asset_id,
+        "path": str(path.resolve(strict=True)),
+        "relative_path": relative,
+        "filename": path.name,
+        "media_type": media_type,
+        "extension": path.suffix.lower(),
+        "size_bytes": path.stat().st_size,
+        "sha256": _sha256(path.read_bytes()),
+        "creative_asset": creative_asset,
+    }
+    if duration is not None:
+        record["duration"] = float(duration)
+    if width is not None:
+        record["width"] = int(width)
+    if height is not None:
+        record["height"] = int(height)
+    existing = next((item for item in assets if isinstance(item, dict) and item.get("asset_id") == asset_id), None)
+    if existing is not None:
+        if existing.get("sha256") != record["sha256"] or existing.get("relative_path") != relative:
+            raise CreativeAssetError(f"Project already contains a different asset with ID {asset_id}.")
+        return existing
+    assets.append(record)
+    return record
+
+
+def _timeline(document: dict[str, Any]) -> TimelineDocument:
+    return TimelineDocument.from_dict(document.get("timeline", {}) or {})
+
+
+def _track(timeline: TimelineDocument, kind: str, name: str, requested: str | None = None) -> TimelineTrack:
+    if requested:
+        found = next((item for item in timeline.tracks if item.track_id == requested), None)
+        if found is None or found.kind != kind or found.locked:
+            raise CreativeAssetError(f"Select an unlocked {kind} track.")
+        return found
+    found = next((item for item in sorted(timeline.tracks, key=lambda value: value.order, reverse=True)
+                  if item.kind == kind and not item.locked), None)
+    if found is not None:
+        return found
+    found = TimelineTrack(name=name, kind=kind, order=len(timeline.tracks))
+    timeline.tracks.append(found)
+    return found
+
+
+def _commit(context, root: Path, document: dict[str, Any], timeline: TimelineDocument | None = None) -> None:
+    if timeline is not None:
+        document["timeline"] = timeline.to_dict()
+    context.replace_document(document, persist=True)
+
+
+def _builtin_sound_bytes(sound: dict[str, Any]) -> bytes:
+    if sound["kind"] == "bundled":
+        source = source_root() / sound["source_path"]
+        if not source.is_file() or source.is_symlink():
+            raise CreativeAssetError(f"Bundled sound is missing: {sound['name']}")
+        payload = source.read_bytes()
+        expected = sound.get("wav_sha256")
+        if expected and _sha256(payload) != expected:
+            raise CreativeAssetError(f"Bundled sound hash mismatch: {sound['name']}")
+        return payload
+
+    voice_by_id = {
+        "sfx.whoosh": "Whoosh",
+        "sfx.impact": "Impact",
+        "sfx.click": "Click",
+        "sfx.pop": "Pop",
+        "sfx.chime": "Chime",
+        "sfx.riser": "Riser",
+    }
+    voice = voice_by_id.get(sound["id"])
+    if voice is None:
+        raise CreativeAssetError("Unknown synthesized sound ID.")
+    return _synthesize_wav(voice, int(sound["duration_ms"]))
+
+
+def _synthesize_wav(voice: str, duration_ms: int) -> bytes:
+    """Bit-compatible port of the upstream deterministic 48 kHz mono SFX generator."""
+    rate = 48000
+    samples = rate * duration_ms // 1000
+    data_length = samples * 2
+    output = bytearray()
+    output.extend(b"RIFF")
+    output.extend(struct.pack("<I", 36 + data_length))
+    output.extend(b"WAVEfmt ")
+    output.extend(struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16))
+    output.extend(b"data")
+    output.extend(struct.pack("<I", data_length))
+
+    rng = 0x6D2B79F5
+    low = 0.0
+    tau = math.tau
+    for index in range(samples):
+        t = index / rate
+        x = index / max(1, samples)
+        rng ^= (rng << 13) & 0xFFFFFFFF
+        rng ^= rng >> 17
+        rng ^= (rng << 5) & 0xFFFFFFFF
+        rng &= 0xFFFFFFFF
+        noise = (rng / 0xFFFFFFFF) * 2.0 - 1.0
+        low = 0.94 * low + 0.06 * noise
+        band = noise - low
+        if voice == "Whoosh":
+            value = (0.58 * band + 0.42 * low) * math.sin(math.pi * x) ** 2
+        elif voice == "Impact":
+            value = 0.78 * math.sin(tau * (48.0 * t + 7.0 * (1.0 - math.exp(-9.0 * t)))) * math.exp(-7.0 * t) + 0.22 * noise * math.exp(-40.0 * t)
+        elif voice == "Click":
+            value = (0.5 * noise + 0.5 * math.sin(tau * 1800.0 * t)) * math.exp(-65.0 * t)
+        elif voice == "Pop":
+            value = math.sin(tau * (190.0 * t + 3.0 * (1.0 - math.exp(-30.0 * t)))) * math.exp(-20.0 * t)
+        elif voice == "Chime":
+            value = (math.sin(tau * 660.0 * t) + 0.42 * math.sin(tau * 990.0 * t) + 0.18 * math.sin(tau * 1320.0 * t)) * 0.55 * math.exp(-4.2 * t)
+        elif voice == "Riser":
+            value = (0.44 * band + 0.38 * low + 0.18 * math.sin(tau * (180.0 * t + 340.0 * t * t))) * x ** 2
+        else:
+            raise CreativeAssetError(f"Unsupported synthesized sound voice: {voice}")
+        envelope = min(1.0, max(0.0, t / 0.004)) * min(1.0, max(0.0, (1.0 - x) / 0.08))
+        sample = max(-32768, min(32767, int(math.floor(value * envelope * 0.76 * 32767.0 + 0.5))
+                                  if value >= 0 else int(math.ceil(value * envelope * 0.76 * 32767.0 - 0.5))))
+        output.extend(struct.pack("<h", sample))
+    return bytes(output)
+
+
+def add_builtin_sound_to_timeline(
+    context,
+    sound_id: str,
+    *,
+    start: float | None = None,
+    track_id: str | None = None,
+) -> str:
+    catalogue = build_catalogue()
+    sound = next((item for item in catalogue["sounds"] if item["id"] == sound_id), None)
+    if sound is None:
+        raise CreativeAssetError(f"Unknown built-in sound: {sound_id}")
+    root, document = _open_project(context)
+    payload = _builtin_sound_bytes(sound)
+    filename = sound_id.replace(".", "-") + ".wav"
+    target = _safe_project_target(root, f"audio/sfx/{filename}")
+    _write_once(target, payload)
+    asset_id = "creative-sfx-" + sound_id.replace(".", "-")
+    _asset_record(
+        document, root, asset_id=asset_id, path=target, media_type="audio",
+        duration=sound["duration_seconds"],
+        creative_asset={
+            "kind": "sound", "id": sound_id, "name": sound["name"],
+            "category": sound["category"], "license": "CC0-1.0",
+            "source_repository": catalogue["source_repository"],
+            "source_path": sound["source_path"], "sha256": _sha256(payload),
+        },
+    )
+    timeline = _timeline(document)
+    lane = _track(timeline, "audio", "Sound Effects", track_id)
+    clip_start = timeline.duration if start is None else float(start)
+    if not math.isfinite(clip_start) or clip_start < 0:
+        raise CreativeAssetError("Sound placement time must be a non-negative finite number.")
+    clip = TimelineClip(
+        asset_id=asset_id, track_id=lane.track_id, start=clip_start,
+        duration=float(sound["duration_seconds"]), kind="audio",
+        volume=float(sound["default_gain"]), label=sound["name"],
+        properties={"creative_asset_id": sound_id, "license": "CC0-1.0"},
+    )
+    timeline.clips.append(clip)
+    timeline.duration = max(timeline.duration, clip.end)
+    _commit(context, root, document, timeline)
+    return clip.clip_id
+
+
+def import_user_sound_to_mine(source_file: str | Path) -> dict[str, Any]:
+    """Copy a user-owned WAV into the offline Mine library without claiming a license."""
+    source = Path(source_file).expanduser().resolve(strict=True)
+    if not source.is_file() or source.suffix.lower() != ".wav" or source.is_symlink():
+        raise CreativeAssetError("Mine currently accepts regular WAV files only.")
+    try:
+        with wave.open(str(source), "rb") as audio:
+            frames = audio.getnframes()
+            rate = audio.getframerate()
+            if frames <= 0 or rate <= 0:
+                raise CreativeAssetError("The WAV file has no usable audio frames.")
+            duration = frames / rate
+    except (wave.Error, OSError) as exc:
+        raise CreativeAssetError(f"Unable to read WAV metadata: {exc}") from exc
+    payload = source.read_bytes()
+    digest = _sha256(payload)
+    folder = application_data_dir() / "creative-assets" / "mine"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{digest}.wav"
+    _write_once(target, payload)
+    return {
+        "id": "mine-" + digest[:24],
+        "name": source.stem,
+        "path": str(target),
+        "duration": duration,
+        "sha256": digest,
+        "license": "user-provided; not verified by HyperFame",
+    }
+
+
+def list_mine_sounds() -> list[dict[str, Any]]:
+    folder = application_data_dir() / "creative-assets" / "mine"
+    if not folder.is_dir():
+        return []
+    result = []
+    for path in sorted(folder.glob("*.wav")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            with wave.open(str(path), "rb") as audio:
+                duration = audio.getnframes() / audio.getframerate()
+        except (wave.Error, OSError, ZeroDivisionError):
+            continue
+        digest = _sha256(path.read_bytes())
+        result.append({
+            "id": "mine-" + digest[:24], "name": path.stem,
+            "path": str(path), "duration": duration, "sha256": digest,
+            "license": "user-provided; not verified by HyperFame",
+        })
+    return result
+
+
+def add_mine_sound_to_timeline(
+    context,
+    sound_id: str,
+    *,
+    start: float | None = None,
+    track_id: str | None = None,
+) -> str:
+    sound = next((item for item in list_mine_sounds() if item["id"] == sound_id), None)
+    if sound is None:
+        raise CreativeAssetError(f"Mine sound is no longer available: {sound_id}")
+    root, document = _open_project(context)
+    payload = Path(sound["path"]).read_bytes()
+    relative = f"audio/sfx/mine/{sound['sha256']}.wav"
+    target = _safe_project_target(root, relative)
+    _write_once(target, payload)
+    asset_id = "creative-" + sound_id
+    _asset_record(
+        document, root, asset_id=asset_id, path=target, media_type="audio",
+        duration=sound["duration"],
+        creative_asset={
+            "kind": "user-sound", "id": sound_id, "name": sound["name"],
+            "license": sound["license"], "sha256": sound["sha256"],
+        },
+    )
+    timeline = _timeline(document)
+    lane = _track(timeline, "audio", "Sound Effects", track_id)
+    clip_start = timeline.duration if start is None else float(start)
+    if not math.isfinite(clip_start) or clip_start < 0:
+        raise CreativeAssetError("Sound placement time must be a non-negative finite number.")
+    clip = TimelineClip(
+        asset_id=asset_id, track_id=lane.track_id, start=clip_start,
+        duration=float(sound["duration"]), kind="audio", volume=1.0,
+        label=sound["name"],
+        properties={"creative_asset_id": sound_id, "license": sound["license"]},
+    )
+    timeline.clips.append(clip)
+    timeline.duration = max(timeline.duration, clip.end)
+    _commit(context, root, document, timeline)
+    return clip.clip_id
+
+
+def add_overlay_to_timeline(
+    context,
+    overlay_id: str,
+    *,
+    start: float | None = None,
+    duration: float = 5.0,
+    track_id: str | None = None,
+) -> str:
+    catalogue = build_catalogue()
+    overlay = next((item for item in catalogue["overlays"] if item["id"] == overlay_id), None)
+    if overlay is None:
+        raise CreativeAssetError(f"Unknown overlay asset: {overlay_id}")
+    root, document = _open_project(context)
+    source = source_root() / overlay["source_path"]
+    if not source.is_file() or source.is_symlink():
+        raise CreativeAssetError(f"Overlay PNG is missing: {overlay_id}")
+    payload = source.read_bytes()
+    target = _safe_project_target(root, f"overlay-assets/{overlay_id}.png")
+    _write_once(target, payload)
+    asset_id = "creative-overlay-" + overlay_id
+    _asset_record(
+        document, root, asset_id=asset_id, path=target, media_type="image",
+        width=int(overlay["width"]), height=int(overlay["height"]),
+        creative_asset={
+            "kind": "overlay", "id": overlay_id, "name": overlay["name"],
+            "category": overlay["category"], "license": overlay["license"],
+            "origin": overlay.get("origin", ""),
+            "source_path": overlay["source_path"], "sha256": _sha256(payload),
+        },
+    )
+    timeline = _timeline(document)
+    lane = _track(timeline, "image", "Overlays", track_id)
+    clip_start = timeline.duration if start is None else float(start)
+    clip_duration = float(duration)
+    if not math.isfinite(clip_start) or clip_start < 0 or not math.isfinite(clip_duration) or clip_duration <= 0:
+        raise CreativeAssetError("Overlay start and duration must be valid positive timeline values.")
+    clip = TimelineClip(
+        asset_id=asset_id, track_id=lane.track_id, start=clip_start,
+        duration=clip_duration, kind="image", opacity=1.0,
+        label=overlay["name"], properties={"creative_asset_id": overlay_id, "overlay": True},
+    )
+    timeline.clips.append(clip)
+    timeline.duration = max(timeline.duration, clip.end)
+    _commit(context, root, document, timeline)
+    return clip.clip_id
+
+
+def add_font_to_project(context, family: str) -> list[str]:
+    catalogue = build_catalogue()
+    font = next((item for item in catalogue["fonts"] if item["family"] == family), None)
+    if font is None:
+        raise CreativeAssetError(f"Unknown bundled font family: {family}")
+    root, document = _open_project(context)
+    source = source_root()
+    assets = []
+    for face in font["files"]:
+        source_path = source / face["path"]
+        if not source_path.is_file() or source_path.is_symlink():
+            raise CreativeAssetError(f"Bundled font file is missing: {face['file']}")
+        payload = source_path.read_bytes()
+        target = _safe_project_target(root, f"fonts/{face['file']}")
+        _write_once(target, payload)
+        asset_id = f'creative-font-{font["id"].replace(".", "-")}-{face["file"].replace(".", "-")}'
+        _asset_record(
+            document, root, asset_id=asset_id, path=target, media_type="font",
+            creative_asset={
+                "kind": "font", "family": family, "file": face["file"],
+                "weight": face["weight"], "italic": face["italic"],
+                "license": font["license"], "license_path": font["license_path"],
+                "gpu_portable": True, "sha256": _sha256(payload),
+            },
+        )
+        assets.append(asset_id)
+
+    license_source = source / font["license_path"]
+    if not license_source.is_file() or license_source.is_symlink():
+        raise CreativeAssetError(f"Font license notice is missing for {family}.")
+    license_target = _safe_project_target(root, f"fonts/licenses/{font['license']}")
+    _write_once(license_target, license_source.read_bytes())
+
+    metadata = document.setdefault("metadata", {})
+    creative = metadata.setdefault("creative_assets", {})
+    installed = creative.setdefault("fonts", {})
+    installed[family] = {
+        "asset_ids": assets,
+        "files": [face["file"] for face in font["files"]],
+        "license": font["license"],
+        "license_path": f"fonts/licenses/{font['license']}",
+        "gpu_portable": True,
+    }
+    _commit(context, root, document)
+    return assets
+
+
+def add_text_preset_to_project(context, preset_id: str) -> str:
+    catalogue = build_catalogue()
+    preset = next((item for item in catalogue["text_presets"] if item["id"] == preset_id), None)
+    if preset is None:
+        raise CreativeAssetError(f"Unknown text preset: {preset_id}")
+    root, document = _open_project(context)
+    source = source_root() / preset["source_path"]
+    if not source.is_file() or source.is_symlink():
+        raise CreativeAssetError(f"Text preset definition is missing: {preset_id}")
+    slug = "".join(character if character.isalnum() or character in "-_" else "-" for character in preset_id)
+    relative = f"presets/text/{slug}.toml"
+    target = _safe_project_target(root, relative)
+    _write_once(target, source.read_bytes())
+    metadata = document.setdefault("metadata", {})
+    creative = metadata.setdefault("creative_assets", {})
+    saved = creative.setdefault("text_presets", {})
+    saved[preset_id] = {
+        "name": preset["name"], "path": relative,
+        "source_path": preset["source_path"], "license": "AGPL-3.0-or-later",
+    }
+    _commit(context, root, document)
+    return relative
+
+
+def _color_grade_ids(catalogue: dict[str, Any]) -> set[str]:
+    return {item["id"] for item in catalogue["cinematic_luts"]} | {
+        "concat.adjust",
+    }
+
+
+def _validate_adjust(params: dict[str, Any]) -> dict[str, float]:
+    if not isinstance(params, dict) or len(params) > len(ADJUST_BOUNDS):
+        raise CreativeAssetError("Color grading adjustment parameters must be an object with supported fields.")
+    result: dict[str, float] = {}
+    for name, value in params.items():
+        bounds = ADJUST_BOUNDS.get(name)
+        if bounds is None or type(value) not in (int, float) or not math.isfinite(float(value)):
+            raise CreativeAssetError(f"Unsupported or invalid color grading parameter: {name}")
+        number = float(value)
+        if not bounds[0] <= number <= bounds[1]:
+            raise CreativeAssetError(f"Color grading parameter {name} must be in {bounds}.")
+        result[name] = number
+    return result
+
+
+def apply_color_grading_recipe(
+    context,
+    recipe: dict[str, Any],
+    *,
+    clip_ids: list[str] | None = None,
+    include_images: bool = True,
+    include_video: bool = True,
+) -> list[str]:
+    """Apply an explicit native Adjust + LUT recipe to image/video clips.
+
+    The native effect chain is preserved. Existing manual concat.adjust stages
+    are not overwritten; the preset-owned stages are tracked separately so
+    clearing a preset does not erase manual grading.
+    """
+    if not isinstance(recipe, dict):
+        raise CreativeAssetError("Color grading recipe must be an object.")
+    if not include_images and not include_video:
+        raise CreativeAssetError("Select Images, Video Clips, or both.")
+    catalogue = build_catalogue()
+    lut_rows = {item["id"]: item for item in catalogue["cinematic_luts"]}
+    adjust = _validate_adjust(recipe.get("adjust", {}))
+    lut_id = recipe.get("lut_id")
+    stages: list[dict[str, Any]] = []
+    if adjust:
+        stages.append({"id": "concat.adjust", "params": adjust, "enabled": True})
+    if lut_id:
+        lut = lut_rows.get(lut_id)
+        if lut is None:
+            raise CreativeAssetError(f"Unknown cinematic LUT: {lut_id}")
+        intensity = recipe.get("lut_intensity", 75.0)
+        if type(intensity) not in (int, float) or not math.isfinite(float(intensity)) or not 0 <= float(intensity) <= 100:
+            raise CreativeAssetError("LUT intensity must be between 0 and 100.")
+        stages.append({"id": lut_id, "params": {"intensity": float(intensity)}, "enabled": True})
+        source = source_root() / lut["source_path"]
+        if not source.is_file() or source.is_symlink():
+            raise CreativeAssetError(f"Cinematic LUT file is missing: {lut['file']}")
+        payload = source.read_bytes()
+        root, document = _open_project(context)
+        lut_target = _safe_project_target(root, f"color-grading/luts/{lut['file']}")
+        _write_once(lut_target, payload)
+        _asset_record(
+            document, root, asset_id="creative-" + lut_id.replace(".", "-"),
+            path=lut_target, media_type="lut",
+            creative_asset={
+                "kind": "cinematic-lut", "id": lut_id, "name": lut["name"],
+                "license": lut["license"], "sha256": _sha256(payload),
+                "source_path": lut["source_path"],
+            },
+        )
+    else:
+        root, document = _open_project(context)
+    if not stages:
+        raise CreativeAssetError("A color grading recipe needs an Adjust stage, a LUT stage, or both.")
+
+    order = recipe.get("order")
+    if order is not None:
+        expected = (["adjust"] if adjust else []) + (["lut"] if lut_id else [])
+        if not isinstance(order, list) or set(order) != set(expected) or len(order) != len(expected):
+            raise CreativeAssetError("Recipe order must contain each present stage exactly once.")
+        stage_map = {"adjust": stages[0] if adjust else None, "lut": stages[-1] if lut_id else None}
+        stages = [stage_map[key] for key in order]
+
+    timeline = _timeline(document)
+    wanted = set(clip_ids or [])
+    applied = []
+    for clip in timeline.clips:
+        if wanted and clip.clip_id not in wanted:
+            continue
+        if clip.kind == "image" and not include_images:
+            continue
+        if clip.kind == "video" and not include_video:
+            continue
+        if clip.kind not in {"image", "video"}:
+            continue
+        properties = deepcopy(clip.properties or {})
+        if not isinstance(properties, dict):
+            raise CreativeAssetError(f"Clip {clip.clip_id} has invalid properties.")
+        effects = properties.get("videoEffects", [])
+        if not isinstance(effects, list):
+            raise CreativeAssetError(f"Clip {clip.clip_id} has an invalid effect chain.")
+        previous = properties.get("creative_color_grading", {})
+        old_stages = previous.get("stages", []) if isinstance(previous, dict) else []
+        effects = list(effects)
+        for old in old_stages if isinstance(old_stages, list) else []:
+            for index in range(len(effects) - 1, -1, -1):
+                if effects[index] == old:
+                    effects.pop(index)
+                    break
+        effects.extend(deepcopy(stages))
+        properties["videoEffects"] = effects
+        properties["creative_color_grading"] = {
+            "recipe_id": str(recipe.get("id") or "custom"),
+            "name": str(recipe.get("name") or "Custom Color Grade"),
+            "stages": deepcopy(stages),
+            "order": [stage["id"] for stage in stages],
+        }
+        clip.properties = properties
+        applied.append(clip.clip_id)
+    if wanted and len(applied) != len(wanted):
+        missing = wanted - set(applied)
+        raise CreativeAssetError("Some selected clips are not eligible image/video targets: " + ", ".join(sorted(missing)))
+    if not applied:
+        raise CreativeAssetError("No eligible image or video clips were selected.")
+    _commit(context, root, document, timeline)
+    return applied
+
+
+def apply_named_color_grading_preset(
+    context,
+    preset_id: str,
+    *,
+    clip_ids: list[str] | None = None,
+    include_images: bool = True,
+    include_video: bool = True,
+) -> list[str]:
+    catalogue = build_catalogue()
+    preset = next((item for item in catalogue["color_grading_presets"] if item["id"] == preset_id), None)
+    if preset is None:
+        raise CreativeAssetError(f"Unknown Color Grading Preset: {preset_id}")
+    if not preset.get("recipe"):
+        raise ColorGradingRecipeUnavailable(
+            f"{preset['name']} is visible in the source UI, but its exact LUT/filter recipe "
+            "was not present in the pinned source definitions. No values were guessed."
+        )
+    return apply_color_grading_recipe(
+        context, preset["recipe"], clip_ids=clip_ids,
+        include_images=include_images, include_video=include_video,
+    )
+
+
+def clear_color_grading(context, clip_ids: list[str] | None = None) -> list[str]:
+    """Remove only preset-owned stages; preserve independent manual Adjust stages."""
+    root, document = _open_project(context)
+    timeline = _timeline(document)
+    wanted = set(clip_ids or [])
+    cleared = []
+    for clip in timeline.clips:
+        if wanted and clip.clip_id not in wanted:
+            continue
+        properties = deepcopy(clip.properties or {})
+        if not isinstance(properties, dict):
+            continue
+        previous = properties.get("creative_color_grading")
+        if not isinstance(previous, dict):
+            continue
+        effects = list(properties.get("videoEffects", []))
+        for old in previous.get("stages", []):
+            for index in range(len(effects) - 1, -1, -1):
+                if effects[index] == old:
+                    effects.pop(index)
+                    break
+        properties["videoEffects"] = effects
+        properties.pop("creative_color_grading", None)
+        clip.properties = properties
+        cleared.append(clip.clip_id)
+    if not cleared:
+        return []
+    _commit(context, root, document, timeline)
+    return cleared
+
+
+def write_asset_manifest(destination: str | Path | None = None) -> Path:
+    """Write the SHA-256 inventory to AppData or an explicitly chosen file."""
+    from .catalog import build_asset_manifest
+
+    target = Path(destination).expanduser() if destination else (
+        application_data_dir() / "creative-assets" / "asset-manifest.json"
+    )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(build_asset_manifest(), indent=2, ensure_ascii=False).encode("utf-8")
+    fd, temporary = tempfile.mkstemp(prefix="asset-manifest-", suffix=".tmp", dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, target)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+    return target
