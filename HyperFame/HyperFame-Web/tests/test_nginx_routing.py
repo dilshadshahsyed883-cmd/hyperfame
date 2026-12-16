@@ -71,6 +71,9 @@ class HyperFameNginxRoutingTests(unittest.TestCase):
         self.assertIn("EXISTING_SITE_HTTP_CHANGED", self.script)
         self.assertIn("openssl x509", self.script)
         self.assertIn("--resolve", self.script)
+        self.assertIn("wait_for_https || fail \"HYPERFAME_HTTPS_HEALTH_FAILED\"", self.script)
+        self.assertIn("for attempt in {1..15}; do", self.script)
+        self.assertIn("graceful", self.script)
 
     def test_mutations_are_concat_nginx_only(self):
         for required in ("/etc/nginx/sites-available/hyperfame-web.conf",
