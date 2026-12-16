@@ -305,16 +305,20 @@ def build_catalogue() -> dict[str, Any]:
     }
 
 
-@lru_cache(maxsize=256)
 def resolve_gpu_font_family(family: str) -> str | None:
+    if not isinstance(family, str) or len(family) > 256:
+        return None
+    return _resolve_gpu_font_family_cached(family)
+
+
+@lru_cache(maxsize=256)
+def _resolve_gpu_font_family_cached(family: str) -> str | None:
     """Resolve only documented bundled faces and upstream aliases.
 
     Cabinet Grotesk is the legacy Concat TextStyle default and resolves to
     the worker's documented Hanken Grotesk default. Unknown custom families
     are rejected rather than silently substituted.
     """
-    if not isinstance(family, str) or len(family) > 256:
-        return None
     normalized = family.strip().strip('"').strip("'").strip().casefold()
     if not normalized:
         return None
