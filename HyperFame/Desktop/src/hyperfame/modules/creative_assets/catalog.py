@@ -80,8 +80,15 @@ def _source_revision(root: Path) -> str | None:
 def _rust_sound_rows(root: Path) -> list[dict[str, Any]]:
     source = (root / "upstream/src/crates/concat-api/src/sfx_catalogue.rs").read_text(encoding="utf-8")
     manifest_path = root / "upstream/src/crates/concat-api/src/sfx_assets/manifest.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise AssetSourceUnavailable("The upstream sound-effect manifest is missing or unsafe.")
     manifest = _read_json(manifest_path)
+    if not isinstance(manifest, list) or len(manifest) != 50:
+        raise AssetSourceUnavailable("Expected 50 bundled WAV source/license records.")
     by_id = {row.get("id"): row for row in manifest if isinstance(row, dict)}
+    license_path = root / "upstream/src/crates/concat-api/src/sfx_assets/UPSTREAM-LICENSES.md"
+    if license_path.is_symlink() or not license_path.is_file():
+        raise AssetSourceUnavailable("The upstream sound-effect license notices are missing.")
     rows: list[dict[str, Any]] = []
     header = re.compile(
         r'Sound\{id:"([^"]+)",name:"([^"]+)",category:"([^"]+)",'
@@ -118,9 +125,18 @@ def _rust_sound_rows(root: Path) -> list[dict[str, Any]]:
             record["source_license"] = source_row.get("license")
             if bundled and source_row.get("wav"):
                 record["source_path"] = "upstream/src/crates/concat-api/src/sfx_assets/" + str(source_row["wav"])
+        if bundled:
+            wav_path = root / record["source_path"]
+            if wav_path.is_symlink() or not wav_path.is_file():
+                raise AssetSourceUnavailable(f"Bundled SFX WAV is missing or unsafe: {record['source_path']}")
+            expected_hash = record.get("wav_sha256")
+            if not isinstance(expected_hash, str) or _sha256(wav_path).casefold() != expected_hash.casefold():
+                raise AssetSourceUnavailable(f"Bundled SFX WAV hash mismatch: {ident}")
         rows.append(record)
     if len(rows) != 56:
         raise AssetSourceUnavailable(f"Expected 56 built-in sound entries; found {len(rows)}.")
+    if sum(item["kind"] == "bundled" for item in rows) != 50 or sum(item["kind"] == "synthesized" for item in rows) != 6:
+        raise AssetSourceUnavailable("Expected 50 bundled WAV sounds and 6 deterministic synthesized sounds.")
     return rows
 
 
