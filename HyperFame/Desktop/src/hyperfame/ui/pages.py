@@ -174,7 +174,7 @@ def build_projects_page(navigate, project_context=None) -> QWidget:
         root = project_context.root
         document = project_context.document
         details = QLabel(
-            f"{document.get('title', root.name)}\\n{root}\\n"
+            f"{document.get('title', root.name)}\n{root}\n"
             f"{document.get('settings', {}).get('width', '?')} × "
             f"{document.get('settings', {}).get('height', '?')} · "
             f"{document.get('settings', {}).get('fps', '?')} fps"
@@ -292,7 +292,7 @@ def build_projects_page(navigate, project_context=None) -> QWidget:
             root = root.resolve()
             answer = QMessageBox.question(
                 page, "Move Project to Trash",
-                f"Move '{project['title']}' to recoverable Trash?\\n\\n"
+                f"Move '{project['title']}' to recoverable Trash?\n\n"
                 "The project folder and its media will be preserved in a .hyperfame-trash folder. "
                 "This does not permanently erase project data.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -337,7 +337,7 @@ def build_projects_page(navigate, project_context=None) -> QWidget:
                 table.removeRow(row_index)
                 QMessageBox.information(
                     page, "Project Moved to Trash",
-                    f"Project moved to recoverable Trash:\\n{destination}",
+                    f"Project moved to recoverable Trash:\n{destination}",
                 )
             except (OSError, ValueError, RuntimeError) as exc:
                 if closed_active:
@@ -360,7 +360,7 @@ def build_projects_page(navigate, project_context=None) -> QWidget:
                 return
             answer = QMessageBox.question(
                 page, "Remove Recent Project",
-                f"Remove the missing project entry '{project['title']}' from Recent Projects?\\n"
+                f"Remove the missing project entry '{project['title']}' from Recent Projects?\n"
                 "No files will be deleted.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
@@ -380,18 +380,21 @@ def build_projects_page(navigate, project_context=None) -> QWidget:
             table.item(row_index, 0).setData(Qt.ItemDataRole.UserRole, str(project["path"]))
             actions = QWidget(table)
             action_layout = QHBoxLayout(actions)
-            action_layout.setContentsMargins(5, 2, 5, 2)
-            action_layout.setSpacing(6)
+            action_layout.setContentsMargins(4, 4, 4, 4)
+            action_layout.setSpacing(8)
+            actions.setMinimumHeight(48)
             if project["available"]:
                 rename = QPushButton("Rename")
                 rename.setObjectName("GhostButton")
                 rename.setToolTip("Rename the project title; the folder path stays unchanged.")
+                rename.setFixedSize(76, 34)
                 rename.clicked.connect(
                     lambda checked=False, row=row_index, item=project: rename_project(row, item)
                 )
                 delete = QPushButton("Delete")
                 delete.setObjectName("DangerButton")
                 delete.setToolTip("Move the project folder into recoverable Trash.")
+                delete.setFixedSize(76, 34)
                 delete.clicked.connect(
                     lambda checked=False, row=row_index, item=project: delete_project(row, item)
                 )
@@ -401,6 +404,7 @@ def build_projects_page(navigate, project_context=None) -> QWidget:
                 remove = QPushButton("Remove")
                 remove.setObjectName("GhostButton")
                 remove.setToolTip("Remove this missing location from Recent Projects only.")
+                remove.setFixedSize(76, 34)
                 remove.clicked.connect(
                     lambda checked=False, row=row_index, item=project: remove_missing_project(row, item)
                 )
@@ -410,7 +414,7 @@ def build_projects_page(navigate, project_context=None) -> QWidget:
                 unavailable.setObjectName("Muted")
                 action_layout.addWidget(unavailable)
             table.setCellWidget(row_index, 4, actions)
-            table.setRowHeight(row_index, 42)
+            table.setRowHeight(row_index, 56)
 
         recent.layout_box.addWidget(table)
     else:
