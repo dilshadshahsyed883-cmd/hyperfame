@@ -622,17 +622,20 @@ for line in sys.stdin:
 
 def test_agent_one_registry_and_headless_services_contract():
     from hyperfame.modules.headless_mcp.services import HeadlessServices
-    from hyperfame.modules.headless_mcp.tools import ToolRegistry
+    from hyperfame.modules.headless_mcp.tools import ToolRegistry, register_tools as register_agent_one
 
     services = HeadlessServices(
         projects=None, workspace=None, media=None, revisions=None, logger=None
     )
     services.concat_mcp_command = ["concat-mcp", "headless"]
     registry = ToolRegistry()
-    registered = register_tools(registry, services)
-    assert len(registered) == 44
-    assert set(registry.tools) == set(registered)
-    assert services.capabilities == registered
+    agent_one = register_agent_one(registry, services)
+    agent_three = register_tools(registry, services)
+    assert len(agent_one) == 29
+    assert len(agent_three) == 44
+    assert len(registry.tools) == 73
+    assert set(registry.tools) == set(agent_one) | set(agent_three)
+    assert services.capabilities == agent_one + agent_three
     assert services.providers["export_preview"].available is True
     services.providers["export_preview"].close()
 
