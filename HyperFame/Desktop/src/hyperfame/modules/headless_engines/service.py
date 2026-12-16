@@ -168,14 +168,19 @@ def _preview_status_verified(result: dict[str, Any]) -> dict[str, Any]:
         1 for block in content
         if isinstance(block, dict) and block.get("type") == "image"
     )
-    expected = int(
-        result.get("selectedCount")
-        or result.get("totalFrames")
+    selected = int(result.get("selectedCount") or result.get("totalFrames") or 0)
+    completed = int(
+        result.get("selectedCompletedCount")
         or result.get("completedCount")
         or 0
     )
+    failed = int(result.get("selectedFailedCount") or result.get("failedCount") or 0)
     complete = result.get("complete") is True or result.get("batchComplete") is True
-    if image_count and (complete or (expected > 0 and image_count >= expected)):
+    if selected > 0 and completed >= selected and failed == 0:
+        result["verified"] = True
+        result["verifiedFrameCount"] = completed
+        return result
+    if image_count and (complete or (selected > 0 and image_count >= selected)):
         result["verified"] = True
         result["verifiedFrameCount"] = image_count
         return result

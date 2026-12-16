@@ -531,8 +531,11 @@ for line in sys.stdin:
             payload = {"job": "preview-1", "received": args}
             content = []
         elif name == "preview_frames_status":
-            payload = {**jobs.get(args["job"], {"job": args["job"], "state": "done"}), "complete": True, "selectedCount": 1}
-            content = [] if payload["state"] == "cancelled" else [
+            job_state = jobs.get(args["job"], {"job": args["job"], "state": "done"})
+            if job_state["state"] == "running":
+                job_state["state"] = "done"
+            payload = {**job_state, "complete": True, "selectedCount": 1, "selectedCompletedCount": 1}
+            content = [] if payload["state"] == "cancelled" or args.get("includeFrames") is False else [
                 {"type": "image", "data": "aGVsbG8=", "mimeType": "image/png"}
             ]
         elif name == "preview_frames_resume":
@@ -596,6 +599,10 @@ for line in sys.stdin:
         "preview_frames_status", {"job": "preview-1", "includeFrames": True}, services
     )
     assert batch_status["verified"] is True
+    metadata_status = service.dispatch(
+        "preview_frames_status", {"job": "preview-1", "includeFrames": False}, services
+    )
+    assert metadata_status["verified"] is True
     preview_cancelled = service.dispatch(
         "preview_frames_cancel", {"job": "preview-1"}, services
     )
