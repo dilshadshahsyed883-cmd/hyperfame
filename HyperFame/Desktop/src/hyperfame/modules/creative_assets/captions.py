@@ -691,6 +691,13 @@ def apply_custom_caption_preset(context, preset_id: str, clip_ids: list[str]) ->
     preset = next((item for item in CaptionPresetStore().list() if item.get("id") == preset_id), None)
     if preset is None:
         raise CreativeAssetError(f"Custom caption preset not found: {preset_id}")
+    font_family = preset.get("style", {}).get("fontFamily", "Hanken Grotesk")
+    resolved_family = resolve_gpu_font_family(font_family)
+    if resolved_family is None:
+        raise CreativeAssetError(
+            f"Custom caption preset font '{font_family}' is not in the portable bundled font set."
+        )
+    add_font_to_project(context, resolved_family)
     root, document = _open_project(context)
     timeline = _timeline(document)
     wanted = set(clip_ids)
@@ -705,6 +712,7 @@ def apply_custom_caption_preset(context, preset_id: str, clip_ids: list[str]) ->
         if not isinstance(current, dict):
             raise CreativeAssetError(f"Text clip {clip.clip_id} has invalid style data.")
         next_style = deepcopy(preset["style"])
+        next_style["fontFamily"] = resolved_family
         next_style["content"] = current.get("content", clip.label)
         next_style["karaokeWords"] = current.get("karaokeWords", [])
         next_style["karaokeWord"] = current.get("karaokeWord")
