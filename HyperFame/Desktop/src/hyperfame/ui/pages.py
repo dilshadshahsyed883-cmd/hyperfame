@@ -7,13 +7,14 @@ or fake engine statuses are presented in production navigation.
 from __future__ import annotations
 
 from pathlib import Path
+import uuid
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout, QHeaderView,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
     QProgressBar, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem,
-    QTabWidget, QTextEdit, QVBoxLayout, QWidget
+    QTabWidget, QTextEdit, QVBoxLayout, QWidget, QInputDialog, QLineEdit
 )
 
 from hyperfame.ui.components import (
@@ -172,7 +173,7 @@ def build_projects_page(navigate, project_context=None) -> QWidget:
         root = project_context.root
         document = project_context.document
         details = QLabel(
-            f"{document.get('title', root.name)}\n{root}\n"
+            f"{document.get('title', root.name)}\\n{root}\\n"
             f"{document.get('settings', {}).get('width', '?')} × "
             f"{document.get('settings', {}).get('height', '?')} · "
             f"{document.get('settings', {}).get('fps', '?')} fps"
@@ -188,28 +189,217 @@ def build_projects_page(navigate, project_context=None) -> QWidget:
 
     recent = Panel()
     recent.layout_box.addWidget(SectionHeading("Recent projects", "Saved project locations on this computer"))
-    rows = []
+    project_rows: list[dict[str, Any]] = []
     if project_context is not None:
         from hyperfame.core.project import load_project
         for value in project_context.recent_projects():
             try:
                 root, document = load_project(value)
                 settings = document.get("settings", {})
-                rows.append([
-                    str(document.get("title") or root.name),
-                    f"{settings.get('width', '?')} × {settings.get('height', '?')}",
-                    f"{settings.get('fps', '?')} fps",
-                    str(root),
-                ])
+                project_rows.append({
+                    "title": str(document.get("title") or root.name),
+                    "resolution": f"{settings.get('width', '?')} × {settings.get('height', '?')}",
+                    "fps": f"{settings.get('fps', '?')} fps",
+                    "folder": str(root),
+                    "path": root,
+                    "available": True,
+                })
             except (OSError, ValueError):
-                rows.append([Path(value).name or value, "Unavailable", "—", value])
-    if rows:
-        recent.layout_box.addWidget(_table(["PROJECT", "RESOLUTION", "FRAME RATE", "FOLDER"], rows, 240))
+                path = Path(value).expanduser()
+                project_rows.append({
+                    "title": path.name or value,
+                    "resolution": "Unavailable",
+                    "fps": "—",
+                    "folder": value,
+                    "path": path,
+                    "available": False,
+                })
+
+    if project_rows:
+        table = _table(
+            ["PROJECT", "RESOLUTION", "FRAME RATE", "FOLDER", "ACTIONS"],
+            [[item["title"], item["resolution"], item["fps"], item["folder"], ""]
+             for item in project_rows],
+            240,
+        )
+        table.horizontalHeader().setStretchLastSection(False)
+        table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        table.setColumnWidth(0, 180)
+        table.setColumnWidth(1, 125)
+        table.setColumnWidth(2, 105)
+        table.setColumnWidth(4, 190)
+
+        def rename_project(row_index: int, project: dict[str, Any]) -> None:
+            current_title = project["title"]
+            new_title, accepted = QInputDialog.getText(
+                page, "Rename Project", "Project name:",
+                QLineEdit.EchoMode.Normal, current_title,
+            )
+            if not accepted:
+                return
+            new_title = new_title.strip()
+            if not new_title:
+                _info(page, "Rename Project", "Project name cannot be empty.")
+                return
+            if len(new_title) > 128:
+                _info(page, "Rename Project", "Project name must be 128 characters or fewer.")
+                return
+            if new_title == current_title:
+                return
+            try:
+                from hyperfame.core.project import load_project, save_project
+                root = Path(project["path"]).expanduser().resolve()
+                active = bool(
+                    project_context is not None and project_context.is_open
+                    and project_context.root == root
+                )
+                if active:
+                    import copy
+                    document = copy.deepcopy(project_context.document)
+                else:
+                    _, document = load_project(root)
+                document["title"] = new_title
+                if active:
+                    project_context.replace_document(document, persist=True)
+                else:
+                    save_project(root, document)
+                project["title"] = new_title
+                table.item(row_index, 0).setText(new_title)
+            except (OSError, ValueError, RuntimeError) as exc:
+                QMessageBox.warning(page, "Rename Project", str(exc))
+
+        def delete_project(row_index: int, project: dict[str, Any]) -> None:
+            root = Path(project["path"]).expanduser()
+            if root.is_symlink():
+                QMessageBox.warning(page, "Delete Project", "Linked project folders cannot be moved to Trash.")
+                return
+            root = root.resolve()
+            answer = QMessageBox.question(
+                page, "Move Project to Trash",
+                f"Move '{project['title']}' to recoverable Trash?\\n\\n"
+                "The project folder and its media will be preserved in a .hyperfame-trash folder. "
+                "This does not permanently erase project data.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            active = bool(
+                project_context is not None and project_context.is_open
+                and project_context.root == root
+            )
+            closed_active = False
+            try:
+                from hyperfame.core.project import load_project, save_project
+                _, disk_document = load_project(root)
+                if active:
+                    save_project(root, project_context.document)
+                elif disk_document.get("title") != project["title"]:
+                    project["title"] = str(disk_document.get("title") or root.name)
+
+                trash = root.parent / ".hyperfame-trash"
+                if trash.exists() and trash.is_symlink():
+                    raise ValueError("The project's Trash location is a linked folder and cannot be used.")
+                trash.mkdir(exist_ok=True)
+                destination = trash / f"{uuid.uuid4().hex}_{root.name}"
+
+                if active:
+                    project_context.close_project()
+                    closed_active = True
+                root.rename(destination)
+
+                if project_context is not None:
+                    root_key = str(root).casefold()
+                    recent_paths = [
+                        value for value in project_context.recent_projects()
+                        if str(Path(value).expanduser().resolve()).casefold() != root_key
+                    ]
+                    project_context.settings.set("projects.recent", recent_paths)
+                    last = str(project_context.settings.get("projects.last_project", "") or "")
+                    if last and str(Path(last).expanduser().resolve()).casefold() == root_key:
+                        project_context.settings.set("projects.last_project", "")
+                table.removeRow(row_index)
+                QMessageBox.information(
+                    page, "Project Moved to Trash",
+                    f"Project moved to recoverable Trash:\\n{destination}",
+                )
+            except (OSError, ValueError, RuntimeError) as exc:
+                if closed_active:
+                    try:
+                        project_context.open(root)
+                    except (OSError, ValueError):
+                        pass
+                QMessageBox.warning(page, "Delete Project", str(exc))
+
+        def remove_missing_project(row_index: int, project: dict[str, Any]) -> None:
+            path = Path(project["path"]).expanduser()
+            if path.exists():
+                QMessageBox.warning(
+                    page, "Remove Recent Project",
+                    "This folder exists but is not a valid readable HyperFame project. It has not been removed.",
+                )
+                return
+            answer = QMessageBox.question(
+                page, "Remove Recent Project",
+                f"Remove the missing project entry '{project['title']}' from Recent Projects?\\n"
+                "No files will be deleted.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            if project_context is not None:
+                target = str(path.expanduser().resolve()).casefold()
+                remaining = [
+                    value for value in project_context.recent_projects()
+                    if str(Path(value).expanduser().resolve()).casefold() != target
+                ]
+                project_context.settings.set("projects.recent", remaining)
+            table.removeRow(row_index)
+
+        for row_index, project in enumerate(project_rows):
+            actions = QWidget(table)
+            action_layout = QHBoxLayout(actions)
+            action_layout.setContentsMargins(5, 2, 5, 2)
+            action_layout.setSpacing(6)
+            if project["available"]:
+                rename = QPushButton("Rename")
+                rename.setObjectName("GhostButton")
+                rename.setToolTip("Rename the project title; the folder path stays unchanged.")
+                rename.clicked.connect(
+                    lambda checked=False, row=row_index, item=project: rename_project(row, item)
+                )
+                delete = QPushButton("Delete")
+                delete.setObjectName("DangerButton")
+                delete.setToolTip("Move the project folder into recoverable Trash.")
+                delete.clicked.connect(
+                    lambda checked=False, row=row_index, item=project: delete_project(row, item)
+                )
+                action_layout.addWidget(rename)
+                action_layout.addWidget(delete)
+            elif not Path(project["path"]).exists():
+                remove = QPushButton("Remove")
+                remove.setObjectName("GhostButton")
+                remove.setToolTip("Remove this missing location from Recent Projects only.")
+                remove.clicked.connect(
+                    lambda checked=False, row=row_index, item=project: remove_missing_project(row, item)
+                )
+                action_layout.addWidget(remove)
+            else:
+                unavailable = QLabel("Unavailable")
+                unavailable.setObjectName("Muted")
+                action_layout.addWidget(unavailable)
+            table.setCellWidget(row_index, 4, actions)
+            table.setRowHeight(row_index, 42)
+
+        recent.layout_box.addWidget(table)
     else:
         recent.layout_box.addWidget(muted("No recent projects have been opened yet."))
     layout.addWidget(recent)
     layout.addStretch(1)
     return page
+
 
 def _filter_table(table: QTableWidget, query: str) -> None:
     needle = query.casefold().strip()
