@@ -328,6 +328,9 @@ def transcribe_sectioned_narration(
                 section["transcript"] = cached.get("text", "")
                 section["transcription"] = {"status": "completed", "model": cached.get("model", model),
                                              "language": cached.get("language", language)}
+                if progress:
+                    progress({"stage": "Groq Transcription", "status": "cached", "done": index,
+                              "total": total, "message": f"{sid}: existing transcript reused ({index}/{total})"})
                 continue
             except Exception:
                 pass
@@ -335,6 +338,8 @@ def transcribe_sectioned_narration(
             if audio is None:
                 raise FileNotFoundError("Missing section audio path.")
             result = transcribe_audio_file(audio, api_key, model, language)
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Groq section transcription cancelled after the current request.")
             segments, words = validate_timestamps(result, duration)
             transcript = {
                 "schema_version": 1, "section_id": sid,
@@ -349,6 +354,11 @@ def transcribe_sectioned_narration(
             section["transcript"] = result["text"]
             section["transcription"] = {"status": "completed", "model": result["model"],
                                          "language": result["language"], "duration": result.get("duration")}
+        except InterruptedError:
+            section["transcription"] = {"status": "cancelled", "error": "Cancelled by user."}
+            manifest["transcription_engine"] = "Groq API"
+            _atomic_json(manifest_path, manifest)
+            raise
         except Exception as exc:
             section.pop("transcript_file", None)
             section.pop("transcript", None)
