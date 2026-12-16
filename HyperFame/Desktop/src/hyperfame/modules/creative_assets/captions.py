@@ -15,7 +15,8 @@ from hyperfame.core.settings import application_data_dir
 from hyperfame.core.timeline import TimelineClip, TimelineDocument, TimelineTrack
 
 from .catalog import build_catalogue, resolve_gpu_font_family
-from .service import CreativeAssetError, _commit, _open_project, _timeline, _track, add_font_to_project
+from .service import (CreativeAssetError, _commit, _open_project, _timeline, _track,
+                      add_font_to_project, add_user_font_to_project, list_user_fonts)
 
 
 _TIMESTAMP = re.compile(r"(?:(\d{1,2}):)?(\d{2}):(\d{2})[,.](\d{1,3})")
@@ -741,11 +742,16 @@ def apply_custom_caption_preset(context, preset_id: str, clip_ids: list[str]) ->
         raise CreativeAssetError(f"Custom caption preset not found: {preset_id}")
     font_family = preset.get("style", {}).get("fontFamily", "Hanken Grotesk")
     resolved_family = resolve_gpu_font_family(font_family)
-    if resolved_family is None:
-        raise CreativeAssetError(
-            f"Custom caption preset font '{font_family}' is not in the portable bundled font set."
-        )
-    add_font_to_project(context, resolved_family)
+    if resolved_family is not None:
+        add_font_to_project(context, resolved_family)
+    else:
+        user_font = next((item for item in list_user_fonts() if item["family"] == font_family), None)
+        if user_font is None:
+            raise CreativeAssetError(
+                f"Custom caption font '{font_family}' is not installed in the local font library."
+            )
+        add_user_font_to_project(context, user_font["id"])
+        resolved_family = font_family
     root, document = _open_project(context)
     timeline = _timeline(document)
     wanted = set(clip_ids)
