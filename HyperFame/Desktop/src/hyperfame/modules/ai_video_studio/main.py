@@ -127,6 +127,38 @@ class PipelineWorker(QObject):
             self.failed.emit(str(exc))
 
 
+class TranscriptRecoveryWorker(QObject):
+    progress = Signal(dict)
+    finished = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, project_folder, api_key, model, language="en"):
+        super().__init__()
+        self.project_folder = str(project_folder)
+        self.api_key = str(api_key)
+        self.model = str(model)
+        self.language = str(language)
+        self.cancel_event = threading.Event()
+
+    def cancel(self):
+        self.cancel_event.set()
+
+    def run(self):
+        try:
+            from .services.section_narration import transcribe_sectioned_narration
+            result = transcribe_sectioned_narration(
+                self.project_folder,
+                api_key=self.api_key,
+                model=self.model,
+                language=self.language,
+                progress=lambda event: self.progress.emit(event),
+                cancel_event=self.cancel_event,
+            )
+            self.finished.emit(result)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -472,8 +504,18 @@ class MainWindow(QMainWindow):
         self.queue_start_button.clicked.connect(self.start_queue)
         view = QPushButton("View Pipeline  ↗")
         view.clicked.connect(self.open_pipeline_dialog)
+        self.retry_transcripts_button = QPushButton("Retry Failed Transcripts")
+        self.retry_transcripts_button.setToolTip(
+            "Re-transcribe only missing or failed narration sections; existing audio and valid transcripts are kept."
+        )
+        self.retry_transcripts_button.clicked.connect(self.retry_failed_transcripts)
+        self.cancel_transcript_retry_button = QPushButton("Cancel Retry")
+        self.cancel_transcript_retry_button.setEnabled(False)
+        self.cancel_transcript_retry_button.clicked.connect(self.cancel_transcript_recovery)
         actions.addWidget(add)
         actions.addWidget(remove)
+        actions.addWidget(self.retry_transcripts_button)
+        actions.addWidget(self.cancel_transcript_retry_button)
         actions.addStretch()
         actions.addWidget(self.queue_start_button)
         actions.addWidget(view)
@@ -481,6 +523,12 @@ class MainWindow(QMainWindow):
 
         self.queue_summary = label("0 jobs · Add a saved project folder to begin.", "Muted")
         lay.addWidget(self.queue_summary)
+        self.transcript_recovery_status = label("Transcript recovery idle.", "Muted")
+        lay.addWidget(self.transcript_recovery_status)
+        self.transcript_recovery_progress = QProgressBar()
+        self.transcript_recovery_progress.setRange(0, 100)
+        self.transcript_recovery_progress.setValue(0)
+        lay.addWidget(self.transcript_recovery_progress)
 
         # The detailed production pipeline lives in a separate modal window.
         self.pipeline_dialog = QDialog(self)
@@ -544,6 +592,103 @@ class MainWindow(QMainWindow):
         close.clicked.connect(self.pipeline_dialog.hide)
         dlg_layout.addWidget(close, alignment=Qt.AlignRight)
         return page
+
+    def retry_failed_transcripts(self):
+        thread = getattr(self, "transcript_recovery_thread", None)
+        if thread is not None and thread.isRunning():
+            return
+        row = self.queue_table.currentRow() if hasattr(self, "queue_table") else -1
+        if 0 <= row < len(getattr(self, "queue_jobs", [])):
+            project = Path(self.queue_jobs[row]["folder"]).expanduser().resolve()
+        else:
+            context = getattr(self, "project_context", None)
+            active_root = getattr(context, "root", None) if context is not None else None
+            selected_path = self.pipeline_project_path.text().strip() if hasattr(self, "pipeline_project_path") else ""
+            project = Path(active_root or selected_path).expanduser().resolve() if (active_root or selected_path) else None
+        if project is None or not project.is_dir():
+            QMessageBox.information(self, "Project required", "Select a saved HyperFame project first.")
+            return
+        manifest = project / "Narration" / "narration_sections.json"
+        if not manifest.is_file():
+            QMessageBox.information(
+                self, "Sectioned narration not found",
+                "This project has no sectioned narration manifest. Run the production pipeline first."
+            )
+            return
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            sections = data.get("sections", [])
+            if not isinstance(sections, list) or not sections:
+                raise ValueError("The narration manifest contains no sections.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Invalid narration manifest", str(exc))
+            return
+
+        api_key = load_groq_key()
+        if not api_key:
+            self.open_groq_settings()
+            api_key = load_groq_key()
+        if not api_key:
+            return
+        try:
+            from .engines.groq_transcriber import DEFAULT_GROQ_MODEL
+            config_path = project / "project.json"
+            config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.is_file() else {}
+            model = str(config.get("transcription_model") or DEFAULT_GROQ_MODEL)
+            language = str(config.get("language") or "en")
+        except Exception:
+            model, language = "whisper-large-v3-turbo", "en"
+
+        self.retry_transcripts_button.setEnabled(False)
+        self.cancel_transcript_retry_button.setEnabled(True)
+        self.transcript_recovery_progress.setValue(0)
+        self.transcript_recovery_status.setText(f"Starting transcript recovery · {project.name}")
+        self.transcript_recovery_thread = QThread(self)
+        self.transcript_recovery_worker = TranscriptRecoveryWorker(project, api_key, model, language)
+        self.transcript_recovery_worker.moveToThread(self.transcript_recovery_thread)
+        self.transcript_recovery_thread.started.connect(self.transcript_recovery_worker.run)
+        self.transcript_recovery_worker.progress.connect(self.on_transcript_recovery_progress)
+        self.transcript_recovery_worker.finished.connect(self.on_transcript_recovery_finished)
+        self.transcript_recovery_worker.failed.connect(self.on_transcript_recovery_failed)
+        self.transcript_recovery_worker.finished.connect(self.transcript_recovery_thread.quit)
+        self.transcript_recovery_worker.failed.connect(self.transcript_recovery_thread.quit)
+        self.transcript_recovery_thread.finished.connect(self.transcript_recovery_worker.deleteLater)
+        self.transcript_recovery_thread.finished.connect(self.transcript_recovery_thread.deleteLater)
+        self.transcript_recovery_thread.start()
+
+    def cancel_transcript_recovery(self):
+        worker = getattr(self, "transcript_recovery_worker", None)
+        if worker is not None:
+            worker.cancel()
+            self.cancel_transcript_retry_button.setEnabled(False)
+            self.transcript_recovery_status.setText("Cancellation requested · waiting for the current Groq request to finish.")
+
+    def on_transcript_recovery_progress(self, event):
+        if not isinstance(event, dict):
+            return
+        done, total = event.get("done"), event.get("total")
+        if isinstance(done, (int, float)) and isinstance(total, (int, float)) and total > 0:
+            self.transcript_recovery_progress.setValue(max(0, min(99, int(done * 100 / total))))
+        message = event.get("message") or f"{event.get('stage', 'Transcription')} · {event.get('status', 'processing')}"
+        self.transcript_recovery_status.setText(str(message))
+
+    def on_transcript_recovery_finished(self, result):
+        summary = result.get("transcription_summary", {}) if isinstance(result, dict) else {}
+        completed = int(summary.get("completed", 0))
+        total = int(summary.get("total_sections", 0))
+        failed = int(summary.get("failed", 0))
+        self.transcript_recovery_progress.setValue(100 if not failed else int(completed * 100 / max(1, total)))
+        self.transcript_recovery_status.setText(
+            f"Transcript recovery finished · {completed}/{total} sections ready · {failed} failed."
+        )
+        self.retry_transcripts_button.setEnabled(True)
+        self.cancel_transcript_retry_button.setEnabled(False)
+
+    def on_transcript_recovery_failed(self, error):
+        self.transcript_recovery_status.setText("Transcript recovery failed · " + str(error))
+        self.retry_transcripts_button.setEnabled(True)
+        self.cancel_transcript_retry_button.setEnabled(False)
+        QMessageBox.warning(self, "Transcript recovery failed", str(error))
 
     def add_queue_project(self):
         folder = QFileDialog.getExistingDirectory(self, "Add saved project to queue")
