@@ -92,6 +92,8 @@ def test_hyperframes_sync_manifest_matches_current_project(tmp_path):
     project_root = tmp_path / "project"
     project_root.mkdir()
     document = {
+        "schema_version": 1,
+        "project_id": "preview-sync-test",
         "title": "Current",
         "settings": {"width": 1920, "height": 1080, "fps": 30},
         "assets": [],
