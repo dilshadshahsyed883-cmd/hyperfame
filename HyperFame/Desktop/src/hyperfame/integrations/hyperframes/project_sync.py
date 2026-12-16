@@ -108,8 +108,205 @@ def _copy_asset(asset: dict[str, Any], project_root: Path, assets_dir: Path) -> 
     return f"assets/{target_name}", copied
 
 
+def _clip_motion_rows(clip: Any) -> dict[str, list[dict[str, Any]]]:
+    """Read renderer-neutral keyframes and native Concat bulk-animation rows."""
+    properties = clip.properties if isinstance(clip.properties, dict) else {}
+    raw = properties.get("keyframes")
+    if not raw:
+        native = properties.get("concat_native_clip", {})
+        raw = native.get("keys") if isinstance(native, dict) else None
+    aliases = {
+        "scale": ("scale_x", "scale_y"),
+        "scaleX": ("scale_x",),
+        "scaleY": ("scale_y",),
+        "offsetX": ("position_x",),
+        "offsetY": ("position_y",),
+        "x": ("position_x",),
+        "y": ("position_y",),
+        "scale_x": ("scale_x",),
+        "scale_y": ("scale_y",),
+        "position_x": ("position_x",),
+        "position_y": ("position_y",),
+        "rotation": ("rotation",),
+        "opacity": ("opacity",),
+    }
+    ease_map = {
+        (0.0, 0.0, 1.0, 1.0): "linear",
+        (0.42, 0.0, 1.0, 1.0): "ease-in",
+        (0.0, 0.0, 0.58, 1.0): "ease-out",
+        (0.42, 0.0, 0.58, 1.0): "ease-in-out",
+    }
+    rows: list[tuple[str | None, Any]] = []
+    if isinstance(raw, dict):
+        for property_name, values in raw.items():
+            if isinstance(values, list):
+                rows.extend((str(property_name), item) for item in values)
+    elif isinstance(raw, list):
+        rows.extend((None, item) for item in raw)
+    result: dict[str, list[dict[str, Any]]] = {}
+    duration = max(float(clip.duration), 1e-9)
+    for mapped_property, item in rows:
+        if not isinstance(item, dict):
+            continue
+        property_name = str(item.get("property") or mapped_property or "")
+        targets = aliases.get(property_name, ())
+        if not targets:
+            continue
+        try:
+            at = float(item["at"]) if "at" in item else float(item["time"]) / duration
+            value = float(item["value"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not (0.0 <= at <= 1.0 and abs(value) < float("inf")):
+            continue
+        interpolation = item.get("interpolation")
+        if interpolation not in {"linear", "hold", "ease-in", "ease-out", "ease-in-out"}:
+            try:
+                ease = tuple(round(float(part), 6) for part in item.get("ease", []))
+            except (TypeError, ValueError):
+                ease = ()
+            interpolation = ease_map.get(ease, "linear")
+        for target in targets:
+            result.setdefault(target, []).append({
+                "at": at, "value": value, "interpolation": interpolation,
+            })
+    for values in result.values():
+        values.sort(key=lambda row: row["at"])
+    return result
+
+
+def _motion_value(rows: list[dict[str, Any]], at: float, default: float) -> float:
+    if not rows:
+        return default
+    if at <= rows[0]["at"]:
+        return float(rows[0]["value"])
+    if at >= rows[-1]["at"]:
+        return float(rows[-1]["value"])
+    for left, right in zip(rows, rows[1:]):
+        if left["at"] <= at <= right["at"]:
+            if left["interpolation"] == "hold":
+                return float(left["value"])
+            span = right["at"] - left["at"]
+            progress = (at - left["at"]) / span if span > 0 else 1.0
+            ease = left["interpolation"]
+            if ease == "ease-in":
+                progress = progress * progress
+            elif ease == "ease-out":
+                progress = 1.0 - (1.0 - progress) ** 2
+            elif ease == "ease-in-out":
+                progress = progress * progress * (3.0 - 2.0 * progress)
+            return float(left["value"]) + (float(right["value"]) - float(left["value"])) * progress
+    return float(rows[-1]["value"])
+
+
+def _motion_timing(rows: dict[str, list[dict[str, Any]]], at: float) -> str:
+    for values in rows.values():
+        for left, right in zip(values, values[1:]):
+            if left["at"] <= at < right["at"]:
+                return {
+                    "linear": "linear",
+                    "hold": "steps(1,end)",
+                    "ease-in": "cubic-bezier(0.42,0,1,1)",
+                    "ease-out": "cubic-bezier(0,0,0.58,1)",
+                    "ease-in-out": "cubic-bezier(0.42,0,0.58,1)",
+                }[left["interpolation"]]
+    return "linear"
+
+
+def _clip_motion_css(clip: Any) -> tuple[str, str]:
+    """Compile native clip keyframes to deterministic HyperFrames CSS animations."""
+    if clip.kind not in {"image", "video"}:
+        return "", ""
+    rows = _clip_motion_rows(clip)
+    transform_rows = {
+        key: rows[key] for key in ("scale_x", "scale_y", "position_x", "position_y", "rotation")
+        if rows.get(key)
+    }
+    opacity_rows = rows.get("opacity", [])
+    if not transform_rows and not opacity_rows:
+        return "", ""
+
+    properties = clip.properties if isinstance(clip.properties, dict) else {}
+    transform = properties.get("transform", {})
+    if not isinstance(transform, dict):
+        transform = {}
+    native = properties.get("concat_native_clip", {})
+    if not isinstance(native, dict):
+        native = {}
+    base = {
+        "scale_x": float(properties.get("scaleX", properties.get("scale", transform.get("scale", native.get("scale", 1.0))))),
+        "scale_y": float(properties.get("scaleY", properties.get("scale", transform.get("scale", native.get("scale", 1.0))))),
+        "position_x": float(properties.get("offsetX", transform.get("x", native.get("offsetX", 0.0)))),
+        "position_y": float(properties.get("offsetY", transform.get("y", native.get("offsetY", 0.0)))),
+        "rotation": float(properties.get("rotation", transform.get("rotation", native.get("rotation", 0.0)))),
+    }
+    identity = hashlib.sha1(str(clip.clip_id).encode("utf-8")).hexdigest()[:12]
+    animation_names = []
+    animation_durations = []
+    animation_timings = []
+    animation_fills = []
+    animation_iterations = []
+    css = []
+
+    if transform_rows:
+        name = f"hf-motion-{identity}-transform"
+        times = sorted({row["at"] for values in transform_rows.values() for row in values})
+        if len(times) == 1:
+            times.append(1.0)
+        declarations = []
+        for at in times:
+            value = {
+                key: _motion_value(transform_rows.get(key, []), at, base[key])
+                for key in base
+            }
+            transform_value = (
+                f"translate({value['position_x'] * 100:.6f}%,{value['position_y'] * 100:.6f}%) "
+                f"scale({max(0.05, min(8.0, value['scale_x'])):.6f},{max(0.05, min(8.0, value['scale_y'])):.6f}) "
+                f"rotate({value['rotation']:.6f}deg)"
+            )
+            timing = _motion_timing(transform_rows, at)
+            declarations.append(
+                f"{at * 100:.6f}%{{transform:{transform_value};animation-timing-function:{timing};}}"
+            )
+        css.append(f"@keyframes {name}{{{''.join(declarations)}}}")
+        animation_names.append(name)
+        animation_durations.append(f"{float(clip.duration):.6f}s")
+        animation_timings.append("linear")
+        animation_fills.append("both")
+        animation_iterations.append("1")
+
+    if opacity_rows:
+        name = f"hf-motion-{identity}-opacity"
+        times = sorted({row["at"] for row in opacity_rows})
+        if len(times) == 1:
+            times.append(1.0)
+        declarations = []
+        for at in times:
+            value = _motion_value(opacity_rows, at, float(clip.opacity))
+            timing = _motion_timing({"opacity": opacity_rows}, at)
+            declarations.append(
+                f"{at * 100:.6f}%{{opacity:{max(0.0, min(1.0, value)):.6f};"
+                f"animation-timing-function:{timing};}}"
+            )
+        css.append(f"@keyframes {name}{{{''.join(declarations)}}}")
+        animation_names.append(name)
+        animation_durations.append(f"{float(clip.duration):.6f}s")
+        animation_timings.append("linear")
+        animation_fills.append("both")
+        animation_iterations.append("1")
+
+    inline = (
+        f"animation-name:{','.join(animation_names)};"
+        f"animation-duration:{','.join(animation_durations)};"
+        f"animation-timing-function:{','.join(animation_timings)};"
+        f"animation-fill-mode:{','.join(animation_fills)};"
+        f"animation-iteration-count:{','.join(animation_iterations)};"
+    )
+    return "".join(css), inline
+
+
 def _clip_markup(clip: Any, track_index: int, track: Any, asset_map: dict[str, dict[str, Any]],
-                 copied_paths: dict[str, str]) -> str:
+                 copied_paths: dict[str, str], motion_style: str = "") -> str:
     native_clip_id = str(clip.clip_id)
     dom_clip_id = "clip-" + (re.sub(r"[^A-Za-z0-9_-]+", "-", native_clip_id).strip("-") or "item")
     common = (
@@ -118,7 +315,7 @@ def _clip_markup(clip: Any, track_index: int, track: Any, asset_map: dict[str, d
         f'data-start="{clip.start:.6f}" data-duration="{clip.duration:.6f}" '
         f'data-track-index="{track_index}"'
     )
-    style = f"z-index:{track_index};opacity:{clip.opacity:.4f};"
+    style = f"z-index:{track_index};opacity:{clip.opacity:.4f};{motion_style}"
     if clip.kind == "text" or (clip.kind == "overlay" and "text" in clip.properties):
         text_value = str(clip.properties.get("text") or clip.label or "")
         text_style = style + "display:flex;align-items:center;justify-content:center;"
@@ -178,11 +375,17 @@ def _composition_html(project: dict[str, Any], timeline: TimelineDocument,
     )}
     tracks = {track.track_id: track for track in timeline.tracks}
     body = []
+    motion_styles = []
     for clip in sorted(timeline.clips, key=lambda item: (item.start, track_indexes[item.track_id])):
         track = tracks[clip.track_id]
         if not track.visible:
             continue
-        body.append(_clip_markup(clip, track_indexes[clip.track_id], track, asset_map, copied_paths))
+        motion_css, motion_style = _clip_motion_css(clip)
+        if motion_css:
+            motion_styles.append(motion_css)
+        body.append(_clip_markup(
+            clip, track_indexes[clip.track_id], track, asset_map, copied_paths, motion_style
+        ))
     title = html.escape(str(project.get("title") or "HyperFame Project"))
     composition_id = "hyperfame-" + str(project.get("project_id") or "project")[:12]
     return f"""<!doctype html>
@@ -197,6 +400,7 @@ def _composition_html(project: dict[str, Any], timeline: TimelineDocument,
     .clip {{ position: absolute; inset: 0; width: 100%; height: 100%; }}
     img.clip, video.clip {{ object-fit: cover; }}
     audio {{ display: none; }}
+    {"".join(motion_styles)}
   </style>
 </head>
 <body>
