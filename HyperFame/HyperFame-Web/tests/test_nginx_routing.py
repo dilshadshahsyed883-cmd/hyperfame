@@ -27,6 +27,8 @@ class HyperFameNginxRoutingTests(unittest.TestCase):
         self.assertIn("proxy_pass http://127.0.0.1:18878;", self.conf)
         self.assertIn("return 308 https://hyperfame.scenebuilder.online$request_uri;", self.conf)
         self.assertIn("Strict-Transport-Security", self.conf)
+        self.assertIn('add_header X-Frame-Options SAMEORIGIN always;', self.conf)
+        self.assertNotIn('add_header X-Frame-Options DENY always;', self.conf)
         self.assertIn("access_log off;", self.conf)
         self.assertNotIn("listen 18878", self.conf)
         self.assertNotIn("app.scenebuilder.online", self.conf)
