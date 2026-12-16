@@ -68,7 +68,7 @@ def _python_type(schema: dict[str, Any]) -> Any:
 def _safe_parameter_name(name: str, used: set[str]) -> str:
     candidate = name
     if not candidate.isidentifier() or keyword.iskeyword(candidate) or candidate.startswith("_"):
-        candidate = re.sub(r"\\W", "_", candidate)
+        candidate = re.sub(r"\W", "_", candidate)
         if not candidate or candidate[0].isdigit():
             candidate = f"arg_{candidate}"
     base = candidate
