@@ -91,6 +91,6 @@ def test_native_preview_accepts_bounded_range_and_ignores_old_render(tmp_path, m
             html = response.read().decode("utf-8")
         assert '"start": 5.0' in html
         assert '"end": 9.0' in html
-        assert "No scenes are available yet" in html
+        assert "No visual scenes are available yet" in html
     finally:
         server.stop()

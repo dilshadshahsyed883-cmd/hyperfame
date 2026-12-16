@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from hyperfame.preview.server import PreviewServer
-from hyperfame.integrations.hyperframes.project_sync import is_current_sync, _project_fingerprint
+from hyperfame.integrations.hyperframes.project_sync import is_current_sync, sync_project
 
 
 def _project(root):
@@ -87,15 +87,19 @@ def test_native_preview_serves_only_allowlisted_project_assets(tmp_path, monkeyp
 
 
 def test_hyperframes_sync_manifest_matches_current_project(tmp_path):
+    from hyperfame.core.timeline import TimelineDocument
+
     project_root = tmp_path / "project"
-    workspace = project_root / ".hyperfame" / "hyperframes"
-    workspace.mkdir(parents=True)
-    document = {"title": "Current", "assets": [], "timeline": {"clips": []}}
-    manifest = {
-        "schema_version": 2,
-        "native_project_sha256": _project_fingerprint(document),
+    project_root.mkdir()
+    document = {
+        "title": "Current",
+        "settings": {"width": 1920, "height": 1080, "fps": 30},
+        "assets": [],
+        "timeline": TimelineDocument().to_dict(),
+        "metadata": {},
     }
-    (workspace / "hyperfame-sync.json").write_text(json.dumps(manifest), encoding="utf-8")
+    result = sync_project(project_root, document)
+    workspace = result.workspace
 
     assert is_current_sync(workspace, document)
     changed = {**document, "title": "Changed after sync"}

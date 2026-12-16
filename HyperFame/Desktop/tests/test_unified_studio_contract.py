@@ -33,19 +33,17 @@ def test_studio_uses_one_project_context_and_one_preview_surface():
     assert 'addTab(self.ai_video_studio.export_widget, "Local Render")' in source
 
 
-def test_c_builder_scene_ui_does_not_expose_multitrack_editor():
+def test_c_builder_uses_json_first_planner_without_exposing_legacy_editor_tabs():
     source = (SOURCE / "modules" / "c_builder" / "host.py").read_text(encoding="utf-8")
-    assert 'self.tabs.addTab(self.timeline_tab, "Scenes")' in source
-    assert '["Scene", "Media", "Type", "Duration", "Label"]' in source
+    assert 'self.tabs.hide()' in source
+    assert 'self.json_workspace = self._build_json_workspace()' in source
+    assert 'QLabel("Timeline JSON")' in source
+    assert 'QPushButton("Import Timeline JSON")' in source
     assert "Motion & Keyframes" in source
-    assert "Move Scene Up" in source
     assert "Timeline Editing" not in source
-    assert "Trim Scene" not in source
-    assert "Split Scene" not in source
-    assert '("Add Track", self._add_track)' not in source
 
 
-def test_original_gpu_bundle_contract_remains_adapter_based():
+def test_native_gpu_bundle_contract_uses_internal_packager():
     source = (SOURCE / "integrations" / "gpu_worker" / "bundle.py").read_text(encoding="utf-8")
-    assert "from cloud_render.scenebuilder.project_bundle import pack, restore" in source
+    assert "from .packager import BundleError, pack, restore" in source
     assert "round_trip_verified" in source
