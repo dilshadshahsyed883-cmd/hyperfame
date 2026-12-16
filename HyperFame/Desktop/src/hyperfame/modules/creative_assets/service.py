@@ -409,7 +409,7 @@ def add_overlay_to_timeline(
         },
     )
     timeline = _timeline(document)
-    lane = _track(timeline, "image", "Overlays", track_id)
+    lane = _track(timeline, "video", "Overlays", track_id)
     clip_start = timeline.duration if start is None else float(start)
     clip_duration = float(duration)
     if not math.isfinite(clip_start) or clip_start < 0 or not math.isfinite(clip_duration) or clip_duration <= 0:
