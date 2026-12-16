@@ -5,6 +5,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import wave
 from unittest import mock
 from pathlib import Path
 
@@ -23,6 +24,9 @@ from hyperfame.modules.creative_assets.catalog import (
 )
 from hyperfame.modules.creative_assets.service import (
     _synthesize_wav,
+    add_mine_sound_to_timeline,
+    import_user_sound_to_mine,
+    remove_mine_sound,
     apply_color_grading_recipe,
     clear_color_grading,
 )
@@ -150,6 +154,40 @@ class CreativeAssetTests(unittest.TestCase):
                 self.assertEqual(renamed["name"], "Renamed Caption")
                 self.assertTrue(store.delete(record["id"]))
                 self.assertEqual(store.list(), [])
+
+    def test_mine_sound_removal_keeps_project_owned_copy(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            input_wav = root / "user-sound.wav"
+            with wave.open(str(input_wav), "wb") as handle:
+                handle.setnchannels(1)
+                handle.setsampwidth(2)
+                handle.setframerate(48000)
+                handle.writeframes(b"\x00\x00" * 4800)
+            with mock.patch(
+                "hyperfame.modules.creative_assets.service.application_data_dir",
+                return_value=root / "appdata",
+            ):
+                sound = import_user_sound_to_mine(input_wav)
+                timeline = TimelineDocument(
+                    width=1920, height=1080, fps=30.0, duration=0.0,
+                    tracks=[], clips=[],
+                )
+                context = _FakeProjectContext(
+                    root / "project",
+                    {"metadata": {}, "assets": [], "timeline": timeline.to_dict()},
+                )
+                clip_id = add_mine_sound_to_timeline(context, sound["id"])
+                self.assertTrue(clip_id)
+                project_asset = next(
+                    item for item in context.document["assets"]
+                    if item["asset_id"].startswith("creative-mine-")
+                )
+                project_copy = Path(project_asset["path"])
+                self.assertTrue(project_copy.is_file())
+                self.assertTrue(remove_mine_sound(sound["id"]))
+                self.assertFalse(Path(sound["path"]).exists())
+                self.assertTrue(project_copy.is_file())
 
     def test_color_grading_preserves_manual_effects(self):
         with tempfile.TemporaryDirectory() as temp:
