@@ -22,7 +22,7 @@ On Windows, activate with `.venv\Scripts\Activate.ps1` and copy the sample with 
 
 Set required `HYPERFAME_*` values in a private environment. Create administrator credentials and session secrets privately; never commit them. The bootstrap helper is `deploy/init-local-admin.py`.
 
-Run locally with `python run.py`. The default listener is loopback at `127.0.0.1:18873`; the app intentionally refuses non-loopback binds.
+Run locally with `python run.py`. The default listener is loopback at `127.0.0.1:18878`; the app intentionally refuses non-loopback binds.
 
 ## Configuration and secrets
 
