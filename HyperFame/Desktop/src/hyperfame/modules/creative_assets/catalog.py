@@ -283,44 +283,67 @@ def build_catalogue() -> dict[str, Any]:
     general_text, caption_presets = _text_presets(root)
     fonts, font_aliases, default_font_family = _font_catalogue(root)
     font_fallback_families = _font_fallback_families(root, default_font_family)
+    sounds = _rust_sound_rows(root)
+    color_looks = _looks(root)
+    cinematic_luts = _luts(root)
+    overlays = _overlays(root)
+    bundled_sound_count = sum(item.get("kind") == "bundled" for item in sounds)
+    synthesized_sound_count = sum(item.get("kind") == "synthesized" for item in sounds)
+    font_file_count = sum(len(item.get("files", [])) for item in fonts)
+    font_license_count = len({item.get("license_path") for item in fonts if item.get("license_path")})
+    color_grading_presets = [
+        {
+            "id": ident,
+            "name": name,
+            "recipe": None,
+            "applyable": False,
+            "status": "recipe-source-data-unresolved",
+        }
+        for ident, name in COLOR_GRADING_PRESET_NAMES
+    ]
+    counts = {
+        "sounds": len(sounds),
+        "bundled_wav_sounds": bundled_sound_count,
+        "synthesized_sounds": synthesized_sound_count,
+        "font_families": len(fonts),
+        "font_files": font_file_count,
+        "font_license_files": font_license_count,
+        "font_fallback_families": len(font_fallback_families),
+        "text_presets": len(general_text) + len(caption_presets),
+        "general_text_presets": len(general_text),
+        "gpu_caption_presets": len(caption_presets),
+        "color_looks": len(color_looks),
+        "cinematic_luts": len(cinematic_luts),
+        "color_grading_presets": len(color_grading_presets),
+        "overlays": len(overlays),
+    }
+    expected = {
+        "sounds": 56, "bundled_wav_sounds": 50, "synthesized_sounds": 6,
+        "font_families": 37, "font_files": 52, "font_license_files": 37,
+        "text_presets": 41, "general_text_presets": 32, "gpu_caption_presets": 9,
+        "color_looks": 21, "cinematic_luts": 10, "color_grading_presets": 4,
+        "overlays": 56,
+    }
+    mismatches = [f"{key}={counts[key]} (expected {value})"
+                  for key, value in expected.items() if counts[key] != value]
+    if mismatches:
+        raise AssetSourceUnavailable("Pinned creative asset inventory changed: " + ", ".join(mismatches))
     return {
         "source_repository": SOURCE_REPOSITORY,
         "source_revision": _source_revision(root),
-        "sounds": _rust_sound_rows(root),
+        "sounds": sounds,
         "fonts": fonts,
         "font_aliases": font_aliases,
         "default_font_family": default_font_family,
         "font_fallback_families": font_fallback_families,
         "text_presets": general_text,
         "caption_presets": caption_presets,
-        "color_looks": _looks(root),
-        "cinematic_luts": _luts(root),
-        "overlays": _overlays(root),
-        "color_grading_presets": [
-            {
-                "id": ident,
-                "name": name,
-                "recipe": None,
-                "applyable": False,
-                "status": "recipe-source-data-unresolved",
-            }
-            for ident, name in COLOR_GRADING_PRESET_NAMES
-        ],
-        "counts": {
-            "sounds": 56,
-            "bundled_wav_sounds": 50,
-            "synthesized_sounds": 6,
-            "font_families": 37,
-            "font_files": 52,
-            "font_license_files": 37,
-            "text_presets": 41,
-            "gpu_caption_presets": 9,
-            "color_looks": 21,
-            "cinematic_luts": 10,
-            "overlays": 56,
-        },
+        "color_looks": color_looks,
+        "cinematic_luts": cinematic_luts,
+        "overlays": overlays,
+        "color_grading_presets": color_grading_presets,
+        "counts": counts,
     }
-
 
 def resolve_gpu_font_family(family: str) -> str | None:
     if not isinstance(family, str) or len(family) > 256:
