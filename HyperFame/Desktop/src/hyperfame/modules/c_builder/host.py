@@ -127,13 +127,100 @@ class CBuilderHost(QWidget):
         self.tabs.addTab(self.timeline_tab, "Timeline Planner")
         self.tabs.addTab(self._style_tab(), "Typography & Composition")
         self.tabs.addTab(self._motion_tab(), "Motion & Keyframes")
-        layout.addWidget(self.tabs, 1)
-        self.tabs.setCurrentWidget(self.timeline_tab)
+        # Keep legacy widgets instantiated for compatibility with project/MCP
+        # adapters, but expose only the JSON-first planner workflow.
+        self.tabs.hide()
+        self.json_workspace = self._build_json_workspace()
+        layout.addWidget(self.json_workspace, 1)
         if self.project_context is not None:
             self.project_context.projectChanged.connect(self._on_shared_project_changed)
             self.project_context.projectUpdated.connect(self._on_shared_project_updated)
             if self.project_context.is_open:
                 self._on_shared_project_changed(self.project_context.root, self.project_context.document)
+
+    def _build_json_workspace(self) -> QWidget:
+        """Minimal JSON-first planner; detailed editing is handled through JSON/MCP."""
+        page = QWidget(self)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(10, 12, 10, 10)
+        layout.setSpacing(12)
+
+        heading = QLabel("Timeline JSON")
+        heading.setStyleSheet("font-size: 18px; font-weight: 700;")
+        layout.addWidget(heading)
+        description = QLabel(
+            "Import a HyperFame Timeline JSON file. The active project JSON is the source of truth. "
+            "Use HyperFame MCP to inspect and update scenes, media references, narration, captions, "
+            "effects, requirements and keyframes."
+        )
+        description.setWordWrap(True)
+        layout.addWidget(description)
+
+        project_card = QFrame(page)
+        project_card.setObjectName("PanelSubtle")
+        project_layout = QVBoxLayout(project_card)
+        project_layout.setContentsMargins(14, 12, 14, 12)
+        project_layout.setSpacing(6)
+        project_label = QLabel("ACTIVE PROJECT")
+        project_label.setObjectName("Muted")
+        project_layout.addWidget(project_label)
+        self.json_project_status = QLabel("No project selected. Open a project using the main project selector.")
+        self.json_project_status.setWordWrap(True)
+        project_layout.addWidget(self.json_project_status)
+        self.json_inventory_status = QLabel("Media inventory is scanned automatically when a project opens.")
+        self.json_inventory_status.setObjectName("Muted")
+        project_layout.addWidget(self.json_inventory_status)
+        self.json_timeline_status = QLabel("No timeline loaded.")
+        project_layout.addWidget(self.json_timeline_status)
+        layout.addWidget(project_card)
+
+        actions = QHBoxLayout()
+        self.import_timeline_json_button = QPushButton("Import Timeline JSON")
+        self.import_timeline_json_button.setObjectName("Primary")
+        self.import_timeline_json_button.setMinimumHeight(38)
+        self.import_timeline_json_button.clicked.connect(self._import_timeline_json)
+        actions.addWidget(self.import_timeline_json_button)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+
+        self.json_import_status = QLabel(
+            "Ready. Import a timeline JSON, or use MCP to update the active project's JSON."
+        )
+        self.json_import_status.setWordWrap(True)
+        self.json_import_status.setObjectName("Muted")
+        layout.addWidget(self.json_import_status)
+        layout.addStretch(1)
+        self._refresh_json_workspace_status()
+        return page
+
+    def _refresh_json_workspace_status(self) -> None:
+        if not hasattr(self, "json_project_status"):
+            return
+        if not self.project or not self.project_root:
+            self.json_project_status.setText("No project selected. Open a project using the main project selector.")
+            self.json_inventory_status.setText("Media inventory is scanned automatically when a project opens.")
+            self.json_timeline_status.setText("No timeline loaded.")
+            self.import_timeline_json_button.setEnabled(False)
+            return
+        self.json_project_status.setText(
+            f"{self.project.get('title', self.project_root.name)}\n{self.project_root}"
+        )
+        self.json_inventory_status.setText(self.media_status.text())
+        try:
+            timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
+            visual_count = sum(1 for clip in timeline.clips if clip.kind in {"video", "image"})
+            self.json_timeline_status.setText(
+                f"Timeline: {visual_count} visual scenes · {len(timeline.clips)} total clips · "
+                f"{timeline.duration:.2f}s"
+            )
+        except (TypeError, ValueError):
+            self.json_timeline_status.setText("Timeline JSON needs validation.")
+        busy = bool(self.scan_worker and self.scan_worker.isRunning())
+        self.import_timeline_json_button.setEnabled(not busy)
+        if busy:
+            self.json_import_status.setText(
+                "Media inventory scan in progress. Timeline import will be available when it finishes."
+            )
 
     def _project_tab(self) -> QWidget:
         page = QWidget()
@@ -228,6 +315,7 @@ class CBuilderHost(QWidget):
         self._restore_planner_controls()
         self._scan_media()
         self._refresh_timeline()
+        self._refresh_json_workspace_status()
 
     def _on_shared_project_updated(self, root, document) -> None:
         """Refresh project-backed scene data without discarding the media scan or editor state."""
@@ -243,6 +331,7 @@ class CBuilderHost(QWidget):
         self.project_status.setText(f"{document.get('title', self.project_root.name)}\\n{self.project_root}")
         self._restore_planner_controls()
         self._refresh_timeline()
+        self._refresh_json_workspace_status()
     def _save_active_project(self) -> None:
         if not self.project or not self.project_root:
             raise ValueError("Open a HyperFame project first.")
@@ -967,6 +1056,8 @@ class CBuilderHost(QWidget):
             self.timeline_json_status.setText(
                 f"Imported {len(TimelineDocument.from_dict(self.project['timeline']).clips)} timeline clips from {Path(filename).name}."
             )
+            self.json_import_status.setText(f"Imported {Path(filename).name} successfully.")
+            self._refresh_json_workspace_status()
         except (OSError, TypeError, ValueError) as exc:
             QMessageBox.warning(self, "Import Timeline JSON", str(exc))
 
@@ -1356,11 +1447,13 @@ class CBuilderHost(QWidget):
                 self._save_active_project()
             except (OSError, ValueError) as exc:
                 self.media_status.setText(f"Inventory scanned but could not be saved: {exc}")
+        self._refresh_json_workspace_status()
 
     def _scan_failed(self, message: str, generation: int | None = None) -> None:
         if generation is not None and generation != self._scan_generation:
             return
         self.media_status.setText("Media scan failed.")
+        self._refresh_json_workspace_status()
         QMessageBox.warning(self, "Media Library", message)
 
     def _filter_media(self, *_args) -> None:
