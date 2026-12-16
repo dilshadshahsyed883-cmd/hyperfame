@@ -171,13 +171,13 @@ chown vps1deploy "$ARCHIVE"
 DIGEST="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
 /usr/local/sbin/hyperfame-web-deploy deploy "$SHA" "$ARCHIVE" "$DIGEST"
 DEPLOY_COMPLETED=1
-curl -fsS --max-time 6 http://127.0.0.1:18873/healthz >/dev/null ||
+curl -fsS --max-time 6 http://127.0.0.1:18878/healthz >/dev/null ||
   fail 'HyperFame loopback health unavailable after staging'
 [[ "$(curl -sS --max-time 6 -o /dev/null -w '%{http_code}' \
-     http://127.0.0.1:18873/dashboard)" == 401 ]] ||
+     http://127.0.0.1:18878/dashboard)" == 401 ]] ||
   fail 'Anonymous dashboard is not denied'
 [[ "$(curl -sS --max-time 6 -o /dev/null -w '%{http_code}' \
-     http://127.0.0.1:18873/auth/login)" == 200 ]] ||
+     http://127.0.0.1:18878/auth/login)" == 200 ]] ||
   fail 'Local admin login page unavailable'
 SUCCESS=1
 printf 'HYPERFAME_LOOPBACK_STAGE=PASS\nPUBLIC_NGINX_CUTOVER=NOT_PERFORMED\n'
