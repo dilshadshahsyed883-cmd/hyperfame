@@ -26,7 +26,7 @@ from threading import RLock
 from typing import Any, Iterable
 
 from hyperfame.core import project as project_store
-from hyperfame.core.media_library import MediaAsset
+from hyperfame.core.media_library import MediaAsset, scan_media_folder
 from hyperfame.core.settings import application_data_dir
 
 
@@ -954,11 +954,60 @@ class ProjectService:
 
 
 class MediaService:
-    """Local-only media probe and project asset import."""
+    """Local media inventory, probe and project asset import."""
 
     def __init__(self, workspace: WorkspaceService, projects: ProjectService):
         self.workspace = workspace
         self.projects = projects
+        self._inventory_snapshots: dict[str, dict[str, Any]] = {}
+
+    def _inventory_roots(
+        self, project_path: Path, folder_paths: list[str] | None = None,
+    ) -> list[tuple[Path, str]]:
+        if folder_paths is not None:
+            if not isinstance(folder_paths, list) or len(folder_paths) > 16:
+                raise HeadlessMCPError("invalid_arguments", "folders must contain no more than 16 authorized directory paths.")
+            candidates = [(value, "custom") for value in folder_paths]
+        else:
+            root = project_path
+            candidates = []
+            definitions = (
+                ("supporting", (root / "Supporting clips", root / "Clips" / "Supporting clips")),
+                ("intro", (
+                    root / "intro" / root.name, root / "Intro" / root.name,
+                    root / "intro", root / "Intro",
+                    root.parent.parent / "intro" / root.name,
+                    root.parent.parent / "Intro" / root.name,
+                )),
+                ("clips", (root / "Clips", root / "clips", root / "media")),
+                ("narration", (root / "Narration", root / "narration", root / "audio")),
+                ("music", (root / "Music", root / "music")),
+                ("sfx", (root / "SFX", root / "Sound Effects", root / "SoundEffects")),
+            )
+            for group, paths in definitions:
+                candidates.extend((path, group) for path in paths)
+
+        found: list[tuple[Path, str]] = []
+        seen: set[str] = set()
+        for raw, group in candidates:
+            if not isinstance(raw, (str, Path)) or not str(raw).strip():
+                if folder_paths is not None:
+                    raise HeadlessMCPError("invalid_arguments", "Every folders entry must be a non-empty path string.")
+                continue
+            try:
+                folder = self.workspace.resolve(raw)
+            except HeadlessMCPError:
+                if folder_paths is not None:
+                    raise
+                continue
+            if not folder.is_dir() or _is_reparse_or_symlink(folder):
+                continue
+            key = os.path.normcase(str(folder))
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append((folder, group))
+        return found
 
     @staticmethod
     def _kind(path: Path) -> str:
@@ -970,6 +1019,352 @@ class MediaService:
         if ext in AUDIO_EXTENSIONS:
             return "audio"
         raise HeadlessMCPError("invalid_arguments", "Unsupported media file extension.")
+
+    def _inventory_stamps(self, roots: list[tuple[Path, str]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        root_rows: list[dict[str, Any]] = []
+        stamps: list[dict[str, Any]] = []
+        seen_paths: set[str] = set()
+        for folder, group in roots:
+            rows = []
+            try:
+                scanned = scan_media_folder(folder, probe_metadata=False)
+            except (OSError, ValueError) as exc:
+                raise HeadlessMCPError("invalid_arguments", f"Unable to scan media folder {folder.name}: {exc}") from exc
+            for asset in scanned:
+                try:
+                    path = self.workspace.resolve(asset.path)
+                    info = _is_regular_single_link(path)
+                except (HeadlessMCPError, OSError):
+                    continue
+                key = os.path.normcase(str(path))
+                if key in seen_paths:
+                    continue
+                seen_paths.add(key)
+                stamp = {
+                    "path": str(path),
+                    "sizeBytes": int(info.st_size),
+                    "modifiedNs": int(getattr(info, "st_mtime_ns", int(info.st_mtime * 1_000_000_000))),
+                    "sourceGroup": group,
+                }
+                rows.append(stamp)
+                stamps.append(stamp)
+            root_rows.append({"path": str(folder), "group": group, "files": rows})
+        stamps.sort(key=lambda item: os.path.normcase(item["path"]))
+        return root_rows, stamps
+
+    def _verify_inventory_snapshot(self, snapshot: dict[str, Any]) -> None:
+        try:
+            _, current_stamps = self._inventory_stamps([
+                (Path(item["path"]), item["group"]) for item in snapshot["roots"]
+            ])
+        except HeadlessMCPError as exc:
+            raise HeadlessMCPError("conflict", "A media library folder changed or became unavailable during paging.") from exc
+        expected = [
+            (os.path.normcase(item["path"]), item["sizeBytes"], item["modifiedNs"])
+            for item in snapshot["stamps"]
+        ]
+        current = [
+            (os.path.normcase(item["path"]), item["sizeBytes"], item["modifiedNs"])
+            for item in current_stamps
+        ]
+        if expected != current:
+            raise HeadlessMCPError(
+                "conflict",
+                "Media files changed during inventory paging. Restart media_inventory at offset 0.",
+            )
+        for item in snapshot.get("externalStamps", []):
+            try:
+                path = self.workspace.resolve(item["path"])
+                info = _is_regular_single_link(path)
+            except (HeadlessMCPError, OSError) as exc:
+                raise HeadlessMCPError("conflict", "A project-linked media file changed during inventory paging.") from exc
+            modified_ns = int(getattr(info, "st_mtime_ns", int(info.st_mtime * 1_000_000_000)))
+            if int(info.st_size) != item["sizeBytes"] or modified_ns != item["modifiedNs"]:
+                raise HeadlessMCPError("conflict", "A project-linked media file changed during inventory paging.")
+        for item in snapshot["assets"]:
+            if item.get("status") != "missing":
+                continue
+            try:
+                candidate = self.workspace.resolve(item["path"], allow_missing=True)
+            except HeadlessMCPError as exc:
+                raise HeadlessMCPError("conflict", "A missing project asset path changed during inventory paging.") from exc
+            if candidate.is_file():
+                raise HeadlessMCPError("conflict", "A previously missing project asset appeared during inventory paging.")
+        by_asset_id = {
+            str(item.get("asset_id")): item for item in snapshot["assets"]
+            if item.get("asset_id")
+        }
+        for group in snapshot.get("duplicateGroups", []):
+            expected_hash = str(group.get("sha256") or "")
+            for asset_id in group.get("assetIds", []):
+                item = by_asset_id.get(str(asset_id))
+                if not item:
+                    raise HeadlessMCPError("conflict", "A duplicate media group changed during inventory paging.")
+                try:
+                    digest = _sha256_file(self.workspace.resolve(item["path"]))
+                except (OSError, HeadlessMCPError) as exc:
+                    raise HeadlessMCPError("conflict", "A duplicate media file changed during inventory paging.") from exc
+                if not hmac.compare_digest(digest, expected_hash):
+                    raise HeadlessMCPError("conflict", "A duplicate media file changed during inventory paging.")
+
+    def inventory(
+        self,
+        project_path: str,
+        *,
+        folders: list[str] | None = None,
+        offset: int = 0,
+        limit: int = 50,
+        expected_project_revision: str | None = None,
+        expected_inventory_revision: str | None = None,
+        include_duplicates: bool = True,
+    ) -> dict[str, Any]:
+        """Return a revision-bound, paginated view of project and library media."""
+        session = self.projects._session(project_path)
+        if type(offset) is not int or not 0 <= offset <= MAX_ENTRIES:
+            raise HeadlessMCPError("invalid_arguments", "offset must be between 0 and 100000.")
+        if type(limit) is not int or not 1 <= limit <= MAX_PAGE:
+            raise HeadlessMCPError("invalid_arguments", "limit must be between 1 and 100.")
+        if expected_project_revision is not None and not isinstance(expected_project_revision, str):
+            raise HeadlessMCPError("invalid_arguments", "expectedProjectRevision must be a string.")
+        if expected_inventory_revision is not None and not isinstance(expected_inventory_revision, str):
+            raise HeadlessMCPError("invalid_arguments", "expectedInventoryRevision must be a string.")
+        project_revision = self.projects.revisions.read(session.path, session.document)
+        if expected_project_revision and not hmac.compare_digest(project_revision, expected_project_revision):
+            raise HeadlessMCPError("conflict", "Project revision changed; inspect the project again.")
+        cache_key = os.path.normcase(str(session.path))
+        snapshot = self._inventory_snapshots.get(cache_key)
+
+        if expected_inventory_revision:
+            if folders is not None:
+                raise HeadlessMCPError("invalid_arguments", "Do not send folders when paging an existing inventory snapshot.")
+            if not snapshot or not hmac.compare_digest(
+                snapshot["inventoryRevision"], expected_inventory_revision
+            ):
+                raise HeadlessMCPError(
+                    "conflict", "Inventory snapshot is unavailable or stale. Restart media_inventory at offset 0."
+                )
+            if not hmac.compare_digest(snapshot["projectRevision"], project_revision):
+                self._inventory_snapshots.pop(cache_key, None)
+                raise HeadlessMCPError("conflict", "Project changed after inventory inspection; restart at offset 0.")
+            self._verify_inventory_snapshot(snapshot)
+        else:
+            if offset:
+                raise HeadlessMCPError(
+                    "invalid_arguments", "Provide expectedInventoryRevision when requesting a later inventory page."
+                )
+            roots = self._inventory_roots(session.path, folders)
+            root_rows, stamps = self._inventory_stamps(roots)
+            project_assets = session.document.get("assets", [])
+            if not isinstance(project_assets, list):
+                project_assets = []
+            project_by_path: dict[str, dict[str, Any]] = {}
+            for item in project_assets:
+                if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+                    continue
+                raw = Path(item["path"]).expanduser()
+                candidate = raw if raw.is_absolute() else session.path / raw
+                try:
+                    resolved = self.workspace.resolve(candidate, allow_missing=True)
+                except HeadlessMCPError:
+                    continue
+                project_by_path[os.path.normcase(str(resolved))] = item
+
+            timeline = session.document.get("timeline", {})
+            clips = timeline.get("clips", []) if isinstance(timeline, dict) else []
+            used_ids = {
+                str(clip.get("asset_id") or clip.get("assetId") or clip.get("mediaId"))
+                for clip in clips if isinstance(clip, dict)
+                and (clip.get("asset_id") or clip.get("assetId") or clip.get("mediaId"))
+            }
+            stamps_by_path = {item["path"]: item for item in stamps}
+            rows: list[dict[str, Any]] = []
+            seen_inventory_paths: set[str] = set()
+            for folder, group in roots:
+                try:
+                    scanned = scan_media_folder(folder, probe_metadata=True)
+                except (OSError, ValueError) as exc:
+                    raise HeadlessMCPError("invalid_arguments", f"Unable to inspect media folder {folder.name}: {exc}") from exc
+                for asset in scanned:
+                    try:
+                        path = self.workspace.resolve(asset.path)
+                        _is_regular_single_link(path)
+                    except (HeadlessMCPError, OSError):
+                        continue
+                    path_key = os.path.normcase(str(path))
+                    if path_key in seen_inventory_paths:
+                        continue
+                    seen_inventory_paths.add(path_key)
+                    stamp = stamps_by_path.get(str(path))
+                    if stamp is None:
+                        continue
+                    project_asset = project_by_path.get(path_key)
+                    row = asset.to_dict()
+                    if project_asset and project_asset.get("asset_id"):
+                        row["asset_id"] = str(project_asset["asset_id"])
+                    row.update({
+                        "path": str(path),
+                        "sourceGroup": stamp["sourceGroup"],
+                        "modifiedAtNs": stamp["modifiedNs"],
+                        "isImported": project_asset is not None,
+                        "isUsed": bool(project_asset and str(project_asset.get("asset_id")) in used_ids),
+                    })
+                    row["status"] = "used" if row["isUsed"] else ("unused" if row["isImported"] else "library_only")
+                    rows.append(row)
+
+            present_paths = {os.path.normcase(item["path"]) for item in rows}
+            for item in project_assets:
+                if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+                    continue
+                raw = Path(item["path"]).expanduser()
+                candidate = raw if raw.is_absolute() else session.path / raw
+                try:
+                    resolved = self.workspace.resolve(candidate, allow_missing=True)
+                except HeadlessMCPError:
+                    continue
+                path_key = os.path.normcase(str(resolved))
+                if path_key in present_paths:
+                    continue
+                asset_id = str(item.get("asset_id") or "")
+                exists = resolved.is_file()
+                file_info = None
+                if exists:
+                    try:
+                        file_info = _is_regular_single_link(resolved)
+                    except HeadlessMCPError:
+                        exists = False
+                is_used = asset_id in used_ids
+                rows.append({
+                    "asset_id": asset_id,
+                    "path": str(resolved),
+                    "relative_path": item.get("relative_path") or resolved.name,
+                    "filename": item.get("filename") or resolved.name,
+                    "media_type": item.get("media_type") or "unknown",
+                    "extension": item.get("extension") or resolved.suffix.lower(),
+                    "size_bytes": int(file_info.st_size) if file_info else item.get("size_bytes"),
+                    "duration": item.get("duration"),
+                    "width": item.get("width"),
+                    "height": item.get("height"),
+                    "frame_rate": item.get("frame_rate"),
+                    "has_audio": bool(item.get("has_audio")),
+                    "has_video": bool(item.get("has_video")),
+                    "modifiedAtNs": int(getattr(file_info, "st_mtime_ns", 0)) if file_info else None,
+                    "sourceGroup": "project_asset" if exists else "missing",
+                    "isImported": True,
+                    "isUsed": is_used,
+                    "status": "used" if is_used and exists else ("unused" if exists else "missing"),
+                })
+
+            rows.sort(key=lambda item: (
+                str(item.get("media_type", "")).casefold(),
+                str(item.get("filename", "")).casefold(),
+                str(item.get("path", "")).casefold(),
+            ))
+            duplicate_groups: list[dict[str, Any]] = []
+            duplicate_candidates: list[dict[str, Any]] = []
+            if include_duplicates:
+                size_groups: dict[tuple[str, int], list[dict[str, Any]]] = {}
+                for row in rows:
+                    if row.get("status") == "missing":
+                        continue
+                    try:
+                        size = int(row.get("size_bytes") or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if size > 0:
+                        size_groups.setdefault((str(row.get("media_type")), size), []).append(row)
+                for (kind, size), candidates in size_groups.items():
+                    if len(candidates) < 2:
+                        continue
+                    if size > 1024 * 1024 * 1024:
+                        duplicate_candidates.append({
+                            "mediaType": kind, "sizeBytes": size,
+                            "assetIds": [item.get("asset_id") for item in candidates],
+                            "verified": False, "reason": "Hashing skipped for files larger than 1 GiB.",
+                        })
+                        continue
+                    by_hash: dict[str, list[dict[str, Any]]] = {}
+                    for row in candidates:
+                        try:
+                            digest = _sha256_file(self.workspace.resolve(row["path"]))
+                        except (OSError, HeadlessMCPError):
+                            continue
+                        by_hash.setdefault(digest, []).append(row)
+                    for digest, matches in by_hash.items():
+                        if len(matches) > 1:
+                            group_id = digest[:16]
+                            for item in matches:
+                                item["duplicateGroup"] = group_id
+                            duplicate_groups.append({
+                                "groupId": group_id, "sha256": digest,
+                                "mediaType": kind, "sizeBytes": size,
+                                "assetIds": [item.get("asset_id") for item in matches],
+                                "verified": True,
+                            })
+
+            external_stamps = [
+                {
+                    "path": item["path"],
+                    "sizeBytes": int(item.get("size_bytes") or 0),
+                    "modifiedNs": int(item.get("modifiedAtNs") or 0),
+                }
+                for item in rows if item.get("sourceGroup") == "project_asset"
+            ]
+            stamps_payload = {
+                "projectRevision": project_revision,
+                "roots": [{"path": item["path"], "group": item["group"]} for item in root_rows],
+                "files": [
+                    [item["path"], item["sizeBytes"], item["modifiedNs"]]
+                    for item in stamps
+                ],
+                "externalFiles": [
+                    [item["path"], item["sizeBytes"], item["modifiedNs"]]
+                    for item in external_stamps
+                ],
+                "duplicateHashes": [item["sha256"] for item in duplicate_groups],
+            }
+            inventory_revision = hashlib.sha256(_canonical_json(stamps_payload)).hexdigest()
+            snapshot = {
+                "projectRevision": project_revision,
+                "inventoryRevision": inventory_revision,
+                "roots": root_rows,
+                "stamps": stamps,
+                "externalStamps": external_stamps,
+                "assets": rows,
+                "duplicateGroups": duplicate_groups,
+                "duplicateCandidates": duplicate_candidates,
+                "generatedAt": _now(),
+            }
+            self._inventory_snapshots[cache_key] = snapshot
+
+        rows = snapshot["assets"]
+        page = rows[offset:offset + limit]
+        counts = {
+            "video": sum(1 for item in rows if item.get("media_type") == "video"),
+            "image": sum(1 for item in rows if item.get("media_type") == "image"),
+            "audio": sum(1 for item in rows if item.get("media_type") == "audio"),
+            "used": sum(1 for item in rows if item.get("status") == "used"),
+            "unused": sum(1 for item in rows if item.get("status") == "unused"),
+            "libraryOnly": sum(1 for item in rows if item.get("status") == "library_only"),
+            "missing": sum(1 for item in rows if item.get("status") == "missing"),
+            "duplicateGroups": len(snapshot["duplicateGroups"]),
+            "duplicateCandidates": len(snapshot["duplicateCandidates"]),
+        }
+        return {
+            "projectPath": str(session.path),
+            "projectRevision": snapshot["projectRevision"],
+            "inventoryRevision": snapshot["inventoryRevision"],
+            "generatedAt": snapshot["generatedAt"],
+            "roots": [{"path": item["path"], "group": item["group"]} for item in snapshot["roots"]],
+            "counts": counts,
+            "total": len(rows),
+            "offset": offset,
+            "limit": limit,
+            "nextOffset": offset + len(page) if offset + len(page) < len(rows) else None,
+            "assets": page,
+            "duplicateGroups": snapshot["duplicateGroups"],
+            "duplicateCandidates": snapshot["duplicateCandidates"],
+            "revisionBound": True,
+        }
 
     def probe(self, raw_path: str) -> dict[str, Any]:
         path = self.workspace.resolve(raw_path)
