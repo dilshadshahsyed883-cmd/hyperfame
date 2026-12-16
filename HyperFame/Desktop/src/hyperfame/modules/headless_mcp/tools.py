@@ -419,6 +419,7 @@ def _handler(name: str, services: HeadlessServices, registry: ToolRegistry) -> C
                             },
                             "bulk_transition": {"modes": ["apply", "remove"], "providerModes": ["random", "favorites"]},
                             "bulk_effects": {"modes": ["apply", "remove", "remove_preset"], "providerModes": ["random", "favorites", "particle", "remove_particles"]},
+                            "bulk_color_grade": {"modes": ["apply", "remove", "reset"], "presets": ["concat.adjust", "concat.curves", "concat.lut-*"]},
                             "bulk_adjustment": {"modes": ["set", "canvas", "fit", "fill"]},
                             "bulk_canvas": {"modes": ["apply", "remove"]},
                         },
