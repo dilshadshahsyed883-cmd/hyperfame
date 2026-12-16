@@ -551,10 +551,12 @@ def apply_color_grading_recipe(
         raise CreativeAssetError("Color grading recipe must be an object.")
     if not include_images and not include_video:
         raise CreativeAssetError("Select Images, Video Clips, or both.")
-    catalogue = build_catalogue()
-    lut_rows = {item["id"]: item for item in catalogue["cinematic_luts"]}
     adjust = _validate_adjust(recipe.get("adjust", {}))
     lut_id = recipe.get("lut_id")
+    lut_rows = {}
+    if lut_id:
+        catalogue = build_catalogue()
+        lut_rows = {item["id"]: item for item in catalogue["cinematic_luts"]}
     stages: list[dict[str, Any]] = []
     if adjust:
         stages.append({"id": "concat.adjust", "params": adjust, "enabled": True})
