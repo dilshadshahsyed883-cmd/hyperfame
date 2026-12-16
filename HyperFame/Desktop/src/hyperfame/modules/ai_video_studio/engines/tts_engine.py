@@ -89,6 +89,9 @@ async def synthesize_with_retry(*args, attempts: int = 3, **kwargs):
             )
         except Exception as exc:
             last_error = exc
+            stopped = kwargs.get("stopped")
+            if callable(stopped) and stopped():
+                raise RuntimeError("Generation cancelled by user.") from exc
             if attempt + 1 < attempts:
                 await asyncio.sleep(1.25 * (attempt + 1))
     raise RuntimeError(f"Section failed after {attempts} attempts: {last_error}") from last_error
