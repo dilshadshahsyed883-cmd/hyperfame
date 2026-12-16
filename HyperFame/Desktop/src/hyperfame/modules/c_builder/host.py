@@ -201,6 +201,9 @@ class CBuilderHost(QWidget):
         self.project_root = Path(root)
         self.project = document
         self.project_name.setText(str(document.get("title", self.project_root.name)))
+        state = document.get("metadata", {}).get("c_builder", {})
+        saved_preferences = CBuilderPreferences.from_dict(state.get("preferences", {}))
+        self.output_folder.setText(str(state.get("output_folder") or saved_preferences.output_folder or "exports"))
         self.project_status.setText(f"{document.get('title', self.project_root.name)}\\n{self.project_root}")
         self._refresh_timeline()
     def _save_active_project(self) -> None:
