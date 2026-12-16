@@ -2483,11 +2483,7 @@ class CBuilderHost(QWidget):
             self.project["timeline"] = timeline.to_dict()
             self._save_active_project()
             self._refresh_timeline()
-            for row in range(self.timeline_table.rowCount()):
-                item = self.timeline_table.item(row, 0)
-                if item and item.data(Qt.ItemDataRole.UserRole) == clip_id:
-                    self.timeline_table.selectRow(row)
-                    break
+            self._select_scene_by_id(clip_id)
         except (StopIteration, ValueError) as exc:
             QMessageBox.warning(self, "Scenes", str(exc))
     def _refresh_keyframes(self, clip=None) -> None:
@@ -2525,6 +2521,13 @@ class CBuilderHost(QWidget):
             item = self.timeline_table.item(row, 0)
             if item and item.data(Qt.ItemDataRole.UserRole) == clip_id:
                 self.timeline_table.selectRow(row)
+                for card_row in range(self.scene_cards.count()):
+                    card = self.scene_cards.item(card_row)
+                    if card and card.data(Qt.ItemDataRole.UserRole) == clip_id:
+                        blocker = QSignalBlocker(self.scene_cards)
+                        self.scene_cards.setCurrentRow(card_row)
+                        del blocker
+                        break
                 return
 
     def _add_keyframe(self) -> None:
