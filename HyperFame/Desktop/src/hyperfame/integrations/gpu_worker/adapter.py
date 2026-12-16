@@ -112,7 +112,7 @@ def _concat_clip_keys(
             value = float(item["value"])
         except (KeyError, TypeError, ValueError) as exc:
             raise GPUCompatibilityError(f"Clip {clip_id} has an invalid keyframe: {exc}") from exc
-        interpolation = item.get("interpolation")
+        interpolation = item.get("interpolation", "linear")
         if interpolation not in {"linear", "hold", "ease-in", "ease-out", "ease-in-out"}:
             ease = item.get("ease")
             try:
