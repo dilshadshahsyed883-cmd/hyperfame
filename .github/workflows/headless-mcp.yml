@@ -53,7 +53,7 @@ jobs:
           HYPERFAME_MCP_ROOTS: ${{ runner.temp }}/hyperfame-workspace
         run: |
           python -c "import os; from pathlib import Path; Path(os.environ['HYPERFAME_MCP_ROOTS']).mkdir(parents=True, exist_ok=True)"
-          python -c "import asyncio; from hyperfame.modules.ai_video_studio.powershell_mcp.server import mcp, HEADLESS_MCP_TOOL_NAMES; tools = asyncio.run(mcp.list_tools()); names = {tool.name for tool in tools}; assert len(HEADLESS_MCP_TOOL_NAMES) >= 109; assert set(HEADLESS_MCP_TOOL_NAMES).issubset(names); assert {'run_powershell', 'get_system_info'}.issubset(names); result = asyncio.run(mcp.call_tool('concat_version', {})); assert result; print('Combined MCP passed: native=%d total=%d' % (len(HEADLESS_MCP_TOOL_NAMES), len(names)))"
+          python -c "import asyncio; from hyperfame.modules.ai_video_studio.powershell_mcp.server import mcp, HEADLESS_MCP_TOOL_NAMES; tools = asyncio.run(mcp.list_tools()); names = {tool.name for tool in tools}; assert len(HEADLESS_MCP_TOOL_NAMES) >= 109; assert len(names) >= len(HEADLESS_MCP_TOOL_NAMES) + 46; assert set(HEADLESS_MCP_TOOL_NAMES).issubset(names); assert {'run_powershell', 'get_system_info'}.issubset(names); result = asyncio.run(mcp.call_tool('concat_version', {})); assert result; print('Combined MCP passed: native=%d total=%d' % (len(HEADLESS_MCP_TOOL_NAMES), len(names)))"
       - name: Run Headless MCP acceptance tests
         env:
           PYTHONPATH: src
