@@ -1177,7 +1177,7 @@ class MainWindow(QMainWindow):
     def make_windows_mcp(self):
         page, lay = self.page_shell(
             "Windows MCP & Automation",
-            "PowerShell, desktop control, browser automation, diagnostics and secure tunnel controls in the same studio."
+            "Windows automation plus HyperFame's native editing, media, narration, rendering and secure tunnel controls in the same studio."
         )
 
         local_panel, local_layout = panel("Local MCP server")
@@ -1337,12 +1337,12 @@ class MainWindow(QMainWindow):
     def _test_mcp_server(self):
         from .services.powershell_mcp_control import test_server_import
         self.mcp_server_status_label.setText("Status: Testing…")
-        self._append_mcp_log("Testing PowerShell MCP import and tool registration…")
+        self._append_mcp_log("Testing combined HyperFame MCP: Windows automation plus native Headless tools…")
         ok, output = test_server_import(sys.executable, str(APP_DIR))
         if ok:
-            self.mcp_server_status_label.setText("Status: Ready · MCP module imports successfully")
+            self.mcp_server_status_label.setText("Status: Ready · native Headless tools loaded")
             self.mcp_server_status_label.setStyleSheet("color:#71D6A0;")
-            self._append_mcp_log("PASS: PowerShell MCP server imported successfully.")
+            self._append_mcp_log("PASS: Combined HyperFame MCP exposes Windows automation and native Headless tools.")
         else:
             self.mcp_server_status_label.setText("Status: Test failed · check dependencies")
             self.mcp_server_status_label.setStyleSheet("color:#E6B566;")
@@ -1361,8 +1361,8 @@ class MainWindow(QMainWindow):
             self.mcp_config_path_label.setText(f"Codex config: {config}")
             self.mcp_server_status_label.setText(f"Status: Registered as '{name}' · restart Codex to load it")
             self.mcp_server_status_label.setStyleSheet("color:#71D6A0;")
-            self._append_mcp_log(f"Registered local STDIO MCP server in {config}. Existing config backed up as .bak when applicable.")
-            QMessageBox.information(self, "MCP registered", f"PowerShell MCP was registered in:\n{config}\n\nRestart Codex to load the server.")
+            self._append_mcp_log(f"Registered combined local STDIO MCP server in {config}. Existing config backed up as .bak when applicable.")
+            QMessageBox.information(self, "MCP registered", f"Combined HyperFame MCP was registered in:\n{config}\n\nRestart Codex to load the combined MCP server.")
         except Exception as exc:
             QMessageBox.critical(self, "Registration failed", str(exc))
 
