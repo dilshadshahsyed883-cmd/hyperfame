@@ -559,7 +559,7 @@ for line in sys.stdin:
 
     output = tmp_path / "rendered.mp4"
     started = service.dispatch("export_start", {"path": str(root), "output": str(output)}, services)
-    assert started["job"] == "export-1"
+    assert started.get("job") == "export-1", started
     status = service.dispatch("export_status", {"job": "export-1"}, services)
     assert status["state"] == "done"
     assert status["verified"] is True

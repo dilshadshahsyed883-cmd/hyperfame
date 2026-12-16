@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 from typing import Any
+from uuid import uuid4
 
 from .catalog import NATIVE_EXPORT_PREVIEW_TOOL_NAMES
 from .context import project_context, resolve_path
@@ -190,6 +191,7 @@ class NativeConcatMCPProvider:
     def __init__(self, services: Any = None) -> None:
         self.services = services
         self._lock = threading.RLock()
+        self._instance_id = uuid4().hex[:12]
         self._sessions: dict[tuple[str, str, tuple[str, ...]], dict[str, Any]] = {}
         self._job_sessions: dict[str, tuple[str, str, tuple[str, ...]]] = {}
         self._custom_command = self._configured_command()
@@ -306,10 +308,15 @@ class NativeConcatMCPProvider:
             self._binary = binary
         return [str(binary), "headless"], self._source_root or binary.parent
 
-    def _stage_project(self, root: Path, project: dict[str, Any], revision: str) -> Path:
+    def _stage_project(
+        self, root: Path, project: dict[str, Any], revision: str, allowed_roots: list[Path]
+    ) -> Path:
         from hyperfame.modules.c_builder.concat_bridge import export_concat_document
 
-        token = hashlib.sha256(f"{root}\0{revision}".encode("utf-8")).hexdigest()[:24]
+        roots_key = os.pathsep.join(str(item) for item in allowed_roots)
+        token = hashlib.sha256(
+            f"{root}\0{revision}\0{roots_key}\0{self._instance_id}".encode("utf-8")
+        ).hexdigest()[:24]
         stage = root / ".hyperfame" / "native-concat" / token
         stage = resolve_path(stage, self.services, allow_missing=True)
         stage.mkdir(parents=True, exist_ok=True)
@@ -354,7 +361,7 @@ class NativeConcatMCPProvider:
             current = self._sessions.get(key)
             if current and current["process"].alive:
                 return current, root, project, str(revision)
-            stage = self._stage_project(root, project, str(revision))
+            stage = self._stage_project(root, project, str(revision), allowed_roots)
             command, cwd = self._command()
             process = _ConcatMCPProcess(command, cwd=cwd, roots=allowed_roots)
             try:
@@ -383,6 +390,7 @@ class NativeConcatMCPProvider:
             if session["active_jobs"]:
                 continue
             session["process"].close()
+            shutil.rmtree(session["stage"], ignore_errors=True)
             self._sessions.pop(key, None)
             for job, owner in list(self._job_sessions.items()):
                 if owner == key:
@@ -550,6 +558,7 @@ class NativeConcatMCPProvider:
         with self._lock:
             for session in self._sessions.values():
                 session["process"].close()
+                shutil.rmtree(session["stage"], ignore_errors=True)
             self._sessions.clear()
             self._job_sessions.clear()
 
