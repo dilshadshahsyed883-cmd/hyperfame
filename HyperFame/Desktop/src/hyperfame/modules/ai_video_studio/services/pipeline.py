@@ -222,62 +222,27 @@ def run_voice_generation_stage(
     voice,
     progress=None,
     cancel_event=None,
+    rate=0,
+    pitch=0,
+    volume=0,
+    default_gap_ms=1000,
+    parallel_sections=3,
 ):
-    """Generate the complete project narration with the selected Edge TTS voice."""
-    project = Path(project_folder).expanduser().resolve()
-    if not project.is_dir():
-        raise NotADirectoryError(f"Project folder not found: {project}")
-    script = str(script or "").strip()
-    voice = str(voice or "").strip()
-    if not script:
-        raise ValueError("The saved project script is empty.")
-    if not voice or voice.lower().startswith("select"):
-        raise ValueError("Choose an Edge TTS voice in the project setup before starting the pipeline.")
-    if cancel_event is not None and cancel_event.is_set():
-        raise InterruptedError("Voice generation cancelled.")
+    """Generate sectioned narration on the existing background production worker."""
+    from .section_narration import generate_sectioned_narration
 
-    narration_dir = project / "Narration"
-    narration_dir.mkdir(parents=True, exist_ok=True)
-    output = narration_dir / "narration.mp3"
-    boundaries = []
-
-    async def generate():
-        available = await list_voices()
-        if not any(row.get("ShortName") == voice for row in available):
-            raise ValueError(f"Selected Edge TTS voice is not currently available: {voice}")
-        return await synthesize_with_retry(
-            script, voice, 0, 0, 0, output,
-            stopped=lambda: bool(cancel_event and cancel_event.is_set()),
-            boundary_callback=lambda item: boundaries.append(item),
-        )
-
-    if progress:
-        progress({"stage": "Voice Generation", "status": "started", "output": str(output), "voice": voice})
-    result = asyncio.run(generate())
-    if cancel_event is not None and cancel_event.is_set():
-        output.unlink(missing_ok=True)
-        raise InterruptedError("Voice generation cancelled after synthesis.")
-    actual_duration = duration_ms(output)
-    manifest = {
-        "schema_version": 1,
-        "engine": "Microsoft Edge TTS via edge-tts",
-        "voice": voice,
-        "audio_file": "Narration/narration.mp3",
-        "duration_ms": actual_duration,
-        "duration_seconds": round(actual_duration / 1000, 3),
-        "file_size_bytes": result["bytes"],
-        "word_boundary_count": len(boundaries),
-        "word_boundaries": boundaries,
-    }
-    manifest_path = narration_dir / "narration_manifest.json"
-    temporary = manifest_path.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(manifest_path)
-    if progress:
-        progress({"stage": "Voice Generation", "status": "completed", "done": 1, "total": 1,
-                  "output": str(output), "duration_seconds": manifest["duration_seconds"]})
-    return {"audio_path": str(output), "manifest_file": str(manifest_path), **manifest}
-
+    return generate_sectioned_narration(
+        project_folder,
+        script,
+        voice,
+        rate=rate,
+        pitch=pitch,
+        volume=volume,
+        default_gap_ms=default_gap_ms,
+        parallel_sections=parallel_sections,
+        progress=progress,
+        cancel_event=cancel_event,
+    )
 
 def run_groq_analysis_stage(
     project_folder,
@@ -291,16 +256,30 @@ def run_groq_analysis_stage(
 ):
     """Stage 05: transcribe generated narration only; never perform scene analysis."""
     project = Path(project_folder).expanduser().resolve()
-    audio = Path(narration_audio).expanduser().resolve()
-    if not audio.is_file():
-        raise FileNotFoundError(f"Narration audio not found: {audio}")
-    if audio.stat().st_size > 100 * 1024 * 1024:
-        raise ValueError("Narration exceeds Groq's 100 MB transcription upload limit.")
     key = (api_key or load_groq_key()).strip()
     if not key:
         raise ValueError("Groq API key is not configured. Add it in Settings before running Groq Transcription.")
     if cancel_event is not None and cancel_event.is_set():
         raise InterruptedError("Groq transcription cancelled.")
+
+    section_manifest = project / "Narration" / "narration_sections.json"
+    if section_manifest.is_file():
+        from .section_narration import transcribe_sectioned_narration
+        return transcribe_sectioned_narration(
+            project,
+            narration_audio=narration_audio,
+            api_key=key,
+            model=transcription_model,
+            language=language,
+            progress=progress,
+            cancel_event=cancel_event,
+        )
+
+    audio = Path(narration_audio).expanduser().resolve()
+    if not audio.is_file():
+        raise FileNotFoundError(f"Narration audio not found: {audio}")
+    if audio.stat().st_size > 100 * 1024 * 1024:
+        raise ValueError("Narration exceeds Groq's 100 MB transcription upload limit.")
 
     analysis_dir = project / "Analysis"
     analysis_dir.mkdir(parents=True, exist_ok=True)
@@ -558,9 +537,17 @@ def run_media_pipeline(
                       "error": failure_summary or None, "message": failure_summary or "Clip extraction completed."})
         return {"media_json": media_batch, "clip_extraction": extracted}
 
+    narration_settings = config.get("narration_settings", {})
+    if not isinstance(narration_settings, dict):
+        narration_settings = {}
     voice_future = _STAGE_EXECUTOR.submit(
         run_voice_generation_stage, project, script, voice,
         progress=stage_progress("Voice Generation"), cancel_event=cancel_event,
+        rate=int(narration_settings.get("rate", 0)),
+        pitch=int(narration_settings.get("pitch", 0)),
+        volume=int(narration_settings.get("volume", 0)),
+        default_gap_ms=int(narration_settings.get("default_gap_ms", 1000)),
+        parallel_sections=int(narration_settings.get("parallel_sections", 3)),
     )
     clip_future = _STAGE_EXECUTOR.submit(run_clip_extraction)
     if progress:
