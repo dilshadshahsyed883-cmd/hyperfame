@@ -37,10 +37,9 @@ def _plan_media_types(slot_count, preferences, video_percent, rng):
         slot_count, video_percent=video_percent, image_percent=100.0 - video_percent
     )
     video_left, image_left = mix["video"], mix["image"]
-    if not _sequence_can_finish(
-        video_left, image_left,
-        preferences.max_consecutive_video, preferences.max_consecutive_image,
-    ):
+    max_video = preferences.max_consecutive_video if image_left else 0
+    max_image = preferences.max_consecutive_image if video_left else 0
+    if not _sequence_can_finish(video_left, image_left, max_video, max_image):
         raise ValueError("The selected image/video mix cannot satisfy the consecutive-run limits.")
     scores = [
         preferences.opening_video_percent
@@ -57,8 +56,8 @@ def _plan_media_types(slot_count, preferences, video_percent, rng):
         for kind in (preferred, "image" if preferred == "video" else "video"):
             remaining = video_left if kind == "video" else image_left
             limit = (
-                preferences.max_consecutive_video if kind == "video"
-                else preferences.max_consecutive_image
+                max_video if kind == "video"
+                else max_image
             )
             if remaining <= 0 or (limit and previous == kind and run_length >= limit):
                 continue
@@ -66,7 +65,7 @@ def _plan_media_types(slot_count, preferences, video_percent, rng):
             next_image = image_left - (kind == "image")
             if not _sequence_can_finish(
                 next_video, next_image,
-                preferences.max_consecutive_video, preferences.max_consecutive_image,
+                max_video, max_image,
             ):
                 continue
             chosen = kind
