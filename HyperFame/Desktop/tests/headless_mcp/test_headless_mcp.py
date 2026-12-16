@@ -277,5 +277,42 @@ class HeadlessMCPTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
 
 
+    def test_shared_server_registry_includes_headless_engine_tools(self):
+        from hyperfame.modules.headless_engines.catalog import TOOLS, NATIVE_EXPORT_PREVIEW_TOOL_NAMES
+        from hyperfame.modules.headless_mcp.server import create_registry
+
+        registry, services = create_registry()
+        expected = 29 + len(TOOLS) - len(NATIVE_EXPORT_PREVIEW_TOOL_NAMES)
+        self.assertEqual(len(services.capabilities), expected)
+        registered = set(registry.tools)
+        self.assertTrue(all(
+            item.name in registered for item in TOOLS
+            if item.name not in NATIVE_EXPORT_PREVIEW_TOOL_NAMES
+        ))
+        self.assertTrue(set(EXPECTED_TOOLS).issubset(registered))
+
+    def test_native_preview_images_are_returned_as_mcp_image_content(self):
+        from mcp.types import ImageContent, TextContent
+        from hyperfame.modules.headless_mcp.server import _tool_response_content
+
+        blocks = _tool_response_content({
+            "ok": True,
+            "result": {
+                "verified": True,
+                "content": [
+                    {"type": "text", "text": "Preview ready"},
+                    {"type": "image", "data": "aGVsbG8=", "mimeType": "image/png"},
+                ],
+            },
+        }, TextContent, ImageContent)
+        self.assertEqual(len(blocks), 2)
+        self.assertIsInstance(blocks[0], TextContent)
+        self.assertIsInstance(blocks[1], ImageContent)
+        self.assertEqual(blocks[1].data, "aGVsbG8=")
+        payload = json.loads(blocks[0].text)
+        self.assertEqual(payload["result"]["content"][1]["mimeType"], "image/png")
+        self.assertNotIn("data", payload["result"]["content"][1])
+
+
 if __name__ == "__main__":
     unittest.main()
