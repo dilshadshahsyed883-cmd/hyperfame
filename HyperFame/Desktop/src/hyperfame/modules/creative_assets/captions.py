@@ -14,7 +14,7 @@ from typing import Any
 from hyperfame.core.settings import application_data_dir
 from hyperfame.core.timeline import TimelineClip, TimelineDocument, TimelineTrack
 
-from .catalog import build_catalogue
+from .catalog import build_catalogue, resolve_gpu_font_family
 from .service import CreativeAssetError, _commit, _open_project, _timeline, _track, add_font_to_project
 
 
@@ -136,15 +136,15 @@ def _parse_toml(raw: str) -> dict[str, Any]:
 
 def _default_text_style() -> dict[str, Any]:
     return {
-        "content": "", "fontFamily": "Hanken Grotesk", "fontSize": 0.05,
-        "fontWeight": 600.0, "italic": False, "color": "#ffffff",
+        "content": "Your text", "fontFamily": "Cabinet Grotesk", "fontSize": 0.09,
+        "fontWeight": 700.0, "italic": False, "color": "#ffffff",
         "karaoke": False, "karaokeColor": "", "karaokeBackground": "",
         "karaokeWords": [], "karaokeWord": None, "align": "center",
         "opacity": 1.0, "strokeWidth": 0.0, "strokeColor": "#000000",
-        "shadow": True, "background": "", "backgroundRadius": 0.0,
-        "backgroundPaddingX": 0.0, "backgroundPaddingY": 0.0,
+        "shadow": True, "background": "", "backgroundRadius": 0.0135,
+        "backgroundPaddingX": 0.0315, "backgroundPaddingY": 0.018,
         "lineHeight": 1.2, "tracking": 0.0, "wordSpacing": 0.0,
-        "maxLines": 0, "maxWidth": 0.88, "maxHeight": 0.0,
+        "maxLines": 0, "maxWidth": 0.0, "maxHeight": 0.0,
         "backgroundFit": True, "decoration": None, "backdrop": None,
     }
 
@@ -160,6 +160,10 @@ def builtin_caption_preset(preset_id: str) -> dict[str, Any]:
     if not isinstance(source_style, dict):
         raise CreativeAssetError(f"Caption preset style is malformed: {preset_id}")
     style.update(source_style)
+    resolved_family = resolve_gpu_font_family(style.get("fontFamily", "Cabinet Grotesk"))
+    if resolved_family is None:
+        raise CreativeAssetError(f"Caption preset uses an unsupported custom font family: {style.get('fontFamily')}")
+    style["fontFamily"] = resolved_family
     style["content"] = str(style.get("content") or raw.get("sample") or preset["name"])
     style["karaokeWords"] = []
     style["karaokeWord"] = None
@@ -170,8 +174,6 @@ def builtin_caption_preset(preset_id: str) -> dict[str, Any]:
         "offsetY": float(raw.get("offsetY", 0.35)),
         "safeMargin": 0.08,
     }
-    if style.get("maxWidth", 0) in (0, 0.0):
-        style["maxWidth"] = 0.88
     return {
         "id": preset_id, "name": preset["name"], "style": style,
         "position": position, "sample": str(raw.get("sample") or preset["name"]),
@@ -614,13 +616,14 @@ def add_title_clip(
     if not isinstance(source_style, dict):
         raise CreativeAssetError(f"Text preset style is malformed: {preset_id}")
     style.update(source_style)
+    resolved_family = resolve_gpu_font_family(style.get("fontFamily", "Cabinet Grotesk"))
+    if resolved_family is None:
+        raise CreativeAssetError(f"Text preset uses an unsupported custom font family: {style.get('fontFamily')}")
+    style["fontFamily"] = resolved_family
     style["content"] = text.strip()
     style["karaokeWords"] = []
     style["karaokeWord"] = None
     style["backgroundFit"] = True
-    if style.get("maxWidth", 0) in (0, 0.0):
-        style["maxWidth"] = 0.88
-
     add_font_to_project(context, style.get("fontFamily", "Hanken Grotesk"))
     root, document = _open_project(context)
     timeline = _timeline(document)
