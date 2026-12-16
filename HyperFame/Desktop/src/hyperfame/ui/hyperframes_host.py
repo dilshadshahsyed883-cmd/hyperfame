@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QTimer, Signal
@@ -114,7 +115,7 @@ class HyperFramesWorkspace(QWidget):
         self.hf_fps.setDecimals(3)
         self.hf_fps.setValue(30.0)
         self.hf_workers = QSpinBox()
-        self.hf_workers.setRange(0, 64)
+        self.hf_workers.setRange(0, 24)
         self.hf_workers.setSpecialValueText("Auto")
         self.hf_browser_gpu = QCheckBox("Disable browser GPU acceleration")
         render_form.addRow("Output format", self.hf_format)
@@ -394,6 +395,9 @@ class HyperFramesWorkspace(QWidget):
                     "hyperframes", "render", str(self.current_project_root),
                     status="running", message="Official HyperFrames render started",
                 )
+                self.render_jobs.update(
+                    self._active_render_job_id, output_path=str(output)
+                )
             self._start_cli(command, working_directory)
         except (OSError, ValueError, RuntimeError) as exc:
             QMessageBox.warning(self, "HyperFrames", str(exc))
@@ -414,14 +418,32 @@ class HyperFramesWorkspace(QWidget):
             self._render_output_path = None
         self._refresh_hyperframes_status()
 
+    def _update_render_progress(self, output: str) -> None:
+        """Reflect CLI percentage updates in the shared export queue."""
+        job_id = self._active_render_job_id
+        if not job_id or self.render_jobs is None or not output:
+            return
+        matches = re.findall(r"(?<!\\d)(\\d{1,3})\\s*%", output)
+        if not matches:
+            return
+        progress = min(99.0, max(0.0, float(matches[-1])))
+        job = self.render_jobs.get(job_id)
+        if job is not None and job.status == "running":
+            self.render_jobs.update(
+                job_id, progress=progress,
+                message=f"HyperFrames render {progress:.0f}%",
+            )
+
     def _read_stdout(self) -> None:
         data = bytes(self.process.readAllStandardOutput()).decode("utf-8", errors="replace")
         if data:
+            self._update_render_progress(data)
             self.hf_output.appendPlainText(data.rstrip())
 
     def _read_stderr(self) -> None:
         data = bytes(self.process.readAllStandardError()).decode("utf-8", errors="replace")
         if data:
+            self._update_render_progress(data)
             self.hf_output.appendPlainText(data.rstrip())
 
     def _process_finished(self, exit_code: int, _exit_status: QProcess.ExitStatus) -> None:
