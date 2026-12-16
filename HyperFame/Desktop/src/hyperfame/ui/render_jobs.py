@@ -84,6 +84,7 @@ class RenderJobsPanel(QWidget):
             and (
                 job.engine in {"hyperframes", "gpu_worker"}
                 or (job.engine == "ffmpeg" and job.operation == "production pipeline")
+                or (job.engine == "groq" and job.operation == "transcript recovery")
             )
         )
         self.cancel_button.setEnabled(can_cancel)
