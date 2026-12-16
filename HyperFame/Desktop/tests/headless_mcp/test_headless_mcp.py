@@ -28,7 +28,7 @@ EXPECTED_TOOLS = {
     "filesystem_inspect", "filesystem_search", "filesystem_read", "filesystem_metadata",
     "filesystem_hash", "filesystem_mkdir", "filesystem_copy", "filesystem_write",
     "filesystem_move", "filesystem_rename", "filesystem_delete", "media_probe",
-    "media_import",
+    "media_import", "media_inventory",
 }
 
 
@@ -49,11 +49,11 @@ class HeadlessMCPTests(unittest.TestCase):
     def create_project(self, name="Sample"):
         return self.call("project_create", location=str(self.root), name=name)
 
-    def test_discovery_has_exactly_29_unique_tools(self):
+    def test_discovery_has_exactly_30_unique_tools(self):
         discovered = self.registry.list_tools()
         names = [tool["name"] for tool in discovered]
-        self.assertEqual(len(names), 29)
-        self.assertEqual(len(set(names)), 29)
+        self.assertEqual(len(names), 30)
+        self.assertEqual(len(set(names)), 30)
         self.assertEqual(set(names), EXPECTED_TOOLS)
         self.assertEqual(set(self.registered), EXPECTED_TOOLS)
         for item in discovered:
@@ -198,6 +198,73 @@ class HeadlessMCPTests(unittest.TestCase):
         self.assertTrue(duplicate["alreadyImported"])
         self.assertEqual(imported["createdId"], duplicate["createdId"])
 
+    def test_media_inventory_pages_statuses_duplicates_and_rejects_stale_files(self):
+        created = self.create_project("Inventory")
+        project_path = created["project"]["path"]
+        clips = self.root / "Inventory" / "Clips"
+        clips.mkdir()
+        used_file = clips / "used.wav"
+        unused_duplicate = clips / "unused.wav"
+        for target in (used_file, unused_duplicate):
+            with wave.open(str(target), "wb") as stream:
+                stream.setnchannels(1)
+                stream.setsampwidth(2)
+                stream.setframerate(8000)
+                stream.writeframes(struct.pack("<h", 0) * 800)
+
+        imported = self.call(
+            "media_import", path=project_path, file=str(used_file), copyToProject=False
+        )
+        session = self.services.projects._session(project_path)
+        session.document.setdefault("timeline", {})["clips"] = [
+            {"asset_id": imported["createdId"], "kind": "audio"}
+        ]
+        session.document.setdefault("assets", []).append({
+            "asset_id": "unused-duplicate",
+            "path": str(unused_duplicate),
+            "relative_path": "Clips/unused.wav",
+            "filename": "unused.wav",
+            "media_type": "audio",
+            "extension": ".wav",
+            "size_bytes": unused_duplicate.stat().st_size,
+        })
+        session.document["assets"].append({
+            "asset_id": "missing-asset",
+            "path": "Clips/missing.wav",
+            "relative_path": "Clips/missing.wav",
+            "filename": "missing.wav",
+            "media_type": "audio",
+            "extension": ".wav",
+            "size_bytes": 123,
+        })
+
+        first = self.call("media_inventory", path=project_path, limit=2)
+        self.assertEqual(first["counts"]["used"], 1)
+        self.assertEqual(first["counts"]["unused"], 1)
+        self.assertEqual(first["counts"]["missing"], 1)
+        self.assertEqual(first["counts"]["duplicateGroups"], 1)
+        self.assertTrue(first["duplicateGroups"][0]["verified"])
+        self.assertTrue(first["inventoryRevision"])
+        self.assertIsNotNone(first["nextOffset"])
+
+        second = self.call(
+            "media_inventory", path=project_path, offset=first["nextOffset"], limit=2,
+            expectedProjectRevision=first["projectRevision"],
+            expectedInventoryRevision=first["inventoryRevision"],
+        )
+        self.assertEqual(second["inventoryRevision"], first["inventoryRevision"])
+        self.assertTrue(used_file.is_file())
+        self.assertTrue(unused_duplicate.is_file())
+
+        unused_duplicate.write_bytes(b"changed-content-size")
+        with self.assertRaises(HeadlessMCPError) as context:
+            self.call(
+                "media_inventory", path=project_path, offset=second["nextOffset"] or 2,
+                expectedProjectRevision=first["projectRevision"],
+                expectedInventoryRevision=first["inventoryRevision"],
+            )
+        self.assertEqual(context.exception.code, "conflict")
+
     def test_remaining_project_and_filesystem_discovery_tools(self):
         created = self.create_project("Summary")
         project_path = created["project"]["path"]
@@ -206,7 +273,8 @@ class HeadlessMCPTests(unittest.TestCase):
         self.assertEqual(summary["project"]["name"], "Summary")
         self.assertEqual(summary["clipCount"], 0)
         capabilities = self.call("editing_capabilities")
-        self.assertEqual(len(capabilities["implementedTools"]), 29)
+        self.assertEqual(len(capabilities["implementedTools"]), 30)
+        self.assertTrue(capabilities["domains"]["mediaInventory"])
         self.assertFalse(capabilities["domains"]["timelineEditing"])
         roots = self.call("filesystem_roots")
         self.assertEqual(roots["roots"][0]["path"], str(self.root))
@@ -282,7 +350,7 @@ class HeadlessMCPTests(unittest.TestCase):
         from hyperfame.modules.headless_mcp.server import create_registry
 
         registry, services = create_registry()
-        expected = 29 + len(TOOLS) - len(NATIVE_EXPORT_PREVIEW_TOOL_NAMES)
+        expected = 30 + len(TOOLS) - len(NATIVE_EXPORT_PREVIEW_TOOL_NAMES)
         self.assertEqual(len(services.capabilities), expected)
         registered = set(registry.tools)
         self.assertTrue(all(
