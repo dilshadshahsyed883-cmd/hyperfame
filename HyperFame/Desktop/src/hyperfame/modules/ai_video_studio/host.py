@@ -222,6 +222,9 @@ class AIStudioHost(QWidget):
         self.automation_control_widget = wrapper
         self._refresh_chatgpt_saved_key_status()
         self._refresh_chatgpt_tunnel_controls()
+        # The Studio is created during application startup. Defer reconnect until
+        # the Qt event loop is active and every connection control is initialized.
+        QTimer.singleShot(0, self._auto_connect_chatgpt_tunnel)
 
     def _set_automation_enabled(self, enabled: bool) -> None:
         self.settings.set("automation_control.enabled", bool(enabled))
@@ -281,7 +284,37 @@ class AIStudioHost(QWidget):
             self.chatgpt_tunnel_path_input.setText(path)
             self._persist_chatgpt_tunnel_settings()
 
-    def _connect_chatgpt_tunnel(self) -> None:
+    def _auto_connect_chatgpt_tunnel(self) -> None:
+        """Reconnect only when automation is enabled and a matching saved key exists."""
+        if not hasattr(self, "automation_enabled") or not self.automation_enabled.isChecked():
+            return
+        from .services.chatgpt_tunnel import (
+            has_reusable_saved_profile,
+            read_saved_profile,
+        )
+
+        binary = self.chatgpt_tunnel_path_input.text().strip()
+        tunnel_id = self.chatgpt_tunnel_id_input.text().strip()
+        try:
+            saved_profile = read_saved_profile()
+        except Exception as exc:
+            self.chatgpt_tunnel_status_label.setText(
+                f"Auto-connect unavailable: {type(exc).__name__}: {exc}"
+            )
+            return
+
+        if not has_reusable_saved_profile(
+            True, binary, tunnel_id, saved_profile
+        ):
+            self.chatgpt_tunnel_status_label.setText(
+                "Auto-connect skipped · save a valid tunnel ID and matching Runtime API key."
+            )
+            return
+
+        self.chatgpt_tunnel_status_label.setText("Reconnecting to ChatGPT tunnel…")
+        self._connect_chatgpt_tunnel(silent=True)
+
+    def _connect_chatgpt_tunnel(self, silent: bool = False) -> None:
         if self.chatgpt_tunnel_process.state() != QProcess.NotRunning:
             return
         from .services.chatgpt_tunnel import (
@@ -376,7 +409,12 @@ class AIStudioHost(QWidget):
             key = ""
         except Exception as exc:
             self._cleanup_chatgpt_tunnel_runtime()
-            QMessageBox.warning(self, "ChatGPT connection failed", str(exc))
+            if silent:
+                self.chatgpt_tunnel_status_label.setText(
+                    f"Auto-connect failed: {type(exc).__name__}: {exc}"
+                )
+            else:
+                QMessageBox.warning(self, "ChatGPT connection failed", str(exc))
             self._refresh_chatgpt_tunnel_controls()
 
     def _on_chatgpt_tunnel_started(self) -> None:
