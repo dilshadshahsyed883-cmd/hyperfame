@@ -39,7 +39,7 @@ The web application lives at `HyperFame/HyperFame-Web/`. Its required CI workflo
 - `hyperfame-web-admin-security-ci.yml`: standalone administrator authentication and release-gate tests.
 - `hyperfame-web-deploy.yml`: manual validation only; it does **not** deploy to production.
 
-The guarded release helper verifies an exact first-parent commit on `main`, the unchanged `HyperFame/HyperFame-Web/` source tree and successful main-push runs of both required CI workflows. GitHub Actions never deploys to the VPS.
+The guarded release helper verifies an exact first-parent commit on `main`, the unchanged `HyperFame/HyperFame-Web/` source tree and successful main push or manually dispatched runs of both required CI workflows. If a merge does not emit push runs, manually run both workflows on the exact main SHA from the Actions tab. GitHub Actions never deploys to the VPS.
 
 The confirmed public origin is `https://hyperfame.scenebuilder.online/`. The DNS A record was configured to the VPS address, but DNS alone does not prove that the application, HTTPS routing or administrator login is live. The one-time private admin bootstrap now writes this HTTPS origin into the private environment file.
 
