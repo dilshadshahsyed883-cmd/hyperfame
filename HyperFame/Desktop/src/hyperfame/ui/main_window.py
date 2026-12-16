@@ -61,6 +61,7 @@ class MainWindow(QMainWindow):
         root.addWidget(self._statusbar())
 
         self.project_context.projectChanged.connect(self._refresh_project_selector)
+        self.project_context.projectUpdated.connect(self._refresh_project_selector)
         last_project = str(self.settings.get("projects.last_project", "") or "").strip()
         if last_project and Path(last_project).exists():
             try:
