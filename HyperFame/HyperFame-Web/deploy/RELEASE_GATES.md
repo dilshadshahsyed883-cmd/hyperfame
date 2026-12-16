@@ -14,7 +14,7 @@ filename is historical; its remote branch verification must target `main`.
    PR into `main` before release. The terminal operator verifies both Web CI
    results for the approved SHA; the guard verifies that SHA is on main's
    first-parent history and that its entire `HyperFame/HyperFame-Web/` tree and
-   `HyperFame/.github/workflows/hyperfame-web-*.yml` workflows match the fetched current main. GPU/EXE-only
+   `.github/workflows/hyperfame-web-*.yml` workflows match the fetched current main. GPU/EXE-only
    changes and their build status do not invalidate Web approval. Changed Web
    inputs require fresh Web CI. Never deploy a feature branch, unreviewed
    commit or moving branch label.
@@ -34,7 +34,7 @@ filename is historical; its remote branch verification must target `main`.
    duplicate prevention and dashboard. This does **not** imply a live Salad
    GPU render or YouTube OAuth publishing was performed.
 6. Run existing route/queue/dashboard tests, complete CI, wheel build and
-   `bash -n deploy/guarded-release.sh`; ensure `HyperFame/.github/workflows/hyperfame-web-deploy.yml` has no SSH,
+   `bash -n deploy/guarded-release.sh`; ensure `.github/workflows/hyperfame-web-deploy.yml` has no SSH,
    auto-deploy, or push-triggered production deployment.
 
 ## VPS terminal deployment, only after source acceptance (Step 4)
