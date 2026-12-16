@@ -333,7 +333,9 @@ def _new_text_clip(
         label=str(cue["text"])[:120],
         properties={
             "text": text_style,
+            "offsetX": float(cue.get("offset_x", 0.0)),
             "offsetY": float(cue.get("offset_y", 0.35)),
+            "keys": deepcopy(cue.get("keys", [])),
             "caption_cue": True,
             "caption_preset_id": preset_id,
         },
@@ -366,7 +368,12 @@ def apply_srt_cues(
         text = cue.get("text")
         if type(start_ms) is not int or type(end_ms) is not int or end_ms <= start_ms or not isinstance(text, str) or not text.strip():
             raise CreativeAssetError("SRT cue data is invalid.")
-        cue_with_position = dict(cue, offset_y=float(preset["position"].get("offsetY", 0.35)))
+        cue_with_position = dict(
+            cue,
+            offset_x=float(preset["position"].get("offsetX", 0.0)),
+            offset_y=float(preset["position"].get("offsetY", 0.35)),
+            keys=deepcopy(preset.get("keyframes", [])),
+        )
         clips.append(_new_text_clip(
             cue_with_position, preset["style"], track_id=lane.track_id,
             start_offset=float(start_offset), preset_id=preset_id,
@@ -534,7 +541,9 @@ def apply_gpu_caption_artifact(context, artifact: dict[str, Any]) -> list[str]:
             label=text[:120],
             properties={
                 "text": cue_style,
+                "offsetX": float(preset["position"].get("offsetX", 0.0)),
                 "offsetY": float(preset["position"].get("offsetY", 0.35)),
+                "keys": deepcopy(preset.get("keyframes", [])),
                 "caption_cue": True,
                 "caption_preset_id": preset_id,
                 "caption_source_clip_id": source_clip_id,
