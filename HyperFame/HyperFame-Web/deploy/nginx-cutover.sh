@@ -77,7 +77,7 @@ audit)
     echo "SITES_ENABLED_INCLUDE=NOT_CONFIRMED"
   fi
   if nginx -T 2>/dev/null |
-     grep -E '^[[:space:]]*server_name[[:space:]]+hyperfame\.example([[:space:];]|$)' >/dev/null; then
+     grep -E '^[[:space:]]*server_name[[:space:]]+hyperfame\.scenebuilder\.online([[:space:];]|$)' >/dev/null; then
     echo "HYPERFAME_SERVER_NAME=CONFIGURED"
   else
     echo "HYPERFAME_SERVER_NAME=NOT_CONFIGURED"
@@ -110,7 +110,7 @@ activate)
     grep -E '^[[:space:]]*include[[:space:]]+/etc/nginx/sites-enabled/\*;' >/dev/null ||
       fail "NGINX_DOES_NOT_INCLUDE_SITES_ENABLED"
   if nginx -T 2>/dev/null |
-     grep -E '^[[:space:]]*server_name[[:space:]]+hyperfame\.example([[:space:];]|$)' >/dev/null; then
+     grep -E '^[[:space:]]*server_name[[:space:]]+hyperfame\.scenebuilder\.online([[:space:];]|$)' >/dev/null; then
       fail "EXISTING_HYPERFAME_SERVER_NAME_CONFLICT"
   fi
   readiness
