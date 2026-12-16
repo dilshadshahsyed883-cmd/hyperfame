@@ -136,7 +136,7 @@ def _native_preview_html(
         isinstance(clip.properties, dict)
         and any(
             isinstance(effect, dict)
-            and (effect.get("id") == "concat.adjust" or str(effect.get("id", "")).startswith("concat.lut-"))
+            and (effect.get("id") == "concat.adjust" or str(effect.get("id", "")).startswith("concat.lut-") or str(effect.get("id", "")).startswith("concat.look."))
             for effect in (clip.properties.get("videoEffects", []) or [])
         )
         for clip in timeline.clips
