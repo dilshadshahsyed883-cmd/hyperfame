@@ -347,16 +347,19 @@ class HeadlessMCPTests(unittest.TestCase):
 
     def test_shared_server_registry_includes_headless_engine_tools(self):
         from hyperfame.modules.headless_engines.catalog import TOOLS, NATIVE_EXPORT_PREVIEW_TOOL_NAMES
+        from hyperfame.modules.headless_production import TOOL_NAMES as PRODUCTION_TOOL_NAMES
         from hyperfame.modules.headless_mcp.server import create_registry
 
         registry, services = create_registry()
-        expected = 30 + len(TOOLS) - len(NATIVE_EXPORT_PREVIEW_TOOL_NAMES)
+        expected = 30 + len(TOOLS) - len(NATIVE_EXPORT_PREVIEW_TOOL_NAMES) + len(PRODUCTION_TOOL_NAMES)
         self.assertEqual(len(services.capabilities), expected)
+        self.assertEqual(len(registry.list_tools()), expected)
         registered = set(registry.tools)
         self.assertTrue(all(
             item.name in registered for item in TOOLS
             if item.name not in NATIVE_EXPORT_PREVIEW_TOOL_NAMES
         ))
+        self.assertTrue(set(PRODUCTION_TOOL_NAMES).issubset(registered))
         self.assertTrue(set(EXPECTED_TOOLS).issubset(registered))
 
     def test_native_preview_images_are_returned_as_mcp_image_content(self):
