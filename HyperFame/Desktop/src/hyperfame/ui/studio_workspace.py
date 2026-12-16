@@ -122,6 +122,12 @@ class StudioWorkspace(QWidget):
         if job.engine == "hyperframes":
             self.hyperframes._stop_process()
             return
+        if job.engine == "groq" and job.operation == "transcript recovery":
+            controller = self.ai_video_studio._controller
+            if controller is not None:
+                controller.cancel_transcript_recovery()
+                self.render_jobs.update(job_id, status="cancelling", message="Cancellation requested")
+            return
         if job.engine == "gpu_worker" and job.external_id:
             table = self.gpu_worker.worker_page.jobs_table
             for row in range(table.rowCount()):
