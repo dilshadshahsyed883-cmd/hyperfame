@@ -49,7 +49,7 @@ with patch.object(web, 'current_user', return_value=user), \
         return client.post('/concat-studio/concat-uploader/actions/add-video',
             data={'csrf_token': 'test', 'title': 'Boundary', 'channel_db_id': 1,
                   'group_name': 'Tennis', 'source_mode': 'concat_link',
-                  'concat_video_link': 'https://concat.HyperFame.online/api/cloud-render/media/fixture/file'},
+                  'concat_video_link': 'https://hyperfame.scenebuilder.online/api/cloud-render/media/fixture/file'},
             files={'thumbnail': (name, data, 'image/png')}, follow_redirects=False)
 
     for size in (2 * 1024 * 1024, 2 * 1024 * 1024 + 1, LIMIT, LIMIT + 1):
@@ -103,6 +103,7 @@ print('PASS Concat thumbnail admission, preflight and rendered limit')
                        LUM_ENGINE_INSTANCE='concat', LUM_DATA_DIR=directory,
                        CONCAT_CLOUD_RENDER_ROOT=str(Path(directory) / 'cloud'),
                        LUM_BASE_PATH='/concat-studio/concat-uploader', LUM_SESSION_SECRET='thumbnail-test-secret',
+                       CONCAT_PUBLIC_ORIGIN='https://hyperfame.scenebuilder.online',
                        LUM_SUITE_AUTH='1', LUM_AUTO_ENGINE_V6_ROOT=str(Path(directory) / 'auto_engine_v6'))
             for stale in ('YOUTUBE_UPLOAD_MANAGER_DATA_DIR', 'LUM_GOOGLE_OAUTH_ROOT'):
                 env.pop(stale, None)
