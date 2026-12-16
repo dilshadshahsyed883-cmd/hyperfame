@@ -342,8 +342,6 @@ def main(argv: list[str]) -> int:
         rollback(argv[1])
     else:
         fail("USAGE_audit_OR_activate_SHA_AUDITED_SITE_SHA256_OR_rollback_SHA")
-    else:
-        fail("UNKNOWN_OPERATION")
     return 0
 
 
