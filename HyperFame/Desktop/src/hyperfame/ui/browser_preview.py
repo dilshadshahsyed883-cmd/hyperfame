@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget
 )
 
-from hyperfame.core.media_library import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, MediaAsset
+from hyperfame.core.media_library import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, MediaAsset, _probe
 from hyperfame.core.timeline import TimelineDocument
 from hyperfame.preview.server import PreviewServer
 
@@ -76,6 +76,9 @@ class BrowserPreviewPanel(QWidget):
         self._view = None
         self._page = None
         self._active_mode = "unavailable"
+        self._project_root: Path | None = None
+        self._refresh_scheduled = False
+        self._fallback_message = ""
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
@@ -120,6 +123,10 @@ class BrowserPreviewPanel(QWidget):
             settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, False)
             settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, False)
             settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False)
+            if hasattr(QWebEngineSettings.WebAttribute, "FullScreenSupportEnabled"):
+                settings.setAttribute(QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, True)
+            if hasattr(self._page, "fullScreenRequested"):
+                self._page.fullScreenRequested.connect(self._handle_fullscreen_request)
             self._view.loadStarted.connect(lambda: self.status.setText("Loading preview…"))
             self._view.loadFinished.connect(self._on_load_finished)
             layout.addWidget(self._view, 1)
@@ -153,12 +160,13 @@ class BrowserPreviewPanel(QWidget):
         self._poller.setInterval(300)
         self._poller.timeout.connect(self._poll_playback)
         self._poller.start()
-        self.project_context.projectChanged.connect(self._on_project_changed)
-        self.project_context.projectUpdated.connect(self._on_project_changed)
+        self._set_native_controls_enabled(False)
+        self.project_context.projectChanged.connect(self._schedule_preview_refresh)
+        self.project_context.projectUpdated.connect(self._schedule_preview_refresh)
         if self.hyperframes_workspace is not None:
             self.hyperframes_workspace.previewReady.connect(self._on_hyperframes_preview_ready)
             self.hyperframes_workspace.previewError.connect(self._on_hyperframes_preview_error)
-            self.hyperframes_workspace.previewAvailabilityChanged.connect(self.refresh_preview)
+            self.hyperframes_workspace.previewAvailabilityChanged.connect(self._schedule_preview_refresh)
         if self.project_context.is_open:
             self._on_project_changed(self.project_context.root, self.project_context.document)
 
@@ -167,12 +175,37 @@ class BrowserPreviewPanel(QWidget):
         seconds = max(0, int(value or 0))
         return f"{seconds // 60:02d}:{seconds % 60:02d}"
 
+    def _schedule_preview_refresh(self, *_args) -> None:
+        """Coalesce projectUpdated and HyperFrames availability notifications."""
+        if self._refresh_scheduled:
+            return
+        self._refresh_scheduled = True
+        QTimer.singleShot(0, self._flush_scheduled_refresh)
+
+    def _flush_scheduled_refresh(self) -> None:
+        self._refresh_scheduled = False
+        self._on_project_changed(self.project_context.root, self.project_context.document)
+
     def _on_project_changed(self, root, document) -> None:
+        next_root = Path(root).resolve() if root else None
+        if next_root != self._project_root:
+            self._project_root = next_root
+            self._current_time = 0.0
+            self._resume_time = 0.0
+            self._duration = 0.0
+            self.play_button.setText("Play")
+            self.seek_slider.blockSignals(True)
+            self.seek_slider.setValue(0)
+            self.seek_slider.blockSignals(False)
+            self.time_label.setText("00:00 / 00:00")
+            self._fallback_message = ""
         if not root or not document:
             if self.hyperframes_workspace is not None:
                 self.hyperframes_workspace.stop_embedded_preview()
             self.server.stop()
             self._active_mode = "unavailable"
+            self._project_root = None
+            self._fallback_message = ""
             if self._page is not None:
                 self._page.set_allowed_url(None)
             if self._view is not None:
@@ -193,71 +226,68 @@ class BrowserPreviewPanel(QWidget):
         self.refresh_preview()
 
     def _set_native_controls_enabled(self, enabled: bool) -> None:
-        self.play_button.setEnabled(enabled)
-        self.seek_slider.setEnabled(enabled)
-        self.time_label.setText("00:00 / 00:00" if enabled else "Use the player controls in HyperFrames Studio")
+        self.play_button.setEnabled(enabled and self._view is not None)
+        self.seek_slider.setEnabled(enabled and self._view is not None)
+        if enabled:
+            self.time_label.setText(f"{self._clock(self._current_time)} / {self._clock(self._duration)}")
+        elif self._active_mode == "hyperframes":
+            self.time_label.setText("Use the official HyperFrames player controls")
+        else:
+            self.time_label.setText("Preview controls unavailable")
         if not enabled:
             self.replace_media_button.setEnabled(False)
 
-
     @staticmethod
     def _clip_for_playhead(document: dict | None, current_time: float) -> dict | None:
-        """Resolve the active topmost visual clip from the native timeline.
-
-        Keep selection in Python rather than trusting a WebEngine JavaScript
-        object conversion. This makes Replace Media use the same playhead
-        position shown by the single, app-owned transport.
-        """
+        """Resolve the topmost visible visual clip, including image/video overlays."""
         if not isinstance(document, dict):
             return None
         try:
             timeline = TimelineDocument.from_dict(document.get("timeline", {}))
         except (TypeError, ValueError, KeyError):
             return None
-
         tracks = {track.track_id: track for track in timeline.tracks}
-        visual_clips = sorted(
-            (clip for clip in timeline.clips if clip.kind in {"video", "image"}),
-            key=lambda clip: (
-                clip.start,
-                tracks[clip.track_id].order,
-                clip.clip_id,
-            ),
-        )
-        clip_numbers = {clip.clip_id: index + 1 for index, clip in enumerate(visual_clips)}
+        assets = {
+            str(item.get("asset_id")): item
+            for item in document.get("assets", [])
+            if isinstance(item, dict) and item.get("asset_id")
+        }
+        visual_clips = []
+        for clip in timeline.clips:
+            asset = assets.get(clip.asset_id, {})
+            kind = clip.kind
+            if kind in {"overlay", "layer"}:
+                media_type = str(asset.get("media_type") or "")
+                kind = media_type if media_type in {"video", "image"} else (
+                    "text" if clip.properties.get("text") or clip.properties.get("content") else kind
+                )
+            if kind in {"video", "image"}:
+                visual_clips.append((clip, kind))
+        visual_clips.sort(key=lambda pair: (
+            pair[0].start, tracks[pair[0].track_id].order, pair[0].clip_id
+        ))
+        clip_numbers = {clip.clip_id: index + 1 for index, (clip, _kind) in enumerate(visual_clips)}
         try:
             playhead = max(0.0, float(current_time))
         except (TypeError, ValueError):
             return None
         active = [
-            clip for clip in visual_clips
-            if tracks[clip.track_id].visible
-            and clip.start <= playhead < clip.end
+            (clip, kind) for clip, kind in visual_clips
+            if tracks[clip.track_id].visible and clip.start <= playhead < clip.end
         ]
         if not active:
             return None
-        # Match the preview compositor's stacking order: higher track order
-        # appears above lower tracks; later clips win within the same track.
-        active.sort(key=lambda clip: (
-            tracks[clip.track_id].order,
-            clip.start,
-            clip.clip_id,
+        clip, kind = max(active, key=lambda pair: (
+            tracks[pair[0].track_id].order, pair[0].start, pair[0].clip_id
         ))
-        clip = active[-1]
-        asset = next(
-            (
-                item for item in document.get("assets", [])
-                if isinstance(item, dict) and item.get("asset_id") == clip.asset_id
-            ),
-            {},
-        )
+        asset = assets.get(clip.asset_id, {})
         return {
             "id": clip.clip_id,
             "assetId": clip.asset_id,
             "number": clip_numbers.get(clip.clip_id),
             "label": clip.label or f"Clip {clip_numbers.get(clip.clip_id, '')}",
             "assetName": str(asset.get("filename") or asset.get("name") or clip.label or "Media"),
-            "kind": clip.kind,
+            "kind": kind,
         }
 
     def _set_selected_clip(self, clip: dict | None) -> None:
@@ -297,7 +327,11 @@ class BrowserPreviewPanel(QWidget):
         )
         if not source_name:
             return
-        source = Path(source_name).expanduser().resolve()
+        selected_source = Path(source_name).expanduser()
+        if selected_source.is_symlink():
+            QMessageBox.warning(self, "Replace Media", "Choose the media file itself, not a symbolic link.")
+            return
+        source = selected_source.resolve()
         extension = source.suffix.lower()
         if extension in VIDEO_EXTENSIONS:
             media_type = "video"
@@ -329,6 +363,15 @@ class BrowserPreviewPanel(QWidget):
             destination = media_folder / safe_name
             shutil.copy2(source, destination)
             relative_path = destination.relative_to(project_root).as_posix()
+            probe = _probe(source, shutil.which("ffprobe")) if media_type == "video" else {}
+            streams = probe.get("streams", []) if isinstance(probe, dict) else []
+            video_stream = next((item for item in streams if item.get("codec_type") == "video"), {})
+            has_audio = any(item.get("codec_type") == "audio" for item in streams)
+            format_data = probe.get("format", {}) if isinstance(probe, dict) else {}
+            try:
+                media_duration = float(format_data["duration"]) if format_data.get("duration") else None
+            except (TypeError, ValueError):
+                media_duration = None
             asset = MediaAsset(
                 asset_id=asset_id,
                 path=str(destination),
@@ -337,7 +380,10 @@ class BrowserPreviewPanel(QWidget):
                 media_type=media_type,
                 extension=extension,
                 size_bytes=destination.stat().st_size,
-                has_audio=False,
+                duration=media_duration,
+                width=int(video_stream["width"]) if video_stream.get("width") else None,
+                height=int(video_stream["height"]) if video_stream.get("height") else None,
+                has_audio=has_audio,
                 has_video=(media_type == "video"),
             )
             document.setdefault("assets", []).append(asset.to_dict())
@@ -366,7 +412,12 @@ class BrowserPreviewPanel(QWidget):
             self.status.setText("No project selected")
             return
 
-        if self.hyperframes_workspace is not None and self.hyperframes_workspace.can_preview():
+        can_use_hyperframes = bool(
+            self.hyperframes_workspace is not None
+            and self.hyperframes_workspace.can_preview()
+        )
+        if can_use_hyperframes:
+            self._fallback_message = ""
             self.server.stop()
             self._active_mode = "hyperframes"
             self._set_native_controls_enabled(False)
@@ -382,6 +433,8 @@ class BrowserPreviewPanel(QWidget):
             return
 
         if self.hyperframes_workspace is not None:
+            if self.hyperframes_workspace.feature.enabled():
+                self._fallback_message = "HyperFrames sync is stale or unavailable; showing native preview until you synchronize again."
             self.hyperframes_workspace.stop_embedded_preview()
         self._load_native_preview()
 
@@ -431,19 +484,26 @@ class BrowserPreviewPanel(QWidget):
     def _on_hyperframes_preview_error(self, message: str) -> None:
         if self._active_mode != "hyperframes" or not self.project_context.is_open:
             return
-        self.status.setText(f"HyperFrames preview unavailable: {message} · using native preview")
+        self._fallback_message = f"HyperFrames preview unavailable: {message}"
         self.hyperframes_workspace.stop_embedded_preview()
         self._load_native_preview()
 
     def _on_load_finished(self, ok: bool) -> None:
         if not ok:
-            self.status.setText("Preview failed to load")
+            if self._active_mode == "hyperframes":
+                self._on_hyperframes_preview_error("The embedded HyperFrames page failed to load.")
+            else:
+                self.status.setText("Preview failed to load. Check media paths and the application log.")
+                self._set_native_controls_enabled(False)
+                self._set_selected_clip(None)
             return
         if self._active_mode == "hyperframes":
             self.status.setText("Official HyperFrames Studio · ready")
             return
         mode = "FFmpeg rendered output" if self._active_mode == "rendered-output" else "Native composition preview"
-        self.status.setText(f"{mode} · ready")
+        suffix = f" · {self._fallback_message}" if self._fallback_message else ""
+        self.status.setText(f"{mode} · ready{suffix}")
+        self._fallback_message = ""
         resume_at = max(0.0, self._resume_time)
         self._resume_time = 0.0
         self._run_js(
@@ -510,6 +570,15 @@ class BrowserPreviewPanel(QWidget):
         self.seek_slider.blockSignals(False)
         self.time_label.setText(f"{self._clock(current)} / {self._clock(duration)}")
         self.play_button.setText("Pause" if state.get("playing") else "Play")
+
+    def _handle_fullscreen_request(self, request) -> None:
+        request.accept()
+        if self._view is None:
+            return
+        if request.toggleOn():
+            self._view.showFullScreen()
+        else:
+            self._view.showNormal()
 
     def toggle_fullscreen(self) -> None:
         self._run_js(

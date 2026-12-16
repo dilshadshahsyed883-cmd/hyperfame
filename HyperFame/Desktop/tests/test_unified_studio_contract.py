@@ -22,13 +22,15 @@ def test_main_navigation_contains_only_app_level_destinations():
     assert '"HyperFrames"' not in navigation
 
 
-def test_studio_uses_one_project_context_and_engine_selector():
+def test_studio_uses_one_project_context_and_one_preview_surface():
     source = (SOURCE / "ui" / "studio_workspace.py").read_text(encoding="utf-8")
     assert "project_context" in source
-    assert "AI Video Studio / FFmpeg" in source
-    assert "Official HyperFrames" in source
-    assert "Remote GPU Worker" in source
     assert "BrowserPreviewPanel" in source
+    assert 'addTab(self.browser_preview, "2. Preview")' in source
+    assert "HyperFramesWorkspace" in source
+    assert "GPUWorkerWorkspace" in source
+    assert "self.engine_tabs" in source
+    assert 'addTab(self.ai_video_studio.export_widget, "Local Render")' in source
 
 
 def test_c_builder_scene_ui_does_not_expose_multitrack_editor():

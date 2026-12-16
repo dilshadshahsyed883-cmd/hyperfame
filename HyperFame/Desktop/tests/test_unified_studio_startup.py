@@ -29,11 +29,13 @@ def test_unified_studio_starts_without_optional_render_engines(tmp_path, monkeyp
         assert window._studio_workspace is not None
         workspace = window._studio_workspace
         assert [workspace.workspace_tabs.tabText(i) for i in range(workspace.workspace_tabs.count())] == [
-            "Production", "Scenes & Media", "Creative Assets", "Browser Preview", "Render & Export"
+            "1. Timeline Planner", "2. Preview", "3. Export Queue"
         ]
-        assert [workspace.engine_selector.itemData(i) for i in range(workspace.engine_selector.count())] == [
-            "ffmpeg", "hyperframes", "gpu_worker"
+        assert [workspace.engine_tabs.tabText(i) for i in range(workspace.engine_tabs.count())] == [
+            "Local Render", "HyperFrames Engine", "Prepare ZIP", "Open in CapCut", "Open in Scene Builder"
         ]
+        assert workspace.browser_preview.project_context is window.project_context
+        assert workspace.hyperframes.project_context is window.project_context
         assert workspace.hyperframes.feature.status().installed is False
         assert workspace.gpu_worker.worker_page._task is None
         if workspace.ai_video_studio._controller is None:

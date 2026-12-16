@@ -228,7 +228,9 @@ class HyperFramesWorkspace(QWidget):
                 "Synchronize again before using the official HyperFrames preview or renderer."
             )
         self._refresh_hyperframes_status()
-        self.previewAvailabilityChanged.emit()
+        # BrowserPreviewPanel already observes projectUpdated. Do not emit a
+        # second availability event for the same edit; that caused duplicate
+        # browser reloads and unnecessary preview-server restarts.
     def _toggle_hyperframes(self, enabled: bool) -> None:
         self.feature.set_enabled(enabled)
         if not enabled:

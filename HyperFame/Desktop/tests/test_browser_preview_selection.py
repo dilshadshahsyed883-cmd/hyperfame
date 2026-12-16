@@ -57,3 +57,13 @@ def test_clip_for_playhead_ignores_hidden_tracks():
     document["timeline"]["tracks"][1]["visible"] = False
     selected = BrowserPreviewPanel._clip_for_playhead(document, 3.0)
     assert selected["id"] == "clip-base"
+
+
+def test_clip_for_playhead_selects_image_asset_on_overlay_layer():
+    document = _document()
+    document["assets"][1]["media_type"] = "image"
+    document["timeline"]["clips"][1]["kind"] = "overlay"
+    selected = BrowserPreviewPanel._clip_for_playhead(document, 3.0)
+    assert selected is not None
+    assert selected["id"] == "clip-top"
+    assert selected["kind"] == "image"

@@ -134,3 +134,58 @@ def test_native_preview_contains_selected_object_keyframe_animation(tmp_path, mo
         assert "ease-out" in html
     finally:
         server.stop()
+
+
+def test_native_preview_uses_project_canvas_and_clip_presentation_metadata(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "hyperfame.preview.server.application_data_dir",
+        lambda: tmp_path / "app-data",
+    )
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    document = _project(project_root)
+    document["settings"] = {"width": 1080, "height": 1920, "background_color": "#123456"}
+    document["timeline"]["clips"][0]["properties"] = {
+        "fit_mode": "contain",
+        "blur": 0,
+        "videoEffects": [{"id": "concat.blur", "parameters": {"radius": 8}}],
+        "filter": "grayscale(0.2)",
+        "transition": "cross-fade",
+    }
+    server = PreviewServer()
+    try:
+        url = server.start(project_root, document)
+        with urlopen(url, timeout=5) as response:
+            html = response.read().decode("utf-8")
+        assert '"width": 1080' in html
+        assert '"height": 1920' in html
+        assert '"background": "#123456"' in html
+        assert "stage.style.aspectRatio=canvasWidth+' / '+canvasHeight" in html
+        assert "objectFit" in html
+        assert '"blur": 8.0' in html
+        assert "blur(" in html
+        assert "playbackRate" in html
+        assert "cross-fade" in html
+    finally:
+        server.stop()
+
+
+def test_missing_media_warning_is_visible_in_preview(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "hyperfame.preview.server.application_data_dir",
+        lambda: tmp_path / "app-data",
+    )
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    document = _project(project_root)
+    document["assets"][0]["path"] = "media/not-found.mp4"
+    server = PreviewServer()
+    try:
+        url = server.start(project_root, document)
+        with urlopen(url, timeout=5) as response:
+            html = response.read().decode("utf-8")
+        assert "#status{display:block" in html
+        assert "Missing media:" in html
+        assert "Opening scene" in html
+    finally:
+        server.stop()
