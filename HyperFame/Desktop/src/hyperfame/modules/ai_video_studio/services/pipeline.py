@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import concurrent.futures
-import asyncio
 import json
 import os
 import random
@@ -15,7 +14,6 @@ from urllib.parse import urlparse, parse_qs
 
 from ..engines.ratio_studio import process_project_images
 from ..engines.project_scanner import scan_project_images
-from ..engines.tts_engine import list_voices, synthesize_with_retry, duration_ms
 from ..engines.groq_transcriber import transcribe_audio_file, validate_timestamps, DEFAULT_GROQ_MODEL
 from .secure_settings import load_groq_key
 
