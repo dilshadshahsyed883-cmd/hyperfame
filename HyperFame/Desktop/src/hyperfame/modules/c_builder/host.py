@@ -163,6 +163,7 @@ class CBuilderHost(QWidget):
         return page
 
     def _on_shared_project_changed(self, root, document) -> None:
+        self._clear_preview_state()
         self._scan_generation += 1
         self._scan_pending = False
         self.project_root = Path(root) if root else None
@@ -194,6 +195,7 @@ class CBuilderHost(QWidget):
         """Refresh project-backed scene data without discarding the media scan or editor state."""
         if not root or not document:
             return
+        self._clear_preview_state()
         self.project_root = Path(root)
         self.project = document
         self.project_name.setText(str(document.get("title", self.project_root.name)))
@@ -722,7 +724,7 @@ class CBuilderHost(QWidget):
         self.preferences = CBuilderPreferences.from_dict(state.get("preferences", {}))
         p = self.preferences
         self.project_name.setText(str(self.project.get("title", self.project_root.name) if self.project else ""))
-        self.output_folder.setText(p.output_folder or str(state.get("output_folder") or "exports"))
+        self.output_folder.setText(str(state.get("output_folder") or p.output_folder or "exports"))
         self.video_percent.setValue(p.video_percent)
         self.image_percent.setValue(p.image_percent)
         self.opening_video_percent.setValue(p.opening_video_percent)
