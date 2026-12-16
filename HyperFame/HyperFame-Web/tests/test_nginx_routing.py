@@ -75,6 +75,10 @@ class HyperFameNginxRoutingTests(unittest.TestCase):
         self.assertIn("for attempt in {1..15}; do", self.script)
         self.assertIn("anonymous_denied && private_admin_page", self.script)
         self.assertIn("graceful", self.script)
+        self.assertIn("same_origin_frame_policy", self.script)
+        self.assertIn("refresh)", self.script)
+        self.assertIn("HYPERFAME_NGINX_REFRESH_ROLLBACK=STARTED", self.script)
+        self.assertIn("NGINX_CONFIG_DRIFT_REVIEW_REQUIRED", self.script)
 
     def test_mutations_are_concat_nginx_only(self):
         for required in ("/etc/nginx/sites-available/hyperfame-web.conf",
