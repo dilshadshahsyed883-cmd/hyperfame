@@ -162,3 +162,19 @@ This branch update records implementation and automated checks, not production r
 - The current unified Production Queue continues to monitor the parent production job and receives section-level progress through the existing worker signals.
 - Runtime settings can be supplied in the legacy project configuration under `narration_settings`: `rate`, `pitch`, `volume`, `default_gap_ms`, and `parallel_sections`. Defaults are 0, 0, 0, 1000 ms, and 3 sections.
 - This is a source integration update. No Windows GUI acceptance or live Edge TTS/Groq/FFmpeg run is claimed here.
+
+## Sectioned narration recovery controls
+
+- Added a **Retry Failed Transcripts** action to the Production Queue. It uses the selected queued project, or the active project when no queue row is selected.
+- Recovery runs on a dedicated Qt background worker. Progress and cancellation are visible in the Production Queue; the job is also recorded in the persistent Unified Render Queue as a Groq job.
+- Only missing or invalid section transcript files are sent to Groq. Valid transcript JSON and all generated narration audio are reused.
+- Cancellation is cooperative: it is checked between sections and immediately after each in-flight Groq request returns.
+- Four additional tools are registered in the existing PowerShell MCP server:
+  - `hyperfame_narration_sections_status` — inspect section audio, transcript status and clip insertion metadata.
+  - `hyperfame_narration_retry_failed_transcripts` — start transcript recovery in the background.
+  - `hyperfame_narration_transcription_job_status` — poll status, progress events and result paths.
+  - `hyperfame_narration_cancel_transcription_job` — request cancellation.
+- MCP jobs are held in server memory for the current MCP process. The Groq API key is read from HyperFame's existing encrypted settings and is never passed as an MCP argument or written to the job record.
+- No automatic MCP tunnel startup was added; existing Settings → Automation Control and explicit connection controls remain unchanged.
+- Source integration only. No test suite, package build, live Groq request or Windows GUI acceptance run is claimed.
+
