@@ -37,7 +37,10 @@ def _asset_file(root: Path, asset: dict[str, Any]) -> Path | None:
     return candidate if candidate.is_file() else None
 
 
-def _native_preview_html(document: dict[str, Any], asset_urls: dict[str, str]) -> str:
+def _native_preview_html(
+    document: dict[str, Any], asset_urls: dict[str, str],
+    start_seconds: float | None = None, end_seconds: float | None = None,
+) -> str:
     """Build a browser-playable composition from the active project's scene data."""
     timeline_data = document.get("timeline", {})
     try:
@@ -141,8 +144,17 @@ def _native_preview_html(document: dict[str, Any], asset_urls: dict[str, str]) -
         float(timeline.duration),
         max((item["start"] + item["duration"] for item in scenes), default=0.0),
     )
+    start = 0.0 if start_seconds is None else float(start_seconds)
+    end = duration if end_seconds is None else float(end_seconds)
+    if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end < start or end > duration:
+        raise ValueError("Preview range must satisfy 0 <= start <= end <= timeline duration.")
+    scenes = [
+        item for item in scenes
+        if item["start"] < end and item["start"] + item["duration"] > start
+    ]
     payload = json.dumps(
         {"title": str(document.get("title") or "Untitled Project"), "duration": duration,
+         "start": start, "end": end,
          "fps": float(timeline.fps), "scenes": scenes, "missing": missing,
          "colorGradePending": color_grade_pending},
         ensure_ascii=False, allow_nan=False,
@@ -174,7 +186,7 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
  const data=JSON.parse(document.getElementById('composition-data').textContent);
  const stage=document.getElementById('stage'), empty=document.getElementById('empty');
  const playButton=document.getElementById('play'), seek=document.getElementById('seek'), clock=document.getElementById('clock');
- const duration=Math.max(0,data.duration||0); let current=0, playing=false, last=0, raf=0;
+ const duration=Math.max(0,data.duration||0); const rangeStart=Math.max(0,Math.min(duration,Number(data.start)||0)); const rangeEnd=Math.max(rangeStart,Math.min(duration,Number(data.end)||duration)); const rangeDuration=rangeEnd-rangeStart; let current=rangeStart, playing=false, last=0, raf=0;
  const media=[];
  const fmt=n=>{n=Math.max(0,Math.floor(n||0));return String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0')};
  const safeNumber=(v,fallback=0)=>Number.isFinite(Number(v))?Number(v):fallback;
@@ -271,7 +283,7 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
  if(data.missing&&data.missing.length)document.getElementById('status').textContent='Missing media: '+data.missing.join(', ');
  if(data.colorGradePending)document.getElementById('status').textContent='Native preview does not emulate the stored Adjust/LUT stages yet. The Remote GPU Worker applies the native effect chain during final rendering.';
  function update(t){
-   current=Math.max(0,Math.min(duration,t));seek.value=duration?String(Math.round(current/duration*1000)):'0';
+   current=Math.max(0,Math.min(duration,t));seek.value=rangeDuration?String(Math.round((current-rangeStart)/rangeDuration*1000)):'0';
    clock.textContent=fmt(current)+' / '+fmt(duration);
    for(const item of media){
      const s=item.scene,e=item.el,active=s.visible&&current>=s.start&&current<s.start+s.duration;
@@ -319,12 +331,12 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
      }
    }
  }
- function frame(now){if(!playing)return;if(last)current+=(now-last)/1000;last=now;if(current>=duration){current=duration;playing=false;playButton.textContent='Play';last=0;}update(current);if(playing)raf=requestAnimationFrame(frame);}
- function setPlaying(value){playing=!!value&&duration>0;if(playing){last=0;playButton.textContent='Pause';update(current);raf=requestAnimationFrame(frame);}else{cancelAnimationFrame(raf);last=0;playButton.textContent='Play';update(current);}}
+ function frame(now){if(!playing)return;if(last)current+=(now-last)/1000;last=now;if(current>=rangeEnd){current=rangeEnd;playing=false;playButton.textContent='Play';last=0;}update(current);if(playing)raf=requestAnimationFrame(frame);}
+ function setPlaying(value){playing=!!value&&rangeDuration>0;if(playing){last=0;playButton.textContent='Pause';update(current);raf=requestAnimationFrame(frame);}else{cancelAnimationFrame(raf);last=0;playButton.textContent='Play';update(current);}}
  playButton.addEventListener('click',()=>setPlaying(!playing));
- seek.addEventListener('input',()=>{setPlaying(false);update(duration*(Number(seek.value)/1000));});
- window.hyperfamePreview={play:()=>setPlaying(true),pause:()=>setPlaying(false),seek:t=>{setPlaying(false);update(Number(t)||0);},state:()=>({current,duration,playing})};
- update(0);
+ seek.addEventListener('input',()=>{setPlaying(false);update(rangeStart+rangeDuration*(Number(seek.value)/1000));});
+ window.hyperfamePreview={play:()=>setPlaying(true),pause:()=>setPlaying(false),seek:t=>{setPlaying(false);update(rangeStart+(Number(t)||0));},state:()=>({current,duration,start:rangeStart,end:rangeEnd,playing})};
+ update(rangeStart);
 })();
 </script></body></html>"""
     return html.replace("/*HYPERFAME_FONT_FACES*/", "".join(font_faces))
@@ -378,7 +390,11 @@ class PreviewServer:
     def token_prefix(self) -> str:
         return f"/p/{self._token}/" if self._token else ""
 
-    def start(self, project_root: str | Path, document: dict[str, Any]) -> str:
+    def start(
+        self, project_root: str | Path, document: dict[str, Any], *,
+        start_seconds: float | None = None, end_seconds: float | None = None,
+        force_native: bool = False,
+    ) -> str:
         self.stop()
         root = Path(project_root).expanduser().resolve(strict=True)
         self._token = secrets.token_urlsafe(24)
@@ -399,7 +415,7 @@ class PreviewServer:
         timeline = document.get("timeline", {})
         has_scenes = bool(timeline.get("clips")) if isinstance(timeline, dict) else False
         rendered_output = None
-        if not has_scenes:
+        if not force_native and not has_scenes:
             for candidate in (
                 root / "Exports" / ".preview_pending.mp4",
                 root / "Exports" / "final_video.mp4",
@@ -425,6 +441,8 @@ class PreviewServer:
             html = _native_preview_html(
                 document,
                 {asset_id: f"/p/{self._token}/assets/{asset_id}" for asset_id in self._assets},
+                start_seconds=start_seconds,
+                end_seconds=end_seconds,
             )
         self._html_path.write_text(html, encoding="utf-8")
         owner = self
