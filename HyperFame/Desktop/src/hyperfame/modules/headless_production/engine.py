@@ -1330,11 +1330,16 @@ class HeadlessProductionService:
         if set(settings) - {"strength", "duration", "speed"}:
             raise HeadlessProductionError("Basic animation settings support strength, duration and speed.")
         strength = _safe_number(settings.get("strength", 1.0), "strength", 0.1, 2.0)
-        duration_factor = _safe_number(settings.get("duration", 1.0), "duration", 0.1, 1.0)
-        speed = _safe_number(settings.get("speed", 1.0), "speed", 0.25, 3.0)
         last = ceil(clip.duration / frame - 1e-9) - 1
         if last < 1:
             raise HeadlessProductionError("Motion preset requires at least two visible frames.")
+        # The minimum useful duration is one visible frame, not 10% of a clip.
+        # This allows short in/out phases even when the source clip is very long.
+        minimum_duration_factor = min(1.0, frame / clip.duration)
+        duration_factor = _safe_number(
+            settings.get("duration", 1.0), "duration", minimum_duration_factor, 1.0
+        )
+        speed = _safe_number(settings.get("speed", 1.0), "speed", 0.25, 3.0)
         transform = clip.properties.get("transform", {})
         if not isinstance(transform, dict):
             transform = {}
@@ -1596,7 +1601,13 @@ class HeadlessProductionService:
                     duration_seconds = operation.get("durationSeconds")
                     if duration_seconds is not None:
                         duration_seconds = _safe_number(duration_seconds, "durationSeconds", 0.1, 3600.0)
-                        settings_for_clip = {**settings, "duration": min(1.0, duration_seconds / clip.duration)}
+                        frame_duration = 1.0 / timeline.fps
+                        minimum_duration_factor = min(1.0, frame_duration / clip.duration)
+                        requested_factor = duration_seconds / clip.duration
+                        settings_for_clip = {
+                            **settings,
+                            "duration": min(1.0, max(minimum_duration_factor, requested_factor)),
+                        }
                     else:
                         settings_for_clip = settings
                     keys = self._basic_motion_keys(clip, index, settings_for_clip, 1.0 / timeline.fps)
