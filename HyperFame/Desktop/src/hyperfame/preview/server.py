@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import re
 import secrets
 import shutil
 import tempfile
@@ -23,7 +24,7 @@ from hyperfame.core.timeline import TimelineDocument
 
 
 def _asset_file(root: Path, asset: dict[str, Any]) -> Path | None:
-    raw = str(asset.get("path") or asset.get("relative_path") or "").strip()
+    raw = str(asset.get("relative_path") or asset.get("path") or "").strip()
     if not raw:
         return None
     candidate = Path(raw).expanduser()
@@ -63,6 +64,9 @@ def _native_preview_html(document: dict[str, Any], asset_urls: dict[str, str]) -
             keyframes = normalize_keyframes(properties.get("keyframes", []))
         except ValueError:
             keyframes = []
+        native_text = properties.get("text")
+        text_style = native_text if isinstance(native_text, dict) else None
+        text_value = text_style.get("content", "") if text_style else native_text
         scenes.append({
             "id": clip.clip_id,
             "kind": clip.kind,
@@ -73,7 +77,7 @@ def _native_preview_html(document: dict[str, Any], asset_urls: dict[str, str]) -
             "volume": float(clip.volume),
             "opacity": float(clip.opacity),
             "label": str(clip.label or ""),
-            "text": str(properties.get("text") or clip.label or ""),
+            "text": str(text_value or clip.label or ""),
             "url": asset_url,
             "visible": bool(track.visible) if track else True,
             "muted": bool(track.muted) if track else False,
@@ -85,28 +89,61 @@ def _native_preview_html(document: dict[str, Any], asset_urls: dict[str, str]) -
                         "background", "fontSize", "fontFamily", "color", "textAlign"
                     ) if key in properties and isinstance(properties[key], (str, int, float))
                 },
+                "textStyle": text_style,
                 "keyframes": keyframes,
             },
         })
+    font_faces = []
+    for asset in document.get("assets", []):
+        if not isinstance(asset, dict) or asset.get("media_type") != "font":
+            continue
+        asset_id = asset.get("asset_id")
+        url = asset_urls.get(asset_id) if isinstance(asset_id, str) else None
+        creative = asset.get("creative_asset", {})
+        if not url or not isinstance(creative, dict):
+            continue
+        family = re.sub(r"[^a-zA-Z0-9 _-]", "", str(creative.get("family") or "")).strip()
+        if not family:
+            continue
+        extension = str(asset.get("extension") or Path(str(asset.get("filename") or "")).suffix).lower()
+        font_format = "opentype" if extension == ".otf" else "truetype"
+        weight = int(creative.get("weight", 400))
+        style = "italic" if creative.get("italic") else "normal"
+        font_faces.append(
+            f"@font-face{{font-family:'{family}';src:url('{url}') format('{font_format}');"
+            f"font-weight:{weight};font-style:{style};font-display:swap}}"
+        )
+
+    color_grade_pending = any(
+        isinstance(clip.properties, dict)
+        and any(
+            isinstance(effect, dict)
+            and (effect.get("id") == "concat.adjust" or str(effect.get("id", "")).startswith("concat.lut-"))
+            for effect in clip.properties.get("videoEffects", [])
+        )
+        for clip in timeline.clips
+    )
     duration = max(
         float(timeline.duration),
         max((item["start"] + item["duration"] for item in scenes), default=0.0),
     )
     payload = json.dumps(
         {"title": str(document.get("title") or "Untitled Project"), "duration": duration,
-         "fps": float(timeline.fps), "scenes": scenes, "missing": missing},
+         "fps": float(timeline.fps), "scenes": scenes, "missing": missing,
+         "colorGradePending": color_grade_pending},
         ensure_ascii=False, allow_nan=False,
     ).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
-    return """<!doctype html>
+    html = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>HyperFame Preview</title>
 <style>
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;background:#0c0f16;color:#e9eaf2;font:14px Segoe UI,Arial}
 body{display:flex;flex-direction:column}.stage-wrap{flex:1;min-height:0;display:grid;place-items:center;padding:16px}
-#stage{position:relative;width:min(100%,calc((100vh - 100px)*16/9));aspect-ratio:16/9;background:#050608;overflow:hidden;border:1px solid #30384a;border-radius:8px}
+#stage{position:relative;width:min(100%,calc((100vh - 100px)*16/9));aspect-ratio:16/9;background:#050608;overflow:hidden;border:1px solid #30384a;border-radius:8px;container-type:size}
 .layer{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}.layer[hidden]{display:none}
-.layer-text{display:grid;place-items:center;text-align:center;padding:6%;font-weight:700;white-space:pre-wrap}
+.layer-text{position:absolute;left:50%;top:50%;display:block;text-align:center;padding:0;font-weight:700;white-space:pre-wrap;max-width:88%;transform:translate(-50%,-50%)}
+/*HYPERFAME_FONT_FACES*/
 #empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:#9ba4b8;padding:30px}
 .controls{display:flex;align-items:center;gap:12px;padding:12px 16px;background:#151a24;border-top:1px solid #30384a}
 button{background:#282f40;color:#f4f5fa;border:1px solid #424c62;border-radius:7px;padding:8px 14px;cursor:pointer}
@@ -152,23 +189,54 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
    if(scene.kind==='video'){el=document.createElement('video');el.playsInline=true;el.preload='metadata';el.src=scene.url;el.volume=Math.max(0,Math.min(1,scene.volume));}
    else if(scene.kind==='audio'){el=document.createElement('audio');el.preload='metadata';el.src=scene.url;el.volume=Math.max(0,Math.min(1,scene.volume));}
    else if(scene.kind==='image'){el=document.createElement('img');el.src=scene.url;el.alt=scene.label;el.className='layer';}
-   else {el=document.createElement('div');el.className='layer layer-text';el.textContent=scene.text||scene.label||'';}
+   else {
+     el=document.createElement('div');el.className='layer layer-text';
+     const style=scene.properties?.textStyle||{};
+     const words=Array.isArray(style.karaokeWords)?style.karaokeWords:[];
+     if(style.karaoke&&words.length){
+       words.forEach((word,index)=>{
+         if(index)el.appendChild(document.createTextNode(' '));
+         const span=document.createElement('span');
+         span.className='caption-word';span.textContent=String(word.text||'');
+         span.dataset.start=String(safeNumber(word.startMs));span.dataset.end=String(safeNumber(word.endMs));
+         el.appendChild(span);
+       });
+     }else{el.textContent=scene.text||scene.label||'';}
+   }
    if(scene.kind!=='audio')el.classList.add('layer');
    el.hidden=true;
    if(scene.kind==='audio')el.style.display='none';
    const p=scene.properties||{};
+   const style=p.textStyle||{};
    const x=safeNumber(p.offsetX),y=safeNumber(p.offsetY),scale=safeNumber(p.scale,1),rotation=safeNumber(p.rotation);
    el.style.zIndex=String(scene.order||0);
    if(scene.kind!=='audio'){
      el.style.opacity=String(Math.max(0,Math.min(1,scene.opacity)));
-     if(scene.kind==='text'||scene.kind==='overlay'){
+     if(scene.kind==='text'&&p.textStyle){
+       const family=String(style.fontFamily||'Hanken Grotesk').replace(/[^a-zA-Z0-9 _-]/g,'');
+       el.style.fontFamily=family;
+       el.style.fontSize=Math.max(.5,Math.min(100,safeNumber(style.fontSize,.05)*100))+'cqh';
+       el.style.fontWeight=String(Math.max(100,Math.min(900,safeNumber(style.fontWeight,600))));
+       el.style.fontStyle=style.italic?'italic':'normal';
+       el.style.color=String(style.color||'#ffffff');
+       el.style.textAlign=['left','center','right'].includes(style.align)?style.align:'center';
+       el.style.lineHeight=String(Math.max(.5,Math.min(3,safeNumber(style.lineHeight,1.2))));
+       el.style.letterSpacing=(safeNumber(style.tracking)*100)+'cqh';
+       el.style.wordSpacing=(safeNumber(style.wordSpacing)*100)+'cqh';
+       el.style.maxWidth=(Math.max(.05,Math.min(1,safeNumber(style.maxWidth,.88)))*100)+'%';
+       if(style.background)el.style.background=String(style.background);
+       if(style.backgroundRadius)el.style.borderRadius=(safeNumber(style.backgroundRadius)*100)+'cqh';
+       if(style.backgroundPaddingX||style.backgroundPaddingY)
+         el.style.padding=(safeNumber(style.backgroundPaddingY)*100)+'cqh '+(safeNumber(style.backgroundPaddingX)*100)+'cqh';
+       if(style.strokeWidth)el.style.webkitTextStroke=(safeNumber(style.strokeWidth)*100)+'cqh '+String(style.strokeColor||'#000000');
+       if(style.shadow)el.style.textShadow='0 0 .45em rgba(0,0,0,.85)';
+       if(style.maxHeight)el.style.maxHeight=(safeNumber(style.maxHeight)*100)+'%';
+     }else if(scene.kind==='text'||scene.kind==='overlay'){
        if(p.color)el.style.color=String(p.color);
        if(p.background)el.style.background=String(p.background);
        if(p.fontSize)el.style.fontSize=Math.max(8,Math.min(160,safeNumber(p.fontSize,36)))+'px';
        if(p.fontFamily)el.style.fontFamily=String(p.fontFamily).replace(/[^a-zA-Z0-9 ,_-]/g,'');
        if(p.textAlign)el.style.textAlign=['left','center','right'].includes(p.textAlign)?p.textAlign:'center';
-     } else {
-       el.style.transform='translate('+x+'px,'+y+'px) scale('+Math.max(.05,Math.min(8,scale))+') rotate('+rotation+'deg)';
      }
      stage.appendChild(el);
    }
@@ -182,6 +250,7 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
     :'No scenes are available yet. Add media and create scenes in C Builder.';
  }
  if(data.missing&&data.missing.length)document.getElementById('status').textContent='Missing media: '+data.missing.join(', ');
+ if(data.colorGradePending)document.getElementById('status').textContent='Native preview does not emulate the stored Adjust/LUT stages yet. The Remote GPU Worker applies the native effect chain during final rendering.';
  function update(t){
    current=Math.max(0,Math.min(duration,t));seek.value=duration?String(Math.round(current/duration*1000)):'0';
    clock.textContent=fmt(current)+' / '+fmt(duration);
@@ -205,7 +274,22 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
      const sy=animatedValue(s,'scale_y',localTime,safeNumber(p.scaleY,safeNumber(p.scale,1)));
      const rotation=animatedValue(s,'rotation',localTime,safeNumber(p.rotation));
      const opacity=animatedValue(s,'opacity',localTime,s.opacity);
-     e.style.transform='translate('+x+'px,'+y+'px) scale('+Math.max(.05,Math.min(8,sx))+','+Math.max(.05,Math.min(8,sy))+') rotate('+rotation+'deg)';
+     if(s.kind==='text'&&p.textStyle){
+       e.style.left='calc(50% + '+(x*100)+'cqw)';
+       e.style.top='calc(50% + '+(y*100)+'cqh)';
+       e.style.transform='translate(-50%,-50%) scale('+Math.max(.05,Math.min(8,sx))+','+Math.max(.05,Math.min(8,sy))+') rotate('+rotation+'deg)';
+       if(p.textStyle.karaoke){
+         const timeMs=localTime*1000;
+         for(const word of e.querySelectorAll('.caption-word')){
+           const active=timeMs>=safeNumber(word.dataset.start)&&timeMs<safeNumber(word.dataset.end);
+           word.style.color=active?String(p.textStyle.karaokeColor||p.textStyle.color||'#ffffff'):String(p.textStyle.color||'#ffffff');
+           word.style.background=active?String(p.textStyle.karaokeBackground||'transparent'):'transparent';
+           word.style.borderRadius='0.16em';word.style.padding=active?'0 .12em':'0';
+         }
+       }
+     }else{
+       e.style.transform='translate('+x+'px,'+y+'px) scale('+Math.max(.05,Math.min(8,sx))+','+Math.max(.05,Math.min(8,sy))+') rotate('+rotation+'deg)';
+     }
      e.style.opacity=String(Math.max(0,Math.min(1,opacity)));
      if(s.kind==='video'){
        if(active){
@@ -224,6 +308,7 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
  update(0);
 })();
 </script></body></html>"""
+    return html.replace("/*HYPERFAME_FONT_FACES*/", "".join(font_faces))
 
 
 def _rendered_output_html(asset_url: str) -> str:
