@@ -14,7 +14,7 @@ def verified(payload, sha, workflow):
     return any(isinstance(run, dict) and run.get("head_sha") == sha
                and run.get("head_branch") == "main" and run.get("event") == "push"
                and run.get("status") == "completed" and run.get("conclusion") == "success"
-               and run.get("path") == "HyperFame/.github/workflows/" + workflow
+               and run.get("path") == ".github/workflows/" + workflow
                and (run.get("repository") or {}).get("full_name") == REPO
                and (run.get("head_repository") or {}).get("full_name") == REPO
                for run in runs)
