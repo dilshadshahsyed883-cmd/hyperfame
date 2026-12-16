@@ -36,6 +36,21 @@ Within the single Studio workspace, expose integrated tools as tabs, panels, con
 
 The exact arrangement should follow the original AI Video Studio workflow where practical. Avoid a visual redesign for its own sake.
 
+## Timeline Planner UI contract — JSON/MCP-first
+
+The approved Timeline Planner surface is intentionally minimal:
+
+- Show the active project summary and automatically discovered media-inventory status.
+- Expose **Import Timeline JSON** as the only planner editing control.
+- Do not expose separate Active Project, Media Library, Narration & Script, Scene Planning, Timeline Planner, Typography & Composition, or Motion & Keyframes editor tabs.
+- Do not duplicate JSON-controlled project settings or MCP editing operations as manual GUI controls.
+- Treat the active project's `hyperfame.project.json` as the source of truth. Timeline JSON is a portable import format.
+- ChatGPT and other authorized MCP clients perform scene, media-reference, narration, caption, effect, requirement and keyframe changes through the registered HyperFame MCP tools.
+- Media inventory scanning runs automatically when a project opens; stable asset IDs are used by imported timeline JSON and MCP operations.
+- Keep underlying project models, validators, media scanning services and headless/MCP handlers intact. Hiding the redundant editor UI must not remove backend capabilities.
+
+Do not reintroduce planner editor tabs or manual editing panels unless the user explicitly changes this product decision.
+
 ## 3. Native editing, keyframes and no multitrack timeline
 
 HyperFame must provide its own **native editing and animation system** for ordinary projects. This is the default editing path and must not require HyperFrames, Node.js, a browser animation package or the HyperFrames submodule.
