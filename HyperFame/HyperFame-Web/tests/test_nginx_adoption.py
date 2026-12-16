@@ -57,7 +57,7 @@ class HyperFameNginxAdoptionTests(unittest.TestCase):
 
     def test_rejects_unexpected_server_block_count(self):
         with self.assertRaisesRegex(RuntimeError, "EXPECTED_TWO_EXISTING_CONCAT_SERVER_BLOCKS"):
-            MODULE.transform_existing_site(SAMPLE + f"\\nserver {{\\n    listen 8080;\\n    server_name {MODULE.DOMAIN};\\n}}", self.proxy)
+            MODULE.transform_existing_site(SAMPLE + f"\nserver {{\n    listen 8080;\n    server_name {MODULE.DOMAIN};\n}}", self.proxy)
 
     def test_audit_hash_must_be_a_sha256_hex_digest(self):
         self.assertTrue(MODULE.SHA256_RE.fullmatch("a" * 64))
