@@ -1574,6 +1574,8 @@ class HeadlessProductionService:
                     clip = find_clip(timeline, clip_id)
                     native = self._native_clip(clip)
                     effects = native.setdefault("videoEffects", [])
+                    if not isinstance(effects, list) or any(not isinstance(effect, dict) for effect in effects):
+                        raise HeadlessProductionError(f"Clip {clip_id} native effect chain is invalid.")
                     remaining = [
                         effect for effect in effects
                         if not (
@@ -1592,6 +1594,8 @@ class HeadlessProductionService:
                     clip = find_clip(timeline, clip_id)
                     native = self._native_clip(clip)
                     effects = native.setdefault("videoEffects", [])
+                    if not isinstance(effects, list) or any(not isinstance(effect, dict) for effect in effects):
+                        raise HeadlessProductionError(f"Clip {clip_id} native effect chain is invalid.")
                     remaining = [effect for effect in effects if effect.get("id") != preset_id]
                     if len(remaining) != len(effects):
                         native["videoEffects"] = remaining
