@@ -6,7 +6,7 @@ HyperFame is one desktop application with one main window and one unified Studio
 
 PowerShell MCP is **not** a separate application, creative workspace, editor or rendering engine. Its user-facing controls belong only under **Settings → Automation Control**. Do not expose a PowerShell MCP top-level navigation item, Home quick-launch card or Studio creative tab.
 
-The MCP server remains a background Windows automation service. Preserve its existing manual Start/Stop behavior, connection diagnostics, tool permissions, secure credential handling and audit logging. Do not auto-start the MCP server or tunnel by default.
+The MCP server remains a background Windows automation service. Preserve its existing manual Start/Stop behavior, connection diagnostics, tool permissions, secure credential handling and audit logging. When **Enable PowerShell MCP automation controls** is enabled and a valid tunnel path, tunnel ID and matching Runtime API key are saved, the ChatGPT tunnel automatically reconnects when HyperFame starts. The tunnel process is stopped cleanly when the app exits. Missing or mismatched credentials never trigger a key prompt during startup.
 
 See the Unified Studio and Embedded Browser Preview architecture specification for the complete approved desktop architecture.
 
@@ -52,7 +52,7 @@ The original renderer explicitly reports captions/subtitles as disabled. The sup
 
 The original powershell_mcp.server FastMCP server and its tool registrations are integrated as a package. Capability groups include PowerShell execution, system information and diagnostics, file operations, process/application control, screenshots, mouse/keyboard and clipboard control, window management, optional Windows UI Automation, managed Chromium browser automation, OCR, and bounded verified workflows.
 
-The local STDIO server is launched by a connected MCP host after Codex registration. HyperFame does not auto-start it. The original Web Tunnel panel retains explicit Start/Stop, Doctor, dashboard, and saved-key controls.
+The local STDIO server remains available through the Advanced PowerShell MCP controls. The authenticated ChatGPT tunnel client is automatically relaunched at startup only when automation is enabled and a matching saved credential is available; manual Connect/Disconnect remains available in Settings.
 
 ### Settings → Automation Control
 
@@ -83,7 +83,7 @@ Rendering remains in the unified Studio export flow. The existing AI Video Studi
 - Tunnel path and ID are saved in HyperFame settings; the Runtime API key is never written to settings JSON or MCP audit logs.
 - MCP audit records retain operational metadata; PowerShell command bodies and browser URL query strings are omitted.
 - Existing file-modification confirmation and bounded-workflow safeguards are retained.
-- MCP server and tunnel are manual-start only.
+- The ChatGPT tunnel auto-reconnects only when automation is enabled and the saved tunnel profile has a matching secure Runtime API key; the separate Advanced PowerShell MCP controls retain their manual lifecycle.
 
 ## Dependencies
 
