@@ -9,6 +9,8 @@ import sys
 from ctypes import wintypes
 from pathlib import Path
 
+from .subprocess_utils import hidden_subprocess_options
+
 APPDATA = Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming")))
 LOCALAPPDATA = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local")))
 SECRET_PATH = APPDATA / "powershell-mcp" / "secrets" / "control-plane-api-key.dpapi"
@@ -170,6 +172,7 @@ def test_server_import(python: str, core_dir: str) -> tuple[bool, str]:
             [python, "-c", "from powershell_mcp.server import mcp; print('IMPORT_OK')"],
             cwd=core_dir, env=env, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=30, shell=False,
+            **hidden_subprocess_options(),
         )
     except Exception as exc:
         return False, str(exc)
