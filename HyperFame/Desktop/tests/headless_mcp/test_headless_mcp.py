@@ -256,9 +256,26 @@ class HeadlessMCPTests(unittest.TestCase):
         self.assertTrue(readiness["ready"])
 
     def test_importing_headless_services_does_not_load_pyside(self):
-        # This process has not imported the desktop application; services themselves stay GUI-free.
+        # Isolate the import check: pytest may already have imported the desktop UI
+        # while collecting the C Builder widget tests in this process.
+        import subprocess
         import sys
-        self.assertNotIn("PySide6", sys.modules)
+
+        script = (
+            "import sys; "
+            "from hyperfame.modules.headless_mcp import build_services, ToolRegistry, register_tools; "
+            "from hyperfame.modules.headless_mcp.tools import validate_arguments; "
+            "build_services(roots=[], logger=None); "
+            "assert 'PySide6' not in sys.modules"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=os.environ.copy(),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
 
 
 if __name__ == "__main__":
