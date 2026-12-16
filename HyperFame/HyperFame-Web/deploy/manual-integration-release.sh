@@ -107,7 +107,7 @@ bash -n "$WORK/source/HyperFame/HyperFame-Web/deploy/guarded-release.sh" || fail
 for workflow in hyperfame-web-foundation-ci.yml hyperfame-web-admin-security-ci.yml; do
   curl -fsS --proto '=https' --connect-timeout 10 --max-time 25 \
     -H 'Accept: application/vnd.github+json' \
-    "https://api.github.com/repos/dilshadshahsyed883-cmd/hyperfame/actions/workflows/$workflow/runs?branch=main&event=push&head_sha=$SHA&per_page=20" \
+    "https://api.github.com/repos/dilshadshahsyed883-cmd/hyperfame/actions/workflows/$workflow/runs?branch=main&head_sha=$SHA&per_page=100" \
     | python3 "$WORK/source/HyperFame/HyperFame-Web/deploy/verify-ci.py" "$SHA" "$workflow"
 done
 
