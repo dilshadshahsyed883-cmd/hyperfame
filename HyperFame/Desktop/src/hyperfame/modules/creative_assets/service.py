@@ -332,15 +332,26 @@ def import_user_sound_to_mine(source_file: str | Path) -> dict[str, Any]:
     folder = application_data_dir() / "creative-assets" / "mine"
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / f"{digest}.wav"
+    sidecar = folder / f"{digest}.json"
     _write_once(target, payload)
-    return {
+    if sidecar.is_file() and not sidecar.is_symlink():
+        try:
+            existing = json.loads(sidecar.read_text(encoding="utf-8"))
+            if existing.get("sha256") == digest:
+                return {**existing, "path": str(target)}
+        except (OSError, ValueError, AttributeError):
+            pass
+    record = {
         "id": "mine-" + digest[:24],
         "name": source.stem,
+        "filename": source.name,
         "path": str(target),
         "duration": duration,
         "sha256": digest,
         "license": "user-provided; not verified by HyperFame",
     }
+    _write_once(sidecar, json.dumps(record, ensure_ascii=False, indent=2).encode("utf-8"))
+    return record
 
 
 def list_mine_sounds() -> list[dict[str, Any]]:
@@ -357,10 +368,21 @@ def list_mine_sounds() -> list[dict[str, Any]]:
         except (wave.Error, OSError, ZeroDivisionError):
             continue
         digest = _sha256(path.read_bytes())
+        sidecar = folder / f"{digest}.json"
+        record = {}
+        if sidecar.is_file() and not sidecar.is_symlink():
+            try:
+                record = json.loads(sidecar.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                record = {}
+        if record.get("sha256") not in {None, digest}:
+            continue
         result.append({
-            "id": "mine-" + digest[:24], "name": path.stem,
+            "id": "mine-" + digest[:24],
+            "name": str(record.get("name") or path.stem),
+            "filename": str(record.get("filename") or path.name),
             "path": str(path), "duration": duration, "sha256": digest,
-            "license": "user-provided; not verified by HyperFame",
+            "license": str(record.get("license") or "user-provided; not verified by HyperFame"),
         })
     return result
 
@@ -378,6 +400,9 @@ def remove_mine_sound(sound_id: str) -> bool:
     if resolved.parent != folder or resolved.suffix.lower() != ".wav":
         raise CreativeAssetError("Mine entry path is outside the managed library.")
     resolved.unlink()
+    sidecar = folder / f"{sound['sha256']}.json"
+    if sidecar.is_file() and not sidecar.is_symlink() and sidecar.resolve(strict=True).parent == folder:
+        sidecar.unlink()
     return True
 
 
