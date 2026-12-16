@@ -7,7 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Signal, Qt, QSignalBlocker
+from PySide6.QtCore import QThread, Signal, Qt, QSignalBlocker, QUrl
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
