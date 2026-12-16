@@ -110,8 +110,11 @@ def _copy_asset(asset: dict[str, Any], project_root: Path, assets_dir: Path) -> 
 
 def _clip_markup(clip: Any, track_index: int, track: Any, asset_map: dict[str, dict[str, Any]],
                  copied_paths: dict[str, str]) -> str:
+    native_clip_id = str(clip.clip_id)
+    dom_clip_id = "clip-" + (re.sub(r"[^A-Za-z0-9_-]+", "-", native_clip_id).strip("-") or "item")
     common = (
-        f'id="{html.escape(clip.clip_id, quote=True)}" '
+        f'id="{html.escape(dom_clip_id, quote=True)}" '
+        f'data-native-clip-id="{html.escape(native_clip_id, quote=True)}" '
         f'data-start="{clip.start:.6f}" data-duration="{clip.duration:.6f}" '
         f'data-track-index="{track_index}"'
     )
