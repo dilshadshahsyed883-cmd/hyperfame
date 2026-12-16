@@ -303,8 +303,11 @@ def add_builtin_sound_to_timeline(
 
 def import_user_sound_to_mine(source_file: str | Path) -> dict[str, Any]:
     """Copy a user-owned WAV into the offline Mine library without claiming a license."""
-    source = Path(source_file).expanduser().resolve(strict=True)
-    if not source.is_file() or source.suffix.lower() != ".wav" or source.is_symlink():
+    raw_source = Path(source_file).expanduser()
+    if raw_source.is_symlink():
+        raise CreativeAssetError("Symbolic-link sound sources are not accepted.")
+    source = raw_source.resolve(strict=True)
+    if not source.is_file() or source.suffix.lower() != ".wav":
         raise CreativeAssetError("Mine currently accepts regular WAV files only.")
     try:
         with wave.open(str(source), "rb") as audio:
