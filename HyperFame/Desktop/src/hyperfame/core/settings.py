@@ -32,6 +32,9 @@ class SettingsStore:
         },
         "automation_control": {
             "enabled": False,
+            "tunnel_binary": "",
+            "tunnel_id": "",
+            "profile_initialized": False,
         },
         "hyperframes": {
             "cli_path": "",
