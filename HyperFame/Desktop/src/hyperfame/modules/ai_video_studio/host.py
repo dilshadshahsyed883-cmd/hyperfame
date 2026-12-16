@@ -521,6 +521,53 @@ class AIStudioHost(QWidget):
                 pass
             controller.pipeline_cancel_button.clicked.connect(cancel_pipeline)
 
+        original_retry_transcripts = controller.retry_failed_transcripts
+        def retry_transcripts(*_args, **kwargs):
+            previous = getattr(controller, "transcript_recovery_thread", None)
+            result = original_retry_transcripts(*_args, **kwargs)
+            thread = getattr(controller, "transcript_recovery_thread", None)
+            worker = getattr(controller, "transcript_recovery_worker", None)
+            if thread is not None and thread is not previous and worker is not None and thread.isRunning():
+                root = str(getattr(worker, "project_folder", self.project_context.root or ""))
+                job_id = self.render_jobs.create(
+                    "groq", "transcript recovery", root,
+                    status="running", message="Retrying missing/failed narration transcripts",
+                )
+                self._active_render_jobs["transcript_recovery"] = job_id
+                worker.progress.connect(
+                    lambda event, ident=job_id: self._record_worker_progress(ident, event)
+                )
+                worker.failed.connect(
+                    lambda error, ident=job_id: self._record_worker_failure(ident, error)
+                )
+                worker.finished.connect(
+                    lambda result, ident=job_id: self._record_transcript_recovery_success(ident, result)
+                )
+            return result
+        controller.retry_failed_transcripts = retry_transcripts
+        if hasattr(controller, "retry_transcripts_button"):
+            try:
+                controller.retry_transcripts_button.clicked.disconnect()
+            except RuntimeError:
+                pass
+            controller.retry_transcripts_button.clicked.connect(retry_transcripts)
+
+        original_cancel_transcripts = controller.cancel_transcript_recovery
+        def cancel_transcripts(*_args, **kwargs):
+            job_id = self._active_render_jobs.get("transcript_recovery")
+            if job_id:
+                self.render_jobs.update(
+                    job_id, status="cancelling", message="Transcript recovery cancellation requested"
+                )
+            return original_cancel_transcripts(*_args, **kwargs)
+        controller.cancel_transcript_recovery = cancel_transcripts
+        if hasattr(controller, "cancel_transcript_retry_button"):
+            try:
+                controller.cancel_transcript_retry_button.clicked.disconnect()
+            except RuntimeError:
+                pass
+            controller.cancel_transcript_retry_button.clicked.connect(cancel_transcripts)
+
         original_preview = controller.open_export_preview
         def open_export_preview(result, preview_file, final_file, completion=None):
             kind = "pipeline" if self._active_render_jobs.get("pipeline") else "render"
@@ -559,6 +606,21 @@ class AIStudioHost(QWidget):
     def _record_worker_failure(self, job_id: str, error: str) -> None:
         status = "cancelled" if "cancel" in str(error).casefold() else "failed"
         self.render_jobs.update(job_id, status=status, error=str(error), message="FFmpeg job did not complete")
+
+    def _record_transcript_recovery_success(self, job_id: str, result) -> None:
+        summary = result.get("transcription_summary", {}) if isinstance(result, dict) else {}
+        completed = int(summary.get("completed", 0))
+        total = int(summary.get("total_sections", 0))
+        failed = int(summary.get("failed", 0))
+        self.render_jobs.update(
+            job_id,
+            status="completed",
+            progress=100,
+            message=f"Transcript recovery finished · {completed}/{total} sections ready · {failed} failed",
+            output_path=str(result.get("transcript_file", "")) if isinstance(result, dict) else "",
+        )
+        if self._active_render_jobs.get("transcript_recovery") == job_id:
+            self._active_render_jobs.pop("transcript_recovery", None)
 
     def _record_preview_ready(self, job_id: str) -> None:
         job = self.render_jobs.get(job_id)
