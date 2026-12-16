@@ -26,6 +26,7 @@ from hyperfame.modules.creative_assets.service import (
     _synthesize_wav,
     add_mine_sound_to_timeline,
     import_user_sound_to_mine,
+    list_mine_sounds,
     remove_mine_sound,
     apply_color_grading_recipe,
     clear_color_grading,
@@ -169,6 +170,7 @@ class CreativeAssetTests(unittest.TestCase):
                 return_value=root / "appdata",
             ):
                 sound = import_user_sound_to_mine(input_wav)
+                self.assertEqual(sound["name"], "user-sound")
                 timeline = TimelineDocument(
                     width=1920, height=1080, fps=30.0, duration=0.0,
                     tracks=[], clips=[],
@@ -185,6 +187,7 @@ class CreativeAssetTests(unittest.TestCase):
                 )
                 project_copy = Path(project_asset["path"])
                 self.assertTrue(project_copy.is_file())
+                self.assertEqual(list_mine_sounds()[0]["name"], "user-sound")
                 self.assertTrue(remove_mine_sound(sound["id"]))
                 self.assertFalse(Path(sound["path"]).exists())
                 self.assertTrue(project_copy.is_file())
