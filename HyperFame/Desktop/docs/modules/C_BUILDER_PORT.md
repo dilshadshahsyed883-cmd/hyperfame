@@ -110,3 +110,5 @@ The native HyperFame project timeline JSON is the single source of truth. The st
 - The compact scene-list JSON form is accepted on import and converted to native tracks/clips. Canonical export uses the native track/clip representation.
 
 See `docs/modules/TIMELINE_JSON_SCHEMA.md` for the version 1 contract.
+
+- Media scans persist the full discovered asset inventory in the active project, preserving stable asset IDs for hand-authored or imported Timeline JSON even before assets are placed on scenes.
