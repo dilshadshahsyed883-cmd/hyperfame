@@ -79,6 +79,7 @@ class BrowserPreviewPanel(QWidget):
         self._project_root: Path | None = None
         self._refresh_scheduled = False
         self._fallback_message = ""
+        self._ready_status = ""
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
@@ -120,6 +121,14 @@ class BrowserPreviewPanel(QWidget):
             self._view.setPage(self._page)
             settings = self._view.settings()
             settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
+            # Native preview playback is controlled by the Qt player buttons. Qt's
+            # runJavaScript call is not a Chromium user gesture, so the default
+            # autoplay policy otherwise rejects every hidden audio/video play().
+            playback_gesture = getattr(
+                QWebEngineSettings.WebAttribute, "PlaybackRequiresUserGesture", None
+            )
+            if playback_gesture is not None:
+                settings.setAttribute(playback_gesture, False)
             settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, False)
             settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, False)
             settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False)
@@ -199,6 +208,7 @@ class BrowserPreviewPanel(QWidget):
             self.seek_slider.blockSignals(False)
             self.time_label.setText("00:00 / 00:00")
             self._fallback_message = ""
+        self._ready_status = ""
         if not root or not document:
             if self.hyperframes_workspace is not None:
                 self.hyperframes_workspace.stop_embedded_preview()
@@ -442,6 +452,7 @@ class BrowserPreviewPanel(QWidget):
         if self._view is None or not self.project_context.is_open:
             return
         try:
+            self._ready_status = ""
             url = self.server.start(self.project_context.root, self.project_context.document)
             self._active_mode = self.server.mode
             self._set_native_controls_enabled(True)
@@ -502,7 +513,8 @@ class BrowserPreviewPanel(QWidget):
             return
         mode = "FFmpeg rendered output" if self._active_mode == "rendered-output" else "Native composition preview"
         suffix = f" · {self._fallback_message}" if self._fallback_message else ""
-        self.status.setText(f"{mode} · ready{suffix}")
+        self._ready_status = f"{mode} · ready{suffix}"
+        self.status.setText(self._ready_status)
         self._fallback_message = ""
         resume_at = max(0.0, self._resume_time)
         self._resume_time = 0.0
@@ -556,6 +568,11 @@ class BrowserPreviewPanel(QWidget):
     def _update_playback(self, state) -> None:
         if not isinstance(state, dict):
             return
+        media_errors = state.get("mediaErrors", [])
+        if isinstance(media_errors, list) and media_errors:
+            self.status.setText("Playback issue · " + " · ".join(str(item) for item in media_errors[:3]))
+        elif self._ready_status and self._active_mode == "native":
+            self.status.setText(self._ready_status)
         try:
             current = max(0.0, float(state.get("current", 0)))
             duration = max(0.0, float(state.get("duration", 0)))
