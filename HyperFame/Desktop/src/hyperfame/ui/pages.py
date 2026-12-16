@@ -7,6 +7,7 @@ or fake engine statuses are presented in production navigation.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 import uuid
 
 from PySide6.QtCore import Qt
@@ -230,7 +231,18 @@ def build_projects_page(navigate, project_context=None) -> QWidget:
         table.setColumnWidth(2, 105)
         table.setColumnWidth(4, 190)
 
+        def row_for_project(project: dict[str, Any]) -> int:
+            target = str(project["path"]).casefold()
+            for current_row in range(table.rowCount()):
+                cell = table.item(current_row, 0)
+                if cell and str(cell.data(Qt.ItemDataRole.UserRole) or "").casefold() == target:
+                    return current_row
+            return -1
+
         def rename_project(row_index: int, project: dict[str, Any]) -> None:
+            row_index = row_for_project(project)
+            if row_index < 0:
+                return
             current_title = project["title"]
             new_title, accepted = QInputDialog.getText(
                 page, "Rename Project", "Project name:",
@@ -270,6 +282,9 @@ def build_projects_page(navigate, project_context=None) -> QWidget:
                 QMessageBox.warning(page, "Rename Project", str(exc))
 
         def delete_project(row_index: int, project: dict[str, Any]) -> None:
+            row_index = row_for_project(project)
+            if row_index < 0:
+                return
             root = Path(project["path"]).expanduser()
             if root.is_symlink():
                 QMessageBox.warning(page, "Delete Project", "Linked project folders cannot be moved to Trash.")
@@ -333,6 +348,9 @@ def build_projects_page(navigate, project_context=None) -> QWidget:
                 QMessageBox.warning(page, "Delete Project", str(exc))
 
         def remove_missing_project(row_index: int, project: dict[str, Any]) -> None:
+            row_index = row_for_project(project)
+            if row_index < 0:
+                return
             path = Path(project["path"]).expanduser()
             if path.exists():
                 QMessageBox.warning(
@@ -359,6 +377,7 @@ def build_projects_page(navigate, project_context=None) -> QWidget:
             table.removeRow(row_index)
 
         for row_index, project in enumerate(project_rows):
+            table.item(row_index, 0).setData(Qt.ItemDataRole.UserRole, str(project["path"]))
             actions = QWidget(table)
             action_layout = QHBoxLayout(actions)
             action_layout.setContentsMargins(5, 2, 5, 2)
