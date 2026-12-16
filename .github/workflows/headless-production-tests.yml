@@ -1,0 +1,43 @@
+name: Headless Production Tests
+
+on:
+  push:
+    branches:
+      - agent/headless-production
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "HyperFame/Desktop/src/hyperfame/modules/headless_production/**"
+      - "HyperFame/Desktop/src/hyperfame/modules/headless_mcp/**"
+      - "HyperFame/Desktop/src/hyperfame/modules/c_builder/**"
+      - "HyperFame/Desktop/src/hyperfame/core/**"
+      - "HyperFame/Desktop/tests/test_headless_production.py"
+      - "HyperFame/Desktop/tests/test_c_builder_headless.py"
+      - "HyperFame/Desktop/tests/headless_mcp/test_headless_production_integration.py"
+      - ".github/workflows/headless-production-tests.yml"
+      - ".github/workflows/headless-mcp.yml"
+
+jobs:
+  headless-production:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: HyperFame/Desktop
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test runner
+        run: python -m pip install --upgrade pip pytest
+      - name: Compile shared Headless modules
+        env:
+          PYTHONPATH: src
+        run: python -m compileall -q src/hyperfame/modules/headless_mcp src/hyperfame/modules/headless_production
+      - name: Run production and shared-registry integration tests
+        env:
+          PYTHONPATH: src
+        run: python -m pytest -q tests/test_headless_production.py tests/test_c_builder_headless.py tests/headless_mcp/test_headless_production_integration.py

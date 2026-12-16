@@ -11,6 +11,7 @@ from typing import Any
 from .services import HeadlessMCPError, build_services
 from .tools import ToolRegistry, register_tools
 from hyperfame.modules.headless_engines.register import register_tools as register_headless_engine_tools
+from hyperfame.modules.headless_production import register_tools as register_production_tools
 
 
 def create_registry() -> tuple[ToolRegistry, Any]:
@@ -18,6 +19,7 @@ def create_registry() -> tuple[ToolRegistry, Any]:
     registry = ToolRegistry()
     register_tools(registry, services)
     register_headless_engine_tools(registry, services)
+    register_production_tools(registry, services)
     return registry, services
 
 
