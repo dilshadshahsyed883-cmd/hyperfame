@@ -93,7 +93,7 @@ class HyperFramesAdapter:
             # string to cmd.exe /s /c double-quotes the shim path and causes cmd.exe
             # to treat the quotes as part of the executable name on paths with spaces.
             # Keep argv separate so subprocess performs Windows argument quoting.
-            if any(any(char in value for char in '&|<>^%!"\\r\\n') for value in [executable, *values]):
+            if any(any(char in value for char in '&|<>^%!"\r\n') for value in [executable, *values]):
                 raise ValueError("The CLI path or arguments contain characters unsupported by the Windows command shim.")
             shell = os.environ.get("COMSPEC", "cmd.exe")
             return [shell, "/d", "/c", "call", executable, *values]
