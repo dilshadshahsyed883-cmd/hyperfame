@@ -1,0 +1,192 @@
+[
+  {
+    "id": "concat.lut-teal-orange",
+    "name": "Teal & Orange",
+    "kind": "filter",
+    "category": "Cinematic LUTs",
+    "order": 0,
+    "description": "Original cinematic 3D color look.",
+    "params": [
+      {
+        "key": "intensity",
+        "label": "Intensity",
+        "min": 0,
+        "max": 100,
+        "default": 75,
+        "unit": "%",
+        "step": 1
+      }
+    ]
+  },
+  {
+    "id": "concat.lut-dark-cinema",
+    "name": "Dark Cinema",
+    "kind": "filter",
+    "category": "Cinematic LUTs",
+    "order": 1,
+    "description": "Original cinematic 3D color look.",
+    "params": [
+      {
+        "key": "intensity",
+        "label": "Intensity",
+        "min": 0,
+        "max": 100,
+        "default": 75,
+        "unit": "%",
+        "step": 1
+      }
+    ]
+  },
+  {
+    "id": "concat.lut-black-gold",
+    "name": "Black & Gold",
+    "kind": "filter",
+    "category": "Cinematic LUTs",
+    "order": 2,
+    "description": "Original cinematic 3D color look.",
+    "params": [
+      {
+        "key": "intensity",
+        "label": "Intensity",
+        "min": 0,
+        "max": 100,
+        "default": 75,
+        "unit": "%",
+        "step": 1
+      }
+    ]
+  },
+  {
+    "id": "concat.lut-kodak-2383-style",
+    "name": "Kodak 2383 Style",
+    "kind": "filter",
+    "category": "Cinematic LUTs",
+    "order": 3,
+    "description": "Original film-print-inspired look; not an official Kodak LUT.",
+    "params": [
+      {
+        "key": "intensity",
+        "label": "Intensity",
+        "min": 0,
+        "max": 100,
+        "default": 75,
+        "unit": "%",
+        "step": 1
+      }
+    ]
+  },
+  {
+    "id": "concat.lut-arctic-blue",
+    "name": "Arctic Blue",
+    "kind": "filter",
+    "category": "Cinematic LUTs",
+    "order": 4,
+    "description": "Original cinematic 3D color look.",
+    "params": [
+      {
+        "key": "intensity",
+        "label": "Intensity",
+        "min": 0,
+        "max": 100,
+        "default": 75,
+        "unit": "%",
+        "step": 1
+      }
+    ]
+  },
+  {
+    "id": "concat.lut-golden-hour",
+    "name": "Golden Hour",
+    "kind": "filter",
+    "category": "Cinematic LUTs",
+    "order": 5,
+    "description": "Original cinematic 3D color look.",
+    "params": [
+      {
+        "key": "intensity",
+        "label": "Intensity",
+        "min": 0,
+        "max": 100,
+        "default": 75,
+        "unit": "%",
+        "step": 1
+      }
+    ]
+  },
+  {
+    "id": "concat.lut-bleach-bypass",
+    "name": "Bleach Bypass",
+    "kind": "filter",
+    "category": "Cinematic LUTs",
+    "order": 6,
+    "description": "Original cinematic 3D color look.",
+    "params": [
+      {
+        "key": "intensity",
+        "label": "Intensity",
+        "min": 0,
+        "max": 100,
+        "default": 75,
+        "unit": "%",
+        "step": 1
+      }
+    ]
+  },
+  {
+    "id": "concat.lut-vintage-film",
+    "name": "Vintage Film",
+    "kind": "filter",
+    "category": "Cinematic LUTs",
+    "order": 7,
+    "description": "Original cinematic 3D color look.",
+    "params": [
+      {
+        "key": "intensity",
+        "label": "Intensity",
+        "min": 0,
+        "max": 100,
+        "default": 75,
+        "unit": "%",
+        "step": 1
+      }
+    ]
+  },
+  {
+    "id": "concat.lut-soft-cinema",
+    "name": "Soft Cinema",
+    "kind": "filter",
+    "category": "Cinematic LUTs",
+    "order": 8,
+    "description": "Original cinematic 3D color look.",
+    "params": [
+      {
+        "key": "intensity",
+        "label": "Intensity",
+        "min": 0,
+        "max": 100,
+        "default": 75,
+        "unit": "%",
+        "step": 1
+      }
+    ]
+  },
+  {
+    "id": "concat.lut-cyberpunk",
+    "name": "Cyberpunk",
+    "kind": "filter",
+    "category": "Cinematic LUTs",
+    "order": 9,
+    "description": "Original cinematic 3D color look.",
+    "params": [
+      {
+        "key": "intensity",
+        "label": "Intensity",
+        "min": 0,
+        "max": 100,
+        "default": 75,
+        "unit": "%",
+        "step": 1
+      }
+    ]
+  }
+]

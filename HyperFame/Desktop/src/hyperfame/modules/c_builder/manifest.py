@@ -129,6 +129,188 @@ def _load_section_cues(
     return duration_cues(duration, scene_seconds)
 
 
+def _reject_unknown(row: Any, allowed: set[str], label: str) -> dict:
+    if not isinstance(row, dict):
+        raise ValueError(f"{label} must be an object.")
+    unknown = set(row) - allowed
+    if unknown:
+        raise ValueError(f"{label} contains unsupported fields: {', '.join(sorted(unknown))}.")
+    return row
+
+
+def _load_text_placements(payload: dict, key: str, total_duration: float) -> list[dict]:
+    rows = payload.get(key, [])
+    if not isinstance(rows, list) or len(rows) > 5000:
+        raise ValueError(f"{key} must be an array containing at most 5000 entries.")
+    caption = key == "captions"
+    allowed = (
+        {"text", "startSeconds", "endSeconds", "style", "offsetX", "offsetY", "scale"}
+        if caption else
+        {"text", "startSeconds", "durationSeconds", "style", "offsetX", "offsetY", "scale"}
+    )
+    result = []
+    for index, raw in enumerate(rows, 1):
+        row = _reject_unknown(raw, allowed, f"{key} entry {index}")
+        text = row.get("text")
+        if not isinstance(text, str) or not text.strip() or len(text.encode("utf-8")) > 16_384:
+            raise ValueError(f"{key} entry {index} requires non-empty text no larger than 16 KiB.")
+        start = _number(row, "startSeconds")
+        end = _number(row, "endSeconds") if caption else start + _number(row, "durationSeconds")
+        if start < 0 or end <= start or end > total_duration + 0.001:
+            raise ValueError(f"{key} entry {index} must fit inside the narration duration.")
+        if end - start < (1 / 60):
+            raise ValueError(f"{key} entry {index} must last at least one frame.")
+        style = row.get("style", {})
+        if not isinstance(style, dict) or len(style) > 64:
+            raise ValueError(f"{key} entry {index} style must be an object with at most 64 fields.")
+        try:
+            json.dumps(style, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{key} entry {index} style must contain JSON-safe values.") from exc
+        offset_x = _number(row, "offsetX", 0.0)
+        offset_y = _number(row, "offsetY", 0.35 if caption else 0.0)
+        scale = _number(row, "scale", 1.0)
+        if not -1.0 <= offset_x <= 1.0 or not -1.0 <= offset_y <= 1.0 or not 0.1 <= scale <= 10.0:
+            raise ValueError(f"{key} entry {index} has an invalid position or scale.")
+        result.append({
+            "start_seconds": start,
+            "end_seconds": end,
+            "text": text,
+            "style": style,
+            "offset_x": offset_x,
+            "offset_y": offset_y,
+            "scale": scale,
+        })
+    return result
+
+
+def _load_package_metadata(
+    payload: dict,
+    root: Path,
+    assets: list[MediaAsset],
+    by_path: dict[Path, MediaAsset],
+    narration_duration: float,
+) -> dict[str, Any]:
+    planning = payload.get("planning")
+    if isinstance(planning, str):
+        if len(planning.encode("utf-8")) > 262_144:
+            raise ValueError("Planning profile exceeds 256 KiB.")
+        try:
+            planning = json.loads(planning)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Planning profile is not valid JSON: {exc}") from exc
+    if planning is not None:
+        if not isinstance(planning, dict):
+            raise ValueError("Planning profile must be a JSON object or a JSON-encoded object.")
+        try:
+            json.dumps(planning, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Planning profile must contain JSON-safe values.") from exc
+
+    analysis = payload.get("analysis")
+    if analysis is not None:
+        if not isinstance(analysis, dict) or len(analysis) > 256:
+            raise ValueError("Project analysis must be an object with at most 256 fields.")
+        try:
+            encoded_analysis = json.dumps(analysis, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Project analysis must contain JSON-safe values.") from exc
+        if len(encoded_analysis.encode("utf-8")) > 262_144:
+            raise ValueError("Project analysis exceeds 256 KiB.")
+
+    video_rows = payload.get("videoSpeeds", [])
+    if not isinstance(video_rows, list) or len(video_rows) > 1000:
+        raise ValueError("videoSpeeds must be an array containing at most 1000 rules.")
+    clips_root = _direct_child_dir(root, "Clips")
+    video_speeds = []
+    seen_rules: set[tuple[Path, int | None]] = set()
+    for index, raw in enumerate(video_rows, 1):
+        row = _reject_unknown(raw, {"mediaFilename", "occurrence", "speed"}, f"videoSpeeds entry {index}")
+        if clips_root is None:
+            raise ValueError("videoSpeeds requires a Clips/ folder.")
+        media_path = _resolve_reference(clips_root, row.get("mediaFilename"))
+        asset = _asset_for_path(media_path, assets, "video")
+        speed = _number(row, "speed")
+        if not 0.0625 <= speed <= 16.0:
+            raise ValueError(f"Video speed for {media_path.name} must be between 0.0625x and 16x.")
+        occurrence = row.get("occurrence")
+        if occurrence is not None and (type(occurrence) is not int or occurrence < 1):
+            raise ValueError(f"Video speed occurrence for {media_path.name} must be a positive 1-based integer.")
+        if (
+            (occurrence is None and any(path == media_path for path, _ in seen_rules))
+            or (occurrence is not None and (media_path, None) in seen_rules)
+            or (media_path, occurrence) in seen_rules
+        ):
+            raise ValueError(f"Conflicting or duplicate video speed rule for {media_path.name}.")
+        seen_rules.add((media_path, occurrence))
+        video_speeds.append({
+            "asset_id": asset.asset_id,
+            "media_filename": media_path.relative_to(clips_root).as_posix(),
+            "occurrence": occurrence,
+            "speed": speed,
+        })
+
+    typography = _load_text_placements(payload, "typography", narration_duration)
+    captions = _load_text_placements(payload, "captions", narration_duration)
+
+    sound_rows = payload.get("soundEffects", [])
+    if not isinstance(sound_rows, list) or len(sound_rows) > 1000:
+        raise ValueError("soundEffects must be an array containing at most 1000 entries.")
+    sfx_short = _direct_child_dir(root, "SFX")
+    sfx_long = _direct_child_dir(root, "Sound effects")
+    if sfx_short is not None and sfx_long is not None and sound_rows:
+        raise ValueError("Use either SFX/ or Sound effects/, not both.")
+    sfx_root = sfx_short or sfx_long
+    sound_effects = []
+    for index, raw in enumerate(sound_rows, 1):
+        row = _reject_unknown(
+            raw,
+            {"mediaFilename", "startSeconds", "durationSeconds", "sourceStartSeconds", "volume", "fadeInSeconds", "fadeOutSeconds"},
+            f"soundEffects entry {index}",
+        )
+        if sfx_root is None:
+            raise ValueError("soundEffects requires an SFX/ or Sound effects/ folder.")
+        media_path = _resolve_reference(sfx_root, row.get("mediaFilename"))
+        asset = _asset_for_path(media_path, assets, "audio")
+        source_duration = asset.duration or probe_audio_duration(media_path)
+        if source_duration is None or source_duration <= 0:
+            raise ValueError(f"Audio duration is unavailable for sound effect {media_path.name}.")
+        asset.duration = source_duration
+        start = _number(row, "startSeconds")
+        duration = _number(row, "durationSeconds")
+        source_start = _number(row, "sourceStartSeconds", 0.0)
+        volume = _number(row, "volume", 1.0)
+        fade_in = _number(row, "fadeInSeconds", 0.0)
+        fade_out = _number(row, "fadeOutSeconds", 0.0)
+        if duration <= 0 or start < 0 or start + duration > narration_duration + 0.001:
+            raise ValueError(f"Sound effect timing is outside narration: {media_path.name}.")
+        if source_start < 0 or source_start + duration > source_duration + 0.001:
+            raise ValueError(f"Sound effect trim exceeds its source: {media_path.name}.")
+        if not 0 <= volume <= 4 or fade_in < 0 or fade_out < 0 or fade_in + fade_out > duration + 0.001:
+            raise ValueError(f"Invalid sound effect volume or fades: {media_path.name}.")
+        if duration < (1 / 60):
+            raise ValueError(f"Sound effect duration is shorter than one frame: {media_path.name}.")
+        sound_effects.append({
+            "asset_id": asset.asset_id,
+            "media_filename": media_path.relative_to(sfx_root).as_posix(),
+            "start_seconds": start,
+            "duration_seconds": duration,
+            "source_start_seconds": source_start,
+            "volume": volume,
+            "fade_in_seconds": fade_in,
+            "fade_out_seconds": fade_out,
+        })
+
+    return {
+        "analysis": analysis,
+        "planning_profile": planning,
+        "video_speeds": video_speeds,
+        "typography": typography,
+        "captions": captions,
+        "sound_effects": sound_effects,
+    }
+
+
 def load_project_manifest(
     manifest_path: str | Path,
     project_root: str | Path,
@@ -318,10 +500,13 @@ def load_project_manifest(
             "order": order,
         })
 
+    package_metadata = _load_package_metadata(payload, root, assets, by_path, offset)
+
     return {
         "manifest_path": manifest.relative_to(root).as_posix(),
         "sections": sections,
         "cues": global_cues,
         "narration_duration": offset,
         "supporting_placements": supporting,
+        "package_metadata": package_metadata,
     }

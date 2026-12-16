@@ -5,6 +5,7 @@ on:
     branches:
       - agent/headless-core
       - agent/headless-engines
+      - agent/headless-production
       - main
   pull_request:
     branches:
@@ -12,6 +13,9 @@ on:
     paths:
       - "HyperFame/Desktop/src/hyperfame/modules/headless_mcp/**"
       - "HyperFame/Desktop/src/hyperfame/modules/headless_engines/**"
+      - "HyperFame/Desktop/src/hyperfame/modules/headless_production/**"
+      - "HyperFame/Desktop/tests/test_headless_production.py"
+      - "HyperFame/Desktop/tests/test_c_builder_headless.py"
       - "HyperFame/Desktop/tests/headless_mcp/**"
       - "HyperFame/Desktop/src/hyperfame/core/project.py"
       - ".github/workflows/headless-mcp.yml"
@@ -34,11 +38,11 @@ jobs:
       - name: Install optional MCP transport
         run: python -m pip install -r requirements/headless-mcp.txt
       - name: Compile Headless MCP modules
-        run: python -m compileall -q src/hyperfame/modules/headless_mcp src/hyperfame/modules/headless_engines
+        run: python -m compileall -q src/hyperfame/modules/headless_mcp src/hyperfame/modules/headless_engines src/hyperfame/modules/headless_production
       - name: Smoke-test MCP server registration
         env:
           PYTHONPATH: src
-        run: python -c "from hyperfame.modules.headless_mcp.server import create_server, create_registry; from hyperfame.modules.headless_engines.catalog import TOOLS, NATIVE_EXPORT_PREVIEW_TOOL_NAMES; from mcp.server.models import InitializationOptions; from mcp.server.lowlevel.server import NotificationOptions; server, services = create_server(); capabilities = server.get_capabilities(notification_options=NotificationOptions(), experimental_capabilities={}); InitializationOptions(server_name='hyperfame-headless', server_version='1.0.0', capabilities=capabilities); expected = 30 + len(TOOLS) - len(NATIVE_EXPORT_PREVIEW_TOOL_NAMES); assert len(services.capabilities) == expected; registry, _ = create_registry(); assert all(tool.name in registry.tools for tool in TOOLS if tool.name not in NATIVE_EXPORT_PREVIEW_TOOL_NAMES)"
+        run: python -c "from hyperfame.modules.headless_mcp.server import create_server, create_registry; from hyperfame.modules.headless_engines.catalog import TOOLS, NATIVE_EXPORT_PREVIEW_TOOL_NAMES; from hyperfame.modules.headless_production import TOOL_NAMES as PRODUCTION_TOOL_NAMES; from mcp.server.models import InitializationOptions; from mcp.server.lowlevel.server import NotificationOptions; server, services = create_server(); capabilities = server.get_capabilities(notification_options=NotificationOptions(), experimental_capabilities={}); InitializationOptions(server_name='hyperfame-headless', server_version='1.0.0', capabilities=capabilities); expected = 30 + len(TOOLS) - len(NATIVE_EXPORT_PREVIEW_TOOL_NAMES) + len(PRODUCTION_TOOL_NAMES); assert len(services.capabilities) == expected; registry, _ = create_registry(); assert len(registry.list_tools()) == expected; assert all(tool.name in registry.tools for tool in TOOLS if tool.name not in NATIVE_EXPORT_PREVIEW_TOOL_NAMES); assert all(name in registry.tools for name in PRODUCTION_TOOL_NAMES)"
       - name: Run Headless MCP acceptance tests
         env:
           PYTHONPATH: src
