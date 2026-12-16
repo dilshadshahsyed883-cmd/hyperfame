@@ -35,6 +35,15 @@ class _ConcatMCPProcess:
     def __init__(self, command: list[str], *, cwd: Path, roots: list[Path]) -> None:
         env = os.environ.copy()
         env["CONCAT_MCP_ROOTS"] = os.pathsep.join(str(path) for path in roots)
+        executable = Path(shutil.which(command[0]) or command[0]).expanduser()
+        if executable.is_file():
+            binary_dir = str(executable.resolve().parent)
+            loader_key = "PATH" if os.name == "nt" else (
+                "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
+            )
+            env[loader_key] = os.pathsep.join(
+                item for item in (binary_dir, env.get(loader_key, "")) if item
+            )
         self.process = subprocess.Popen(
             command,
             cwd=str(cwd),
