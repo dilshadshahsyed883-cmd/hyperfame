@@ -64,8 +64,16 @@ def _number(value: Any, fallback: float = 0.0) -> float:
         return fallback
 
 
-def _frames(properties: dict[str, Any]) -> list[dict[str, Any]]:
-    raw = properties.get("keyframes", properties.get("keys", []))
+def _frames(
+    properties: dict[str, Any], duration: float = 0.0, clip_start: float = 0.0
+) -> list[dict[str, Any]]:
+    """Normalize keyframes using the same local-time rules as native preview."""
+    raw = properties.get("keys")
+    if raw is None:
+        raw = properties.get("keyframes")
+    if raw is None:
+        native = properties.get("concat_native_clip", {})
+        raw = native.get("keys") if isinstance(native, dict) else None
     if isinstance(raw, dict):
         flattened = []
         for prop, rows in raw.items():
@@ -77,33 +85,62 @@ def _frames(properties: dict[str, Any]) -> list[dict[str, Any]]:
         raw = flattened
     if not isinstance(raw, list):
         return []
+
     aliases = {
-        "x": "position_x", "offsetX": "position_x", "positionX": "position_x",
-        "y": "position_y", "offsetY": "position_y", "positionY": "position_y",
-        "scale": "scale_x", "scaleX": "scale_x", "scaleY": "scale_y",
-        "zoom": "scale_x",
+        "x": ("position_x",), "offsetX": ("position_x",), "positionX": ("position_x",),
+        "position_x": ("position_x",),
+        "y": ("position_y",), "offsetY": ("position_y",), "positionY": ("position_y",),
+        "position_y": ("position_y",),
+        "scale": ("scale_x", "scale_y"), "zoom": ("scale_x", "scale_y"),
+        "scaleX": ("scale_x",), "scaleY": ("scale_y",),
+        "scale_x": ("scale_x",), "scale_y": ("scale_y",),
+        "rotation": ("rotation",), "opacity": ("opacity",), "volume": ("volume",),
+    }
+    ease_map = {
+        (0.0, 0.0, 1.0, 1.0): "linear",
+        (0.42, 0.0, 1.0, 1.0): "ease-in",
+        (0.0, 0.0, 0.58, 1.0): "ease-out",
+        (0.42, 0.0, 0.58, 1.0): "ease-in-out",
     }
     normalized = []
     for row in raw:
         if not isinstance(row, dict):
             continue
-        item = dict(row)
-        prop = str(item.get("property") or "")
-        if prop in {"scale", "zoom"}:
-            for target in ("scale_x", "scale_y"):
-                copy_row = dict(item)
-                copy_row["property"] = target
-                normalized.append(copy_row)
+        prop = str(row.get("property") or "")
+        targets = aliases.get(prop, (prop,))
+        try:
+            if "time" in row:
+                at = _number(row["time"]) - max(0.0, clip_start)
+                at = max(0.0, at)
+            elif "at" in row:
+                at = _number(row["at"]) * max(0.0, duration)
+            else:
+                continue
+            value = float(row.get("value"))
+            if not math.isfinite(at) or not math.isfinite(value):
+                continue
+        except (TypeError, ValueError):
             continue
-        item["property"] = aliases.get(prop, prop)
-        if "at" in item and "time" not in item:
-            item["time"] = _number(item["at"])
-        normalized.append(item)
+        interpolation = row.get("interpolation")
+        if interpolation not in {"linear", "hold", "ease-in", "ease-out", "ease-in-out"}:
+            try:
+                ease = tuple(round(float(part), 6) for part in row.get("ease", []))
+            except (TypeError, ValueError):
+                ease = ()
+            interpolation = ease_map.get(ease, "linear")
+        for target in targets:
+            normalized.append({
+                "time": at, "property": target, "value": value,
+                "interpolation": interpolation,
+            })
+    deduplicated = {}
+    for frame in normalized:
+        key = (frame["property"], round(float(frame["time"]), 6))
+        deduplicated[key] = frame
     try:
-        return normalize_keyframes(normalized)
+        return normalize_keyframes(list(deduplicated.values()))
     except ValueError:
         return []
-
 
 def _ff_expr(value: str) -> str:
     """Escape expression commas for use inside a quoted FFmpeg filter option."""
@@ -278,7 +315,7 @@ def render_native_project(
         props = clip.properties if isinstance(clip.properties, dict) else {}
         track = tracks.get(clip.track_id)
         start, end = float(clip.start), float(clip.end)
-        frames = _frames(props)
+        frames = _frames(props, float(clip.duration), start)
         local = f"(t-{start:.8f})"
         transform = props.get("transform", {})
         if not isinstance(transform, dict):
@@ -391,7 +428,7 @@ def render_native_project(
     audio_labels: list[str] = []
     for audio_index, (input_no, clip, is_video) in enumerate(audio_sources, 1):
         props = clip.properties if isinstance(clip.properties, dict) else {}
-        frames = _frames(props)
+        frames = _frames(props, float(clip.duration), float(clip.start))
         local = f"(t-{float(clip.start):.8f})"
         volume = _ff_expr(_key_expression(frames, "volume", local, float(clip.volume)))
         source_duration = float(clip.duration) * float(clip.playback_rate)
