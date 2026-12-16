@@ -65,7 +65,7 @@ def _native_preview_html(document: dict[str, Any], asset_urls: dict[str, str]) -
         track = tracks.get(clip.track_id)
         properties = clip.properties if isinstance(clip.properties, dict) else {}
         try:
-            keyframes = normalize_keyframes(properties.get("keyframes", []))
+            keyframes = normalize_keyframes(properties.get("keys", properties.get("keyframes", [])))
         except ValueError:
             keyframes = []
         native_text = properties.get("text")
