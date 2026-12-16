@@ -442,50 +442,186 @@ def add_overlay_to_timeline(
 
 
 def add_font_to_project(context, family: str) -> list[str]:
+    """Install a bundled family plus the source-defined script fallback stack."""
     catalogue = build_catalogue()
-    font = next((item for item in catalogue["fonts"] if item["family"] == family), None)
-    if font is None:
+    font_rows = {item["family"]: item for item in catalogue["fonts"]}
+    if family not in font_rows:
         raise CreativeAssetError(f"Unknown bundled font family: {family}")
+    family_names = list(dict.fromkeys([family, *catalogue["font_fallback_families"]]))
     root, document = _open_project(context)
     source = source_root()
-    assets = []
-    for face in font["files"]:
-        source_path = source / face["path"]
-        if not source_path.is_file() or source_path.is_symlink():
-            raise CreativeAssetError(f"Bundled font file is missing: {face['file']}")
-        payload = source_path.read_bytes()
-        target = _safe_project_target(root, f"fonts/{face['file']}")
-        _write_once(target, payload)
-        asset_id = f'creative-font-{font["id"].replace(".", "-")}-{face["file"].replace(".", "-")}'
-        _asset_record(
-            document, root, asset_id=asset_id, path=target, media_type="font",
-            creative_asset={
-                "kind": "font", "family": family, "file": face["file"],
-                "weight": face["weight"], "italic": face["italic"],
-                "license": font["license"], "license_path": font["license_path"],
-                "gpu_portable": True, "sha256": _sha256(payload),
-            },
-        )
-        assets.append(asset_id)
-
-    license_source = source / font["license_path"]
-    if not license_source.is_file() or license_source.is_symlink():
-        raise CreativeAssetError(f"Font license notice is missing for {family}.")
-    license_target = _safe_project_target(root, f"fonts/licenses/{font['license']}")
-    _write_once(license_target, license_source.read_bytes())
-
+    all_asset_ids = []
     metadata = document.setdefault("metadata", {})
     creative = metadata.setdefault("creative_assets", {})
     installed = creative.setdefault("fonts", {})
-    installed[family] = {
-        "asset_ids": assets,
-        "files": [face["file"] for face in font["files"]],
-        "license": font["license"],
-        "license_path": f"fonts/licenses/{font['license']}",
-        "gpu_portable": True,
+
+    for family_name in family_names:
+        font = font_rows.get(family_name)
+        if font is None:
+            raise CreativeAssetError(f"Required bundled fallback family is missing: {family_name}")
+        family_asset_ids = []
+        for face in font["files"]:
+            source_path = source / face["path"]
+            if not source_path.is_file() or source_path.is_symlink():
+                raise CreativeAssetError(f"Bundled font file is missing: {face['file']}")
+            payload = source_path.read_bytes()
+            target = _safe_project_target(root, f"fonts/{face['file']}")
+            _write_once(target, payload)
+            asset_id = f'creative-font-{font["id"].replace(".", "-")}-{face["file"].replace(".", "-")}'
+            _asset_record(
+                document, root, asset_id=asset_id, path=target, media_type="font",
+                creative_asset={
+                    "kind": "font", "family": family_name, "file": face["file"],
+                    "weight": face["weight"], "italic": face["italic"],
+                    "license": font["license"], "license_path": font["license_path"],
+                    "gpu_portable": True,
+                    "role": "primary" if family_name == family else "script-fallback",
+                    "sha256": _sha256(payload),
+                },
+            )
+            family_asset_ids.append(asset_id)
+            all_asset_ids.append(asset_id)
+
+        license_source = source / font["license_path"]
+        if not license_source.is_file() or license_source.is_symlink():
+            raise CreativeAssetError(f"Font license notice is missing for {family_name}.")
+        license_target = _safe_project_target(root, f"fonts/licenses/{font['license']}")
+        _write_once(license_target, license_source.read_bytes())
+        installed[family_name] = {
+            "asset_ids": family_asset_ids,
+            "files": [face["file"] for face in font["files"]],
+            "license": font["license"],
+            "license_path": f"fonts/licenses/{font['license']}",
+            "gpu_portable": True,
+            "role": "primary" if family_name == family else "script-fallback",
+        }
+
+    creative["font_fallback_stack"] = [
+        name for name in catalogue["font_fallback_families"] if name != family
+    ]
+    _commit(context, root, document)
+    return all_asset_ids
+
+
+def import_user_font_to_library(source_file: str | Path, family_name: str, license_note: str = "") -> dict[str, Any]:
+    """Import a local TTF/OTF for local preview; custom fonts are not GPU-portable."""
+    raw_source = Path(source_file).expanduser()
+    if raw_source.is_symlink():
+        raise CreativeAssetError("Symbolic-link font sources are not accepted.")
+    source = raw_source.resolve(strict=True)
+    if not source.is_file() or source.suffix.lower() not in {".ttf", ".otf"}:
+        raise CreativeAssetError("Choose a regular TTF or OTF font file.")
+    family = str(family_name).strip()
+    if not family or len(family) > 128 or any(ord(char) < 32 or ord(char) == 127 for char in family):
+        raise CreativeAssetError("Font family name must contain 1–128 printable characters.")
+    note = str(license_note or "user-provided; license not verified").strip()
+    if len(note) > 256:
+        raise CreativeAssetError("Font license note must be 256 characters or fewer.")
+    payload = source.read_bytes()
+    if not payload or len(payload) > 50 * 1024 * 1024:
+        raise CreativeAssetError("Font file must be non-empty and no larger than 50 MB.")
+    digest = _sha256(payload)
+    folder = application_data_dir() / "creative-assets" / "user-fonts"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{digest}{source.suffix.lower()}"
+    _write_once(target, payload)
+    record = {
+        "id": "user-font-" + digest[:24],
+        "family": family,
+        "path": str(target),
+        "filename": source.name,
+        "extension": source.suffix.lower(),
+        "size_bytes": len(payload),
+        "sha256": digest,
+        "license": note,
+        "gpu_portable": False,
+    }
+    sidecar = folder / f"{digest}.json"
+    _write_once(sidecar, json.dumps(record, ensure_ascii=False, indent=2).encode("utf-8"))
+    return record
+
+
+def list_user_fonts() -> list[dict[str, Any]]:
+    folder = application_data_dir() / "creative-assets" / "user-fonts"
+    if not folder.is_dir():
+        return []
+    result = []
+    for sidecar in sorted(folder.glob("*.json")):
+        if sidecar.is_symlink() or not sidecar.is_file():
+            continue
+        try:
+            record = json.loads(sidecar.read_text(encoding="utf-8"))
+            font_path = Path(record["path"])
+            if (record.get("gpu_portable") is not False or not font_path.is_file()
+                    or font_path.is_symlink() or _sha256(font_path.read_bytes()) != record.get("sha256")):
+                continue
+            result.append(record)
+        except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+            continue
+    return result
+
+
+def add_user_font_to_project(context, font_id: str) -> str:
+    font = next((item for item in list_user_fonts() if item["id"] == font_id), None)
+    if font is None:
+        raise CreativeAssetError(f"User font is no longer available: {font_id}")
+    catalogue = build_catalogue()
+    add_font_to_project(context, catalogue["default_font_family"])
+    root, document = _open_project(context)
+    payload = Path(font["path"]).read_bytes()
+    relative = f'fonts/user/{font["sha256"]}{font["extension"]}'
+    target = _safe_project_target(root, relative)
+    _write_once(target, payload)
+    asset_id = "creative-" + font_id
+    _asset_record(
+        document, root, asset_id=asset_id, path=target, media_type="font",
+        creative_asset={
+            "kind": "user-font", "family": font["family"], "file": target.name,
+            "weight": 400, "italic": False, "license": font["license"],
+            "gpu_portable": False, "role": "user-installed",
+            "sha256": font["sha256"],
+        },
+    )
+    creative = document.setdefault("metadata", {}).setdefault("creative_assets", {})
+    creative.setdefault("fonts", {})[font["family"]] = {
+        "asset_ids": [asset_id], "files": [target.name],
+        "license": font["license"], "gpu_portable": False, "role": "user-installed",
     }
     _commit(context, root, document)
-    return assets
+    return asset_id
+
+
+def apply_font_to_text_clips(context, family: str, clip_ids: list[str]) -> list[str]:
+    if not clip_ids:
+        raise CreativeAssetError("Select at least one text clip.")
+    if any(item["family"] == family for item in build_catalogue()["fonts"]):
+        add_font_to_project(context, family)
+    else:
+        user_font = next((item for item in list_user_fonts() if item["family"] == family), None)
+        if user_font is None:
+            raise CreativeAssetError(f"Font family is not installed in HyperFame: {family}")
+        add_user_font_to_project(context, user_font["id"])
+    root, document = _open_project(context)
+    timeline = _timeline(document)
+    wanted = set(clip_ids)
+    applied = []
+    for clip in timeline.clips:
+        if clip.clip_id not in wanted:
+            continue
+        if clip.kind != "text":
+            raise CreativeAssetError(f"Clip {clip.clip_id} is not a text clip.")
+        properties = deepcopy(clip.properties or {})
+        style = properties.get("text", {})
+        if not isinstance(style, dict):
+            raise CreativeAssetError(f"Text clip {clip.clip_id} has invalid TextStyle data.")
+        style["fontFamily"] = family
+        properties["text"] = style
+        clip.properties = properties
+        applied.append(clip.clip_id)
+    if set(applied) != wanted:
+        raise CreativeAssetError("Some selected IDs are not text clips.")
+    _commit(context, root, document, timeline)
+    return applied
 
 
 def add_text_preset_to_project(context, preset_id: str) -> str:
