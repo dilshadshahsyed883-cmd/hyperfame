@@ -45,18 +45,17 @@ These are approved requirements, not claims that the UI refactor or browser prev
 - Apply a generated visual plan to project data, replacing only prior plan-generated items.
 - Official HyperFrames repository declared as an optional Git submodule pinned to 3a8ff7f672d9ccc7424709f274f2520235af7ee9.
 
-### Remaining gaps after the unified Studio branch work
-- Windows GUI acceptance: launch the actual desktop application and verify Qt WebEngine deployment, embedded playback, seek, fullscreen, project switching and shutdown.
-- Complete C Builder parity with the original Scene Builder/Concat workflow, including remaining caption, overlay, transition, typography and media-management edge cases.
-- Render native C Builder keyframes in the FFmpeg renderer. Keyframes are currently stored and previewed natively; the original AI Video Studio FFmpeg renderer does not yet guarantee interpretation of all native timeline/keyframe properties.
-- Complete engine-wide capability/preflight reporting. The original FFmpeg export now checks for narration, transcript and media artifacts and warns that it does not render C Builder timeline/keyframes; HyperFrames requires a current sync before preview/render; the GPU adapter and worker validation reject unsupported projects.
-- The original FFmpeg RenderWorker cancellation is not currently exposed. Pipeline cancellation is supported; HyperFrames and remote GPU jobs expose cancellation through their respective adapters.
-- HyperFrames render progress is currently based on upstream process output and completion state; a normalized percentage is shown only when upstream reports a measurable value.
-- A dedicated CI job now initializes only the original Scene Builder source submodule and tests the original Concat pack/restore ZIP round-trip. A live remote GPU Worker upload/render/download cycle remains to be verified without changing the worker implementation.
-- Add granular MCP capability permission controls beyond the existing approval policy and allowlisted workflows.
-- Test base application startup with HyperFrames and the remote GPU Worker unavailable.
-- Retrieve and inspect the actual Windows application screenshot artifact after the Windows job passes.
-- AI narration analysis and AI-assisted editorial planning remain future work; the current keyword planner is heuristic-only.
+### Baseline gaps before unified Studio branch implementation (historical snapshot; see the branch update below)
+- Final unified Studio refactor: current shell still exposes separate navigation destinations and the AI Studio host embeds the original complete workspace.
+- Settings-only PowerShell MCP placement: current shell still exposes a separate PowerShell MCP navigation destination.
+- Removal of the visible multitrack Timeline Editor and its sample-driven workspace.
+- Embedded browser preview controller/panel for the active HyperFame project's real composition and local assets.
+- Shared active-project context across Studio tools and render adapters.
+- Unified render/export queue across existing AI Studio/FFmpeg, HyperFrames and remote GPU Worker adapters.
+- Full parity with the original Scene Builder/Concat C Builder engine and production workflows; see the C Builder Port document.
+- Complete native simple-editing workflow and selected-object keyframe editor (position, scale, rotation, opacity, interpolation and easing); the existing timing models are only a foundation, not proof that this editor is implemented.
+- Live preview integration for native project edits and keyframe animation.
+- AI narration analysis and AI-assisted editorial planning (the current keyword planner is heuristic-only).
 
 The original AI Video Studio and PowerShell MCP source snapshot is retained under Source/AI-Video-Studio/ and integrated under src/hyperfame/modules/ai_video_studio/. The pinned Scene Builder source remains the reference for completing the remaining C Builder parity work.
 
@@ -79,7 +78,6 @@ See the AI Video Studio + PowerShell MCP integration document.
 ## Workflow constraint
 
 This implementation status is based on committed source inspection. It is not a statement that the current code has passed tests, packaging or production rendering verification. The unified Studio/browser-preview work must add and run focused tests for navigation policy, active project sharing, preview lifecycle/path security, MCP settings placement and render adapter preflight.
-
 
 ---
 
@@ -127,3 +125,4 @@ This implementation status is based on committed source inspection. It is not a 
 - Project edit notifications are now separate from project switches. C Builder keeps its media/narration state on saves, and stale background media scans are discarded after project changes.
 
 This branch update records implementation and automated checks, not production readiness or completion of all acceptance criteria.
+
