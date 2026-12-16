@@ -43,7 +43,7 @@ same_origin_frame_policy() {
   local policy
   policy="$(curl -sS -D - -o /dev/null --max-time 8 \
       --resolve "$HOST:443:127.0.0.1" "https://$HOST/concat-uploader/upload-engine" 2>/dev/null |
-      tr -d '\\r' | awk 'tolower($1) == "x-frame-options:" {print toupper($2); exit}')"
+      tr -d '\r' | awk 'tolower($1) == "x-frame-options:" {print toupper($2); exit}')"
   [[ "$policy" == "SAMEORIGIN" ]]
 }
 wait_for_https() {
@@ -229,7 +229,7 @@ text = source.read_text()
 assert text.count('__HYPERFAME_TLS_FULLCHAIN__') == 1
 assert text.count('__HYPERFAME_TLS_PRIVKEY__') == 1
 for entry in (cert, key):
-    if any(ch in str(entry) for ch in ' ;{}$"\\\\\\t\\r\\n'):
+    if any(ch in str(entry) for ch in ' ;{}$"\\\t\r\n'):
         raise SystemExit('Unsafe TLS path')
 text = text.replace('__HYPERFAME_TLS_FULLCHAIN__', str(cert))
 text = text.replace('__HYPERFAME_TLS_PRIVKEY__', str(key))
