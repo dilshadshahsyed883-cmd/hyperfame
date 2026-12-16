@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
+import hashlib
+import json
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Signal, Qt, QSignalBlocker
+from PySide6.QtCore import QThread, Signal, Qt, QSignalBlocker, QUrl
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
     QPlainTextEdit, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
@@ -16,13 +19,15 @@ from hyperfame.core.keyframes import KEYFRAME_PROPERTIES, INTERPOLATIONS, normal
 from hyperfame.core.media_library import MediaAsset
 from hyperfame.core.project import PROJECT_FILENAME, create_project, load_project, save_project
 from hyperfame.core.settings import SettingsStore
+from hyperfame.preview.server import PreviewServer
+import hyperfame.ui.browser_preview as browser_preview_module
 from hyperfame.core.timeline import TimelineClip, TimelineDocument
 from hyperfame.core.transcript import TranscriptCue
 from hyperfame.core.timeline_ops import add_clip, add_track, remove_clip
 
 from .catalog import scan_library, merge_catalogs, keyword_for_asset
 from .concat_bridge import import_concat_document, export_concat_document
-from .engine import build_timeline
+from .engine import build_timeline, validate_production_readiness
 from .models import CBuilderPreferences
 from .manifest import load_project_manifest
 from .narration import (
@@ -66,6 +71,13 @@ class CBuilderHost(QWidget):
         self._scan_generation = 0
         self._scan_pending = False
         self.preferences = CBuilderPreferences()
+        self.preview_plan: list[dict] | None = None
+        self.preview_timeline: TimelineDocument | None = None
+        self.preview_project: dict | None = None
+        self.preview_signature: str | None = None
+        self.preview_base_timeline: str | None = None
+        self.preview_intro_duration = 0.0
+        self.preview_preferences: CBuilderPreferences | None = None
 
         layout = QVBoxLayout(self)
         heading = QLabel("C Builder")
@@ -153,6 +165,7 @@ class CBuilderHost(QWidget):
         return page
 
     def _on_shared_project_changed(self, root, document) -> None:
+        self._clear_preview_state()
         self._scan_generation += 1
         self._scan_pending = False
         self.project_root = Path(root) if root else None
@@ -184,8 +197,13 @@ class CBuilderHost(QWidget):
         """Refresh project-backed scene data without discarding the media scan or editor state."""
         if not root or not document:
             return
+        self._clear_preview_state()
         self.project_root = Path(root)
         self.project = document
+        self.project_name.setText(str(document.get("title", self.project_root.name)))
+        state = document.get("metadata", {}).get("c_builder", {})
+        saved_preferences = CBuilderPreferences.from_dict(state.get("preferences", {}))
+        self.output_folder.setText(str(state.get("output_folder") or saved_preferences.output_folder or "exports"))
         self.project_status.setText(f"{document.get('title', self.project_root.name)}\\n{self.project_root}")
         self._refresh_timeline()
     def _save_active_project(self) -> None:
@@ -310,6 +328,18 @@ class CBuilderHost(QWidget):
         page = QWidget()
         layout = QVBoxLayout(page)
         form = QFormLayout()
+
+        self.project_name = QLineEdit()
+        self.project_name.setPlaceholderText("Project name")
+        form.addRow("Project name / metadata", self.project_name)
+        self.output_folder = QLineEdit("exports")
+        output_browse = QPushButton("Browse…")
+        output_browse.clicked.connect(self._browse_output_folder)
+        output_row = QHBoxLayout()
+        output_row.addWidget(self.output_folder, 1)
+        output_row.addWidget(output_browse)
+        form.addRow("Render output folder", output_row)
+
         self.video_percent = QDoubleSpinBox()
         self.video_percent.setRange(0, 100)
         self.video_percent.setDecimals(1)
@@ -325,18 +355,53 @@ class CBuilderHost(QWidget):
         mix_row.addWidget(self.video_percent)
         mix_row.addWidget(QLabel("Image"))
         mix_row.addWidget(self.image_percent)
-        form.addRow("Visual allocation", mix_row)
+        form.addRow("Overall visual allocation", mix_row)
+
+        self.opening_video_percent = QDoubleSpinBox()
+        self.opening_video_percent.setRange(0, 100)
+        self.opening_video_percent.setDecimals(1)
+        self.opening_video_percent.setValue(65)
+        self.ending_video_percent = QDoubleSpinBox()
+        self.ending_video_percent.setRange(0, 100)
+        self.ending_video_percent.setDecimals(1)
+        self.ending_video_percent.setValue(5)
+        distribution_row = QHBoxLayout()
+        distribution_row.addWidget(QLabel("Opening"))
+        distribution_row.addWidget(self.opening_video_percent)
+        distribution_row.addWidget(QLabel("Ending"))
+        distribution_row.addWidget(self.ending_video_percent)
+        form.addRow("Video distribution preference (%)", distribution_row)
+
         self.scene_seconds = QDoubleSpinBox()
         self.scene_seconds.setRange(0.25, 300)
         self.scene_seconds.setValue(4.0)
         form.addRow("Fallback scene duration (seconds)", self.scene_seconds)
+
+        self.intro_mode = QComboBox()
+        self.intro_mode.addItem("Disabled", "disabled")
+        self.intro_mode.addItem("Automatic", "automatic")
+        self.intro_mode.setCurrentIndex(1)
+        form.addRow("Intro mode", self.intro_mode)
         self.intro_combo = QComboBox()
         self.intro_combo.addItem("No intro", "")
         form.addRow("Opening video", self.intro_combo)
         self.intro_duration = QDoubleSpinBox()
         self.intro_duration.setRange(0, 3600)
         self.intro_duration.setValue(0)
-        form.addRow("Intro duration (seconds)", self.intro_duration)
+        form.addRow("Intro target / total duration (seconds; 0 = source duration)", self.intro_duration)
+        self.intro_min_seconds = QDoubleSpinBox()
+        self.intro_min_seconds.setRange(0.1, 3600)
+        self.intro_min_seconds.setValue(2.0)
+        self.intro_max_seconds = QDoubleSpinBox()
+        self.intro_max_seconds.setRange(0.1, 3600)
+        self.intro_max_seconds.setValue(3600.0)
+        intro_range = QHBoxLayout()
+        intro_range.addWidget(QLabel("Minimum"))
+        intro_range.addWidget(self.intro_min_seconds)
+        intro_range.addWidget(QLabel("Maximum"))
+        intro_range.addWidget(self.intro_max_seconds)
+        form.addRow("Intro duration range (seconds)", intro_range)
+
         self.intro_narration_combo = QComboBox()
         self.intro_narration_combo.addItem("No intro narration", "")
         form.addRow("Intro narration audio", self.intro_narration_combo)
@@ -348,16 +413,86 @@ class CBuilderHost(QWidget):
         self.intro_music_volume.setSingleStep(0.05)
         self.intro_music_volume.setValue(0.15)
         form.addRow("Intro music volume", self.intro_music_volume)
+
+        self.image_min_seconds = QDoubleSpinBox()
+        self.image_min_seconds.setRange(0.1, 3600)
+        self.image_min_seconds.setValue(3.0)
+        self.image_max_seconds = QDoubleSpinBox()
+        self.image_max_seconds.setRange(0.1, 3600)
+        self.image_max_seconds.setValue(5.0)
+        image_range = QHBoxLayout()
+        image_range.addWidget(QLabel("Minimum"))
+        image_range.addWidget(self.image_min_seconds)
+        image_range.addWidget(QLabel("Maximum"))
+        image_range.addWidget(self.image_max_seconds)
+        form.addRow("Image duration range (seconds)", image_range)
+
+        self.video_min_seconds = QDoubleSpinBox()
+        self.video_min_seconds.setRange(0.1, 3600)
+        self.video_min_seconds.setValue(2.5)
+        self.video_max_seconds = QDoubleSpinBox()
+        self.video_max_seconds.setRange(0.1, 3600)
+        self.video_max_seconds.setValue(4.0)
+        video_range = QHBoxLayout()
+        video_range.addWidget(QLabel("Minimum"))
+        video_range.addWidget(self.video_min_seconds)
+        video_range.addWidget(QLabel("Maximum"))
+        video_range.addWidget(self.video_max_seconds)
+        form.addRow("Video duration range (seconds)", video_range)
+
+        self.max_consecutive_video = QSpinBox()
+        self.max_consecutive_video.setRange(0, 10000)
+        self.max_consecutive_video.setValue(3)
+        self.max_consecutive_image = QSpinBox()
+        self.max_consecutive_image.setRange(0, 10000)
+        self.max_consecutive_image.setValue(0)
+        self.repeat_limit = QSpinBox()
+        self.repeat_limit.setRange(0, 10000)
+        self.repeat_limit.setValue(3)
+        self.random_seed = QSpinBox()
+        self.random_seed.setRange(0, 2147483647)
+        self.random_seed.setValue(1)
+        sequence_row = QHBoxLayout()
+        sequence_row.addWidget(QLabel("Video run"))
+        sequence_row.addWidget(self.max_consecutive_video)
+        sequence_row.addWidget(QLabel("Image run"))
+        sequence_row.addWidget(self.max_consecutive_image)
+        sequence_row.addWidget(QLabel("Repeat limit"))
+        sequence_row.addWidget(self.repeat_limit)
+        form.addRow("Sequence limits (0 = unlimited)", sequence_row)
+        form.addRow("Random seed", self.random_seed)
+
         self.captions_enabled = QCheckBox("Create caption clips from transcript text")
         self.captions_enabled.setChecked(True)
         form.addRow("Captions", self.captions_enabled)
         layout.addLayout(form)
-        generate = QPushButton("Generate / Refresh Scene Composition")
-        generate.clicked.connect(self._generate_timeline)
-        layout.addWidget(generate)
-        self.plan_status = QLabel("The local planner matches transcript keywords to media filenames. It is deterministic, not an AI editorial model.")
+
+        actions = QHBoxLayout()
+        preview = QPushButton("Preview Plan")
+        preview.clicked.connect(self._preview_plan)
+        self.preview_intro_button = QPushButton("Preview Intro")
+        self.preview_intro_button.setEnabled(False)
+        self.preview_intro_button.clicked.connect(self._preview_intro)
+        self.preview_video_button = QPushButton("Preview Video")
+        self.preview_video_button.setEnabled(False)
+        self.preview_video_button.clicked.connect(self._preview_video)
+        reroll = QPushButton("Reroll")
+        reroll.clicked.connect(self._reroll_plan)
+        self.apply_plan_button = QPushButton("Apply to Native Timeline")
+        self.apply_plan_button.setEnabled(False)
+        self.apply_plan_button.clicked.connect(self._apply_preview)
+        for button in (preview, self.preview_intro_button, self.preview_video_button, reroll, self.apply_plan_button):
+            actions.addWidget(button)
+        layout.addLayout(actions)
+
+        self.plan_status = QLabel(
+            "Preview first. The native project and timeline remain unchanged until you apply the plan."
+        )
         self.plan_status.setWordWrap(True)
+        self.readiness_status = QLabel("Production readiness has not been checked.")
+        self.readiness_status.setWordWrap(True)
         layout.addWidget(self.plan_status)
+        layout.addWidget(self.readiness_status)
         layout.addStretch(1)
         return page
 
@@ -439,6 +574,10 @@ class CBuilderHost(QWidget):
         self.music_volume.setRange(0, 1)
         self.music_volume.setSingleStep(0.05)
         self.music_volume.setValue(0.15)
+        self.music_supporting_volume = QDoubleSpinBox()
+        self.music_supporting_volume.setRange(0, 1)
+        self.music_supporting_volume.setSingleStep(0.05)
+        self.music_supporting_volume.setValue(0.05)
         form.addRow("Font family", self.font_family)
         form.addRow("Font size", self.font_size)
         form.addRow("Text color (#RRGGBB)", self.caption_color)
@@ -451,6 +590,7 @@ class CBuilderHost(QWidget):
         form.addRow("Music source", self.music_combo)
         form.addRow("Music", self.music_enabled)
         form.addRow("Music volume", self.music_volume)
+        form.addRow("Music volume during supporting clips", self.music_supporting_volume)
         layout.addLayout(form)
         apply_button = QPushButton("Apply Style to C Builder Clips")
         apply_button.clicked.connect(self._apply_style)
@@ -523,6 +663,15 @@ class CBuilderHost(QWidget):
         if folder:
             field.setText(folder)
 
+    def _browse_output_folder(self) -> None:
+        configured = Path(self.output_folder.text().strip() or "exports").expanduser()
+        if not configured.is_absolute() and self.project_root:
+            configured = self.project_root / configured
+        initial = str(configured if configured.is_dir() else configured.parent)
+        folder = QFileDialog.getExistingDirectory(self, "Choose render output folder", initial)
+        if folder:
+            self.output_folder.setText(folder)
+
     def _open_project(self) -> None:
         raw = self.project_path.text().strip()
         if not raw:
@@ -580,11 +729,28 @@ class CBuilderHost(QWidget):
         state = self.project.get("metadata", {}).get("c_builder", {}) if self.project else {}
         self.preferences = CBuilderPreferences.from_dict(state.get("preferences", {}))
         p = self.preferences
+        self.project_name.setText(str(self.project.get("title", self.project_root.name) if self.project else ""))
+        self.output_folder.setText(str(state.get("output_folder") or p.output_folder or "exports"))
         self.video_percent.setValue(p.video_percent)
         self.image_percent.setValue(p.image_percent)
+        self.opening_video_percent.setValue(p.opening_video_percent)
+        self.ending_video_percent.setValue(p.ending_video_percent)
         self.scene_seconds.setValue(p.scene_seconds)
+        intro_index = self.intro_mode.findData(p.intro_mode)
+        if intro_index >= 0:
+            self.intro_mode.setCurrentIndex(intro_index)
         self.intro_duration.setValue(p.intro_duration)
+        self.intro_min_seconds.setValue(p.intro_min_seconds)
+        self.intro_max_seconds.setValue(p.intro_max_seconds)
         self.intro_music_volume.setValue(p.intro_music_volume)
+        self.image_min_seconds.setValue(p.image_min_seconds)
+        self.image_max_seconds.setValue(p.image_max_seconds)
+        self.video_min_seconds.setValue(p.video_min_seconds)
+        self.video_max_seconds.setValue(p.video_max_seconds)
+        self.max_consecutive_video.setValue(p.max_consecutive_video)
+        self.max_consecutive_image.setValue(p.max_consecutive_image)
+        self.repeat_limit.setValue(p.repeat_limit)
+        self.random_seed.setValue(min(p.random_seed, 2147483647))
         self.captions_enabled.setChecked(p.captions_enabled)
         self.font_family.setCurrentText(p.caption_font)
         self.font_size.setValue(p.caption_size)
@@ -599,6 +765,8 @@ class CBuilderHost(QWidget):
             self.transition.setCurrentIndex(index)
         self.music_enabled.setChecked(p.music_enabled)
         self.music_volume.setValue(p.music_volume)
+        self.music_supporting_volume.setValue(p.music_supporting_volume)
+        self._clear_preview_state()
 
     def _import_concat_json(self) -> None:
         if not self.project_root or not self.project:
@@ -1270,8 +1438,13 @@ class CBuilderHost(QWidget):
         return CBuilderPreferences(
             video_percent=self.video_percent.value(),
             image_percent=self.image_percent.value(),
+            opening_video_percent=self.opening_video_percent.value(),
+            ending_video_percent=self.ending_video_percent.value(),
             scene_seconds=self.scene_seconds.value(),
+            intro_mode=str(self.intro_mode.currentData() or "disabled"),
             intro_duration=self.intro_duration.value(),
+            intro_min_seconds=self.intro_min_seconds.value(),
+            intro_max_seconds=self.intro_max_seconds.value(),
             intro_asset_id=str(self.intro_combo.currentData() or ""),
             intro_narration_asset_id=str(self.intro_narration_combo.currentData() or ""),
             intro_music_asset_id=str(self.intro_music_combo.currentData() or ""),
@@ -1280,6 +1453,16 @@ class CBuilderHost(QWidget):
             music_asset_id=str(self.music_combo.currentData() or ""),
             music_enabled=self.music_enabled.isChecked(),
             music_volume=self.music_volume.value(),
+            music_supporting_volume=self.music_supporting_volume.value(),
+            image_min_seconds=self.image_min_seconds.value(),
+            image_max_seconds=self.image_max_seconds.value(),
+            video_min_seconds=self.video_min_seconds.value(),
+            video_max_seconds=self.video_max_seconds.value(),
+            max_consecutive_video=self.max_consecutive_video.value(),
+            max_consecutive_image=self.max_consecutive_image.value(),
+            repeat_limit=self.repeat_limit.value(),
+            random_seed=self.random_seed.value(),
+            output_folder=self.output_folder.text().strip() or "exports",
             captions_enabled=self.captions_enabled.isChecked(),
             caption_font=self.font_family.currentText().strip() or "Arial",
             caption_size=self.font_size.value(),
@@ -1292,81 +1475,372 @@ class CBuilderHost(QWidget):
             opacity=self.opacity.value(),
         ).validate()
 
-    def _generate_timeline(self) -> None:
+    def _collect_production_inputs(self) -> dict:
         if not self.project or not self.project_root:
-            QMessageBox.information(self, "C Builder", "Open or create a project first.")
-            return
+            raise ValueError("Open a HyperFame project first.")
         selected = self._selected_visual_assets()
         if not selected:
-            QMessageBox.information(self, "C Builder", "Select at least one image or video in Media Library.")
+            raise ValueError("Select at least one image or video in Media Library.")
+        preferences = self._preferences()
+        duration_ids = (
+            preferences.narration_asset_id,
+            preferences.intro_asset_id if preferences.intro_mode == "automatic" else "",
+            preferences.intro_narration_asset_id if preferences.intro_mode == "automatic" else "",
+            preferences.intro_music_asset_id if preferences.intro_mode == "automatic" else "",
+            preferences.music_asset_id if preferences.music_enabled else "",
+        )
+        for asset_id in duration_ids:
+            asset = next((item for item in self.assets if item.asset_id == asset_id), None)
+            if asset is not None and not asset.duration:
+                asset.duration = probe_audio_duration(asset.path)
+        narration = next(
+            (asset for asset in self.assets if asset.asset_id == preferences.narration_asset_id),
+            None,
+        )
+        cues = self._read_cues_from_table() if self.cue_table.rowCount() else list(self.cues)
+        if not cues and narration:
+            duration = narration.duration or probe_audio_duration(narration.path)
+            if duration:
+                narration.duration = duration
+                cues = duration_cues(duration, preferences.scene_seconds)
+        if not cues:
+            raise ValueError(
+                "Import a transcript, create cues from a script, or select narration audio with FFprobe duration."
+            )
+        narration_duration = (
+            max((
+                float(section["offset_seconds"]) + float(section["duration_seconds"])
+                for section in self.narration_sections
+            ), default=0.0)
+            if self.narration_sections
+            else max(
+                narration.duration if narration and narration.duration else 0.0,
+                max((cue.end for cue in cues), default=0.0),
+            )
+        )
+        supporting_placements = self._selected_supporting_placements(narration_duration)
+        keyword_rules = self._selected_keyword_rules()
+        readiness = validate_production_readiness(
+            self.project_root,
+            self.project,
+            self.assets,
+            cues,
+            preferences,
+            keyword_rules=keyword_rules,
+            has_narration_sections=bool(self.narration_sections),
+        )
+        if not readiness["ready"]:
+            raise ValueError("\n".join(readiness["errors"]))
+        return {
+            "selected": selected,
+            "preferences": preferences,
+            "cues": cues,
+            "narration_duration": narration_duration,
+            "supporting_placements": supporting_placements,
+            "keyword_rules": keyword_rules,
+            "readiness": readiness,
+        }
+
+    def _production_fingerprint(self, inputs: dict) -> str:
+        payload = {
+            "preferences": inputs["preferences"].to_dict(),
+            "selected_asset_ids": [asset.asset_id for asset in inputs["selected"]],
+            "assets": [
+                (asset.asset_id, asset.path, asset.media_type, asset.duration)
+                for asset in self.assets
+            ],
+            "cues": [
+                {"index": cue.index, "start": cue.start, "end": cue.end, "text": cue.text}
+                for cue in inputs["cues"]
+            ],
+            "keyword_rules": inputs["keyword_rules"],
+            "supporting_placements": inputs["supporting_placements"],
+            "narration_sections": self.narration_sections,
+            "timeline": self.project.get("timeline", {}) if self.project else {},
+            "project_name": self.project_name.text().strip(),
+            "project_root": str(self.project_root or ""),
+        }
+        encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    def _build_preview(self, *, reroll: bool = False) -> None:
+        if reroll:
+            self.random_seed.setValue((self.random_seed.value() + 1) % 2147483648)
+        inputs = self._collect_production_inputs()
+        signature = self._production_fingerprint(inputs)
+        working_project = deepcopy(self.project)
+        project_name = self.project_name.text().strip()
+        working_project["title"] = project_name or working_project.get("title") or self.project_root.name
+        state = working_project.setdefault("metadata", {}).setdefault("c_builder", {})
+        state["selected_asset_ids"] = [asset.asset_id for asset in inputs["selected"]]
+        state["keyword_rules"] = inputs["keyword_rules"]
+        state["supporting_placements"] = inputs["supporting_placements"]
+        state["supporting_placements_configured"] = True
+        state["narration_cues"] = [
+            {"index": cue.index, "start": cue.start, "end": cue.end, "text": cue.text}
+            for cue in inputs["cues"]
+        ]
+        state["narration_cues_configured"] = True
+        state["narration_sections"] = deepcopy(self.narration_sections)
+        plan, timeline = build_timeline(
+            self.project_root,
+            working_project,
+            self.assets,
+            inputs["cues"],
+            inputs["preferences"],
+            keyword_rules=inputs["keyword_rules"],
+            supporting_placements=inputs["supporting_placements"],
+            narration_sections=self.narration_sections or None,
+            persist=False,
+        )
+        readiness = validate_production_readiness(
+            self.project_root,
+            working_project,
+            self.assets,
+            inputs["cues"],
+            inputs["preferences"],
+            keyword_rules=inputs["keyword_rules"],
+            plan=plan,
+            has_narration_sections=bool(self.narration_sections),
+        )
+        if not readiness["ready"]:
+            raise ValueError("\n".join(readiness["errors"]))
+        state["plan_summary"]["readiness"] = readiness
+        self.preview_plan = plan
+        self.preview_timeline = timeline
+        self.preview_project = working_project
+        self.preview_signature = signature
+        self.preview_base_timeline = json.dumps(
+            self.project.get("timeline", {}), sort_keys=True, default=str
+        )
+        self.preview_intro_duration = float(
+            state.get("plan_summary", {}).get("intro_duration", 0.0)
+        )
+        self.preview_preferences = inputs["preferences"]
+        self.preview_intro_button.setEnabled(self.preview_intro_duration > 0)
+        self.preview_video_button.setEnabled(timeline.duration > self.preview_intro_duration)
+        self.apply_plan_button.setEnabled(True)
+        warnings = readiness["warnings"]
+        self.readiness_status.setText(
+            "Ready to apply." + ((" Warnings: " + " ".join(warnings)) if warnings else " No preflight warnings.")
+        )
+        filled = sum(1 for item in plan if item.get("asset_id"))
+        self.plan_status.setText(
+            f"Preview ready: {filled}/{len(plan)} visual slots filled, "
+            f"{len(inputs['supporting_placements'])} supporting inserts, "
+            f"{len(timeline.clips)} native clips, {timeline.duration:.2f}s. "
+            "No project files or source media have been changed."
+        )
+
+    def _preview_plan(self) -> None:
+        try:
+            self._build_preview()
+            if self.preview_timeline:
+                self._show_plan_preview("Preview Plan")
+        except (OSError, ValueError, TypeError) as exc:
+            self._clear_preview_state()
+            self.readiness_status.setText(f"Not ready: {exc}")
+            QMessageBox.warning(self, "C Builder Production Preview", str(exc))
+
+    def _preview_intro(self) -> None:
+        if not self.preview_timeline:
+            QMessageBox.information(self, "C Builder", "Preview a plan first.")
+            return
+        if self.preview_intro_duration <= 0:
+            QMessageBox.information(self, "C Builder", "The current plan has no intro.")
+            return
+        self._show_plan_preview("Preview Intro", 0.0, self.preview_intro_duration)
+
+    def _preview_video(self) -> None:
+        if not self.preview_timeline:
+            QMessageBox.information(self, "C Builder", "Preview a plan first.")
+            return
+        self._show_plan_preview(
+            "Preview Video", self.preview_intro_duration, self.preview_timeline.duration
+        )
+
+    def _reroll_plan(self) -> None:
+        try:
+            self._build_preview(reroll=True)
+            if self.preview_timeline:
+                self._show_plan_preview("Rerolled Plan")
+        except (OSError, ValueError, TypeError) as exc:
+            self._clear_preview_state()
+            self.readiness_status.setText(f"Not ready: {exc}")
+            QMessageBox.warning(self, "C Builder Reroll", str(exc))
+
+    def _show_plan_preview(self, title: str, start: float = 0.0, end: float | None = None) -> None:
+        if not self.preview_timeline or not self.preview_project:
+            return
+        end = self.preview_timeline.duration if end is None else end
+        if browser_preview_module.WEBENGINE_AVAILABLE:
+            server = PreviewServer()
+            try:
+                url = server.start(
+                    self.project_root,
+                    self.preview_project,
+                    start_seconds=start,
+                    end_seconds=end,
+                    force_native=True,
+                )
+                dialog = QDialog(self)
+                dialog.setWindowTitle(title)
+                dialog.resize(1120, 720)
+                layout = QVBoxLayout(dialog)
+                status = QLabel(
+                    "Read-only native browser preview · media stays in its original folders. "
+                    "Advanced effects may differ from the final render."
+                )
+                status.setWordWrap(True)
+                layout.addWidget(status)
+                view = browser_preview_module.QWebEngineView(dialog)
+                page = browser_preview_module._RestrictedPreviewPage(server, view)
+                view.setPage(page)
+                settings = view.settings()
+                settings.setAttribute(
+                    browser_preview_module.QWebEngineSettings.WebAttribute.JavascriptEnabled, True
+                )
+                settings.setAttribute(
+                    browser_preview_module.QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, False
+                )
+                settings.setAttribute(
+                    browser_preview_module.QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, False
+                )
+                settings.setAttribute(
+                    browser_preview_module.QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False
+                )
+                layout.addWidget(view, 1)
+                close = QPushButton("Close")
+                close.clicked.connect(dialog.accept)
+                layout.addWidget(close)
+                view.load(QUrl(url))
+                dialog.finished.connect(lambda _result: server.stop())
+                dialog.exec()
+            except Exception as exc:
+                QMessageBox.warning(self, "C Builder Browser Preview", str(exc))
+            finally:
+                server.stop()
+            return
+        self._show_sequence_table_preview(title, start, end)
+
+    def _show_sequence_table_preview(
+        self, title: str, start: float = 0.0, end: float | None = None
+    ) -> None:
+        if not self.preview_timeline:
+            return
+        end = self.preview_timeline.duration if end is None else end
+        dialog = QDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.resize(980, 560)
+        layout = QVBoxLayout(dialog)
+        note = QLabel(
+            "Read-only sequence preview. It shows the native timeline plan, timing, roles and selected sources."
+        )
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        table = QTableWidget(0, 6)
+        table.setHorizontalHeaderLabels(["Start (s)", "Duration (s)", "Type", "Role", "Source", "Label"])
+        table.horizontalHeader().setStretchLastSection(True)
+        table.setSortingEnabled(False)
+        asset_names = {asset.asset_id: asset.filename for asset in self.assets}
+        for row in self.preview_project.get("assets", []) if self.preview_project else []:
+            if isinstance(row, dict) and row.get("asset_id"):
+                asset_names.setdefault(
+                    str(row["asset_id"]),
+                    str(row.get("filename") or row.get("path") or row["asset_id"]),
+                )
+        clips = sorted(self.preview_timeline.clips, key=lambda clip: (clip.start, clip.track_id))
+        visible = [clip for clip in clips if clip.end > start and clip.start < end]
+        table.setRowCount(len(visible))
+        for row, clip in enumerate(visible):
+            role = str(clip.properties.get("role", ""))
+            values = (
+                f"{max(clip.start, start) - start:.3f}",
+                f"{min(clip.end, end) - max(clip.start, start):.3f}",
+                clip.kind,
+                role,
+                asset_names.get(clip.asset_id, clip.asset_id),
+                clip.label,
+            )
+            for column, value in enumerate(values):
+                table.setItem(row, column, QTableWidgetItem(str(value)))
+        layout.addWidget(table, 1)
+        close = QPushButton("Close")
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close)
+        dialog.exec()
+
+    def _apply_preview(self) -> None:
+        if not self.preview_project or not self.preview_signature or not self.preview_preferences:
+            QMessageBox.information(self, "C Builder", "Preview a production plan before applying it.")
             return
         try:
-            preferences = self._preferences()
-            duration_ids = (
-                preferences.narration_asset_id,
-                preferences.intro_asset_id,
-                preferences.intro_narration_asset_id,
-                preferences.intro_music_asset_id,
+            inputs = self._collect_production_inputs()
+            if self._production_fingerprint(inputs) != self.preview_signature:
+                raise ValueError("Planning settings, media or project changed after preview. Preview the plan again.")
+            current_timeline = json.dumps(
+                self.project.get("timeline", {}), sort_keys=True, default=str
             )
-            for asset_id in duration_ids:
-                asset = next((item for item in self.assets if item.asset_id == asset_id), None)
-                if asset is not None and not asset.duration:
-                    asset.duration = probe_audio_duration(asset.path)
-            narration = next(
-                (asset for asset in self.assets if asset.asset_id == preferences.narration_asset_id),
-                None,
+            if current_timeline != self.preview_base_timeline:
+                raise ValueError("The native timeline changed after preview. Preview the plan again.")
+            answer = QMessageBox.question(
+                self,
+                "Apply C Builder Plan",
+                "Apply this preview to the HyperFame native timeline and save the project? "
+                "Existing non-C-Builder clips will be preserved.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
             )
-            cues = self._read_cues_from_table() if self.cue_table.rowCount() else list(self.cues)
-            if not cues and narration:
-                duration = narration.duration or probe_audio_duration(narration.path)
-                if duration:
-                    narration.duration = duration
-                    cues = duration_cues(duration, preferences.scene_seconds)
-            if not cues:
-                raise ValueError("Import a transcript, create cues from a script, or select narration audio with FFprobe duration.")
-            narration_duration = (
-                max((section["offset_seconds"] + section["duration_seconds"] for section in self.narration_sections), default=0.0)
-                if self.narration_sections
-                else narration.duration if narration and narration.duration
-                else max((cue.end for cue in cues), default=0.0)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            previous_project = self.project
+            self.project = self.preview_project
+            self.project["title"] = self.project_name.text().strip() or self.project.get("title", "Untitled Project")
+            self.project.setdefault("metadata", {}).setdefault("c_builder", {})["preferences"] = (
+                self.preview_preferences.to_dict()
             )
-            supporting_placements = self._selected_supporting_placements(narration_duration)
-            metadata = self.project.setdefault("metadata", {})
-            builder_state = metadata.setdefault("c_builder", {})
-            builder_state["selected_asset_ids"] = [asset.asset_id for asset in selected]
-            keyword_rules = self._selected_keyword_rules()
-            if not any(rule["enabled"] and rule["weight"] > 0 for rule in keyword_rules.values()):
-                raise ValueError("Enable at least one keyword group with a weight above zero.")
-            builder_state["keyword_rules"] = keyword_rules
-            builder_state["supporting_placements"] = supporting_placements
-            builder_state["supporting_placements_configured"] = True
-            builder_state["narration_cues"] = [
-                {"index": cue.index, "start": cue.start, "end": cue.end, "text": cue.text}
-                for cue in cues
-            ]
-            builder_state["narration_cues_configured"] = True
-            builder_state["narration_sections"] = self.narration_sections
-            self.preferences = preferences
-            plan, timeline = build_timeline(
-                self.project_root, self.project, self.assets, cues, preferences,
-                keyword_rules=keyword_rules,
-                supporting_placements=supporting_placements,
-                narration_sections=self.narration_sections or None,
+            self.project["metadata"]["c_builder"]["output_folder"] = (
+                self.preview_preferences.output_folder.strip() or "exports"
             )
-            self.project["timeline"] = timeline.to_dict()
-            self._save_active_project()
-            self.cues = cues
+            try:
+                self._save_active_project()
+            except Exception:
+                self.project = previous_project
+                raise
+            self.preferences = self.preview_preferences
+            self.cues = inputs["cues"]
             self._refresh_cues()
             self._refresh_timeline()
-            filled = sum(1 for item in plan if item.get("asset_id"))
+            filled = sum(1 for item in (self.preview_plan or []) if item.get("asset_id"))
+            total = len(self.preview_plan or [])
             self.plan_status.setText(
-                f"Scene composition saved: {filled}/{len(plan)} visual slots filled, "
-                f"{len(supporting_placements)} supporting inserts, "
-                f"{len(timeline.clips)} scenes, {timeline.duration:.2f}s duration."
+                f"Applied to native timeline: {filled}/{total} visual slots filled. "
+                "The project has been saved; source media remains in its original folders."
             )
+            self.readiness_status.setText("Applied successfully.")
             self.tabs.setCurrentWidget(self.timeline_tab)
-        except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "C Builder", str(exc))
+            self._clear_preview_state()
+        except (OSError, ValueError, TypeError) as exc:
+            QMessageBox.warning(self, "Apply C Builder Plan", str(exc))
+
+    def _clear_preview_state(self) -> None:
+        self.preview_plan = None
+        self.preview_timeline = None
+        self.preview_project = None
+        self.preview_signature = None
+        self.preview_base_timeline = None
+        self.preview_intro_duration = 0.0
+        self.preview_preferences = None
+        if hasattr(self, "preview_intro_button"):
+            self.preview_intro_button.setEnabled(False)
+        if hasattr(self, "preview_video_button"):
+            self.preview_video_button.setEnabled(False)
+        if hasattr(self, "apply_plan_button"):
+            self.apply_plan_button.setEnabled(False)
+
+    def _generate_timeline(self) -> None:
+        """Compatibility entry point; generation now starts with a safe preview."""
+        self._preview_plan()
 
     def _apply_style(self) -> None:
         if not self.project or not self.project_root:
@@ -1394,8 +1868,10 @@ class CBuilderHost(QWidget):
                     })
                     clip.opacity = preferences.opacity
             self.project["timeline"] = timeline.to_dict()
+            self.project["title"] = self.project_name.text().strip() or self.project.get("title", "Untitled Project")
             state = self.project.setdefault("metadata", {}).setdefault("c_builder", {})
             state["preferences"] = preferences.to_dict()
+            state["output_folder"] = preferences.output_folder.strip() or "exports"
             self._save_active_project()
             self.preferences = preferences
             self._refresh_timeline()
@@ -1645,9 +2121,12 @@ class CBuilderHost(QWidget):
             return
         try:
             preferences = self._preferences()
-            self.project.setdefault("metadata", {}).setdefault("c_builder", {})["preferences"] = preferences.to_dict()
+            self.project["title"] = self.project_name.text().strip() or self.project.get("title", "Untitled Project")
+            state = self.project.setdefault("metadata", {}).setdefault("c_builder", {})
+            state["preferences"] = preferences.to_dict()
+            state["output_folder"] = preferences.output_folder.strip() or "exports"
             self._save_active_project()
-            self.plan_status.setText("Project saved.")
+            self.plan_status.setText("Project name, planning settings and output folder saved.")
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "C Builder", str(exc))
 

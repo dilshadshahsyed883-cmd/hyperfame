@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from urllib.request import urlopen
 
+from hyperfame.core.timeline import TimelineDocument
 from hyperfame.preview.server import PreviewServer
 
 
@@ -54,5 +55,42 @@ def test_rendered_output_symlink_cannot_escape_project(tmp_path, monkeypatch):
         server.start(project_root, {"assets": [], "timeline": {"clips": []}})
         assert server.mode == "native"
         assert "private" not in server.url
+    finally:
+        server.stop()
+
+
+
+def test_native_preview_accepts_bounded_range_and_ignores_old_render(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "hyperfame.preview.server.application_data_dir",
+        lambda: tmp_path / "app-data",
+    )
+    project_root = tmp_path / "project"
+    exports = project_root / "Exports"
+    exports.mkdir(parents=True)
+    (exports / ".preview_pending.mp4").write_bytes(b"stale-render")
+    timeline = TimelineDocument().to_dict()
+    timeline["duration"] = 20.0
+    document = {
+        "title": "C Builder Snapshot",
+        "assets": [],
+        "timeline": timeline,
+    }
+
+    server = PreviewServer()
+    try:
+        url = server.start(
+            project_root,
+            document,
+            start_seconds=5.0,
+            end_seconds=9.0,
+            force_native=True,
+        )
+        assert server.mode == "native"
+        with urlopen(url, timeout=5) as response:
+            html = response.read().decode("utf-8")
+        assert '"start": 5.0' in html
+        assert '"end": 9.0' in html
+        assert "No scenes are available yet" in html
     finally:
         server.stop()
