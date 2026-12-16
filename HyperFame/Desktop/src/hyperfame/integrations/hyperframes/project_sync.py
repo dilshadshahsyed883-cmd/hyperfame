@@ -17,7 +17,8 @@ from hyperfame.core.project import save_project
 from hyperfame.core.timeline import TimelineDocument
 
 PINNED_UPSTREAM_REVISION = "3a8ff7f672d9ccc7424709f274f2520235af7ee9"
-SYNC_SCHEMA_VERSION = 4
+SYNC_SCHEMA_VERSION = 5
+GSAP_RUNTIME_URL = "https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"
 WORKSPACE_DIRECTORY = Path(".hyperfame") / "hyperframes"
 
 
@@ -74,6 +75,91 @@ def _discover_nested_compositions(workspace: Path) -> dict[str, Path]:
                 discovered[composition_id] = candidate
                 break
     return discovered
+
+
+
+def _script_uses_gsap(source: str) -> bool:
+    """Detect a composition script that expects the global GSAP runtime."""
+    return bool(re.search(r"\bgsap\b", source, re.I))
+
+
+def _has_gsap_loader(source: str) -> bool:
+    return bool(re.search(r"""<script\b[^>]*\bsrc\s*=\s*(["'])[^"']*gsap[^"']*\1""", source, re.I | re.S))
+
+
+def _nested_composition_uses_gsap(path: Path, workspace: Path) -> bool:
+    """Inspect a template and its safe local JS dependencies for GSAP usage."""
+    try:
+        source = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    template = re.search(r"<template\b[^>]*>(.*?)</template\s*>", source, re.I | re.S)
+    if template is None:
+        return False
+    content = template.group(1)
+    for match in re.finditer(r"<script\b([^>]*)>(.*?)</script\s*>", content, re.I | re.S):
+        attributes, inline_script = match.group(1), match.group(2)
+        src_match = re.search(r"""\bsrc\s*=\s*(["'])(.*?)\1""", attributes, re.I | re.S)
+        if src_match is None:
+            if _script_uses_gsap(inline_script):
+                return True
+            continue
+        raw_src = src_match.group(2).strip()
+        if "gsap" in raw_src.casefold():
+            return True
+        # Inspect only local files contained in this workspace. Never fetch or
+        # execute remote URLs while preparing a project.
+        if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", raw_src) or raw_src.startswith(("/", "//", "data:")):
+            continue
+        local_path = (path.parent / raw_src.split("?", 1)[0].split("#", 1)[0]).resolve()
+        try:
+            local_path.relative_to(workspace.resolve())
+            if local_path.is_file() and _script_uses_gsap(local_path.read_text(encoding="utf-8")):
+                return True
+        except (OSError, UnicodeError, ValueError):
+            continue
+    return False
+
+
+def _nested_compositions_require_gsap(workspace: Path) -> bool:
+    """Return true when any mounted custom composition depends on global GSAP."""
+    return any(
+        _nested_composition_uses_gsap(path, workspace)
+        for path in _discover_nested_compositions(workspace).values()
+    )
+
+
+def _nested_compositions_fingerprint(workspace: Path) -> str:
+    """Fingerprint composition HTML/CSS/JS so edits invalidate the generated root."""
+    folder = workspace / "compositions"
+    digest = hashlib.sha256()
+    if not folder.is_dir():
+        return digest.hexdigest()
+    for candidate in sorted(folder.rglob("*"), key=lambda item: item.as_posix().casefold()):
+        if candidate.is_symlink() or not candidate.is_file() or candidate.suffix.casefold() not in {".html", ".css", ".js"}:
+            continue
+        try:
+            relative = candidate.relative_to(folder).as_posix()
+            digest.update(relative.encode("utf-8"))
+            digest.update(b"\0")
+            with candidate.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            digest.update(b"\0")
+        except (OSError, ValueError):
+            return ""
+    return digest.hexdigest()
+
+
+def _ensure_gsap_loader(source: str, required: bool) -> str:
+    """Load GSAP from the root document before any nested composition scripts run."""
+    if not required or _has_gsap_loader(source):
+        return source
+    head_end = re.search(r"</head\s*>", source, re.I)
+    if head_end is None:
+        raise HyperFramesSyncError("Cannot add the required GSAP runtime: generated composition has no closing head tag.")
+    tag = f'<script src="{GSAP_RUNTIME_URL}"></script>\n'
+    return source[:head_end.start()] + tag + source[head_end.start():]
 
 
 def _nested_mount_source(workspace: Path, value: str) -> Path | None:
@@ -190,6 +276,8 @@ def is_current_sync(workspace: str | Path, project_document: dict[str, Any]) -> 
         (workspace_root / composition_path).resolve().relative_to(workspace_root)
         if not (workspace_root / composition_path).is_file():
             return False
+        composition_source = (workspace_root / composition_path).read_text(encoding="utf-8")
+        needs_gsap = _nested_compositions_require_gsap(workspace_root)
         assets = manifest.get("assets", [])
         project_assets = project_document.get("assets", [])
         if not isinstance(assets, list) or not isinstance(project_assets, list):
@@ -220,6 +308,8 @@ def is_current_sync(workspace: str | Path, project_document: dict[str, Any]) -> 
         return (
             manifest.get("schema_version") == SYNC_SCHEMA_VERSION
             and manifest.get("native_project_sha256") == _project_fingerprint(project_document)
+            and manifest.get("nested_compositions_sha256") == _nested_compositions_fingerprint(workspace_root)
+            and (not needs_gsap or _has_gsap_loader(composition_source))
             and _nested_compositions_are_mounted(workspace_root)
         )
     except (HyperFramesSyncError, OSError, ValueError, TypeError, KeyError):
@@ -722,9 +812,12 @@ def sync_project(project_root: str | Path, project_document: dict[str, Any]) -> 
     nested_mounts = _nested_composition_mounts(
         workspace, timeline, timeline_duration, width, height
     )
+    nested_gsap_required = _nested_compositions_require_gsap(workspace)
+    nested_compositions_sha256 = _nested_compositions_fingerprint(workspace)
     composition = _composition_html(
         project_document, timeline, asset_map, copied_paths, nested_mounts
     )
+    composition = _ensure_gsap_loader(composition, nested_gsap_required)
     composition_file = workspace / "index.html"
     manifest_file = workspace / "hyperfame-sync.json"
     _atomic_text(composition_file, composition)
@@ -736,6 +829,7 @@ def sync_project(project_root: str | Path, project_document: dict[str, Any]) -> 
         "synced_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "native_timeline_version": timeline.version,
         "native_project_sha256": _project_fingerprint(project_document),
+        "nested_compositions_sha256": nested_compositions_sha256,
         "timeline_fps": timeline.fps,
         "timeline_duration": timeline.duration,
         "composition": "index.html",
