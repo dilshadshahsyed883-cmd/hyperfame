@@ -32,11 +32,11 @@ class HeadlessProductionIntegrationTests(unittest.TestCase):
             production_names = register_production_tools(registry, services)
             names = [tool["name"] for tool in registry.list_tools()]
 
-            self.assertEqual(len(core_names), 29)
+            self.assertEqual(len(core_names), 30)
             self.assertEqual(len(production_names), 46)
-            self.assertEqual(len(names), 75)
-            self.assertEqual(len(set(names)), 75)
-            self.assertEqual(len(services.capabilities), 75)
+            self.assertEqual(len(names), 76)
+            self.assertEqual(len(set(names)), 76)
+            self.assertEqual(len(services.capabilities), 76)
 
             created = services.projects.create(str(root), "Agent 2 Integration")
             project_path = created["project"]["path"]
