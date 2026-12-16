@@ -1,0 +1,481 @@
+"""Native FFmpeg renderer for HyperFame's project/timeline document.
+
+The project timeline is the sole composition source. This renderer does not
+depend on Scene Builder, HyperFrames, or the legacy random-media pipeline.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any, Callable
+
+from hyperfame.core.keyframes import normalize_keyframes
+from hyperfame.core.project import load_project
+from hyperfame.core.timeline import TimelineDocument
+
+
+def _tool(name: str) -> str:
+    found = shutil.which(name)
+    if found:
+        return found
+    suffix = ".exe" if __import__("os").name == "nt" else ""
+    roots = [
+        Path(__import__("os").environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        / "NFLClipExtractor" / "tools" / "ffmpeg",
+        Path(__file__).resolve().parents[1] / "tools" / "ffmpeg",
+    ]
+    for root in roots:
+        candidate = root / (name + suffix)
+        if candidate.is_file():
+            return str(candidate)
+    raise RuntimeError(f"{name} was not found. Install FFmpeg and add it to PATH.")
+
+
+def _asset_path(root: Path, asset: dict[str, Any]) -> Path:
+    for key in ("path", "relative_path", "original_path"):
+        raw = str(asset.get(key) or "").strip()
+        if not raw:
+            continue
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            candidate = root / candidate
+        try:
+            candidate = candidate.resolve(strict=True)
+        except OSError:
+            continue
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError(
+        f"Media asset is missing: {asset.get('filename') or asset.get('asset_id')}"
+    )
+
+
+def _number(value: Any, fallback: float = 0.0) -> float:
+    try:
+        result = float(value)
+        return result if math.isfinite(result) else fallback
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _frames(properties: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = properties.get("keyframes", properties.get("keys", []))
+    if isinstance(raw, dict):
+        flattened = []
+        for prop, rows in raw.items():
+            if isinstance(rows, list):
+                flattened.extend(
+                    {**row, "property": row.get("property", prop)}
+                    for row in rows if isinstance(row, dict)
+                )
+        raw = flattened
+    if not isinstance(raw, list):
+        return []
+    aliases = {
+        "x": "position_x", "offsetX": "position_x", "positionX": "position_x",
+        "y": "position_y", "offsetY": "position_y", "positionY": "position_y",
+        "scale": "scale_x", "scaleX": "scale_x", "scaleY": "scale_y",
+        "zoom": "scale_x",
+    }
+    normalized = []
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        item = dict(row)
+        prop = str(item.get("property") or "")
+        if prop in {"scale", "zoom"}:
+            for target in ("scale_x", "scale_y"):
+                copy_row = dict(item)
+                copy_row["property"] = target
+                normalized.append(copy_row)
+            continue
+        item["property"] = aliases.get(prop, prop)
+        if "at" in item and "time" not in item:
+            item["time"] = _number(item["at"])
+        normalized.append(item)
+    try:
+        return normalize_keyframes(normalized)
+    except ValueError:
+        return []
+
+
+def _ff_expr(value: str) -> str:
+    """Escape expression commas for use inside a quoted FFmpeg filter option."""
+    return value.replace(",", r"\,")
+
+
+def _key_expression(
+    frames: list[dict[str, Any]], prop: str, local_time: str, default: float
+) -> str:
+    rows = [row for row in frames if row["property"] == prop]
+    if not rows:
+        return f"{default:.8f}"
+    result = f"{float(rows[-1]['value']):.8f}"
+    for left, right in reversed(list(zip(rows, rows[1:]))):
+        a = float(left["value"])
+        b = float(right["value"])
+        span = float(right["time"]) - float(left["time"])
+        if span <= 0:
+            segment = f"{b:.8f}"
+        else:
+            progress = f"(({local_time}-{float(left['time']):.8f})/{span:.8f})"
+            easing = left.get("interpolation", "linear")
+            if easing == "hold":
+                segment = f"{a:.8f}"
+            else:
+                if easing == "ease-in":
+                    progress = f"({progress})*({progress})"
+                elif easing == "ease-out":
+                    progress = f"1-(1-({progress}))*(1-({progress}))"
+                elif easing == "ease-in-out":
+                    progress = f"({progress})*({progress})*(3-2*({progress}))"
+                segment = f"({a:.8f}+({b-a:.8f})*({progress}))"
+        result = f"if(lt({local_time},{float(right['time']):.8f}),{segment},{result})"
+    return f"if(lt({local_time},{float(rows[0]['time']):.8f}),{float(rows[0]['value']):.8f},{result})"
+
+
+def _probe_has_audio(ffprobe: str, path: Path) -> bool:
+    result = subprocess.run(
+        [ffprobe, "-v", "error", "-select_streams", "a:0",
+         "-show_entries", "stream=index", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+    )
+    return result.returncode == 0 and bool(result.stdout.strip())
+
+
+def _safe_color(value: Any, default: str = "white") -> str:
+    color = str(value or default).strip()
+    if re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        return color
+    if re.fullmatch(r"[A-Za-z]{1,24}", color):
+        return color
+    return default
+
+
+def _filter_path(path: Path) -> str:
+    # FFmpeg filter syntax uses ':' and '\' as separators even inside paths.
+    return str(path.resolve()).replace("\\", r"\\").replace(":", r"\:").replace("'", r"\'")
+
+
+def _write_text_file(work: Path, clip_id: str, text: str) -> Path:
+    path = work / f"text_{re.sub(r'[^a-zA-Z0-9_-]', '_', clip_id)}.txt"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def render_native_project(
+    project_folder: str | Path,
+    *,
+    output_file: str | Path | None = None,
+    progress: Callable[[dict[str, Any]], None] | None = None,
+    cancel_event=None,
+    preset: str = "medium",
+    crf: int = 18,
+) -> dict[str, Any]:
+    """Render the active HyperFame timeline to MP4 with native keyframe evaluation."""
+    root, document = load_project(project_folder)
+    timeline = TimelineDocument.from_dict(document.get("timeline", {}))
+    if not timeline.clips:
+        raise ValueError("The native timeline is empty. Add media or text clips before rendering.")
+
+    settings = document.get("settings", {})
+    width = max(2, min(8192, int(settings.get("width", 1920))))
+    height = max(2, min(8192, int(settings.get("height", 1080))))
+    width -= width % 2
+    height -= height % 2
+    fps = max(1.0, min(240.0, _number(timeline.fps, _number(settings.get("fps"), 30.0))))
+    duration = max(timeline.duration, max((clip.end for clip in timeline.clips), default=0.0))
+    if duration <= 0:
+        raise ValueError("The native timeline has no renderable duration.")
+
+    ffmpeg, ffprobe = _tool("ffmpeg"), _tool("ffprobe")
+    export_dir = root / "Exports"
+    work = export_dir / ".native_ffmpeg_work"
+    work.mkdir(parents=True, exist_ok=True)
+    output = Path(output_file).expanduser().resolve() if output_file else (
+        export_dir / f"{re.sub(r'[^a-zA-Z0-9_-]+', '-', root.name).strip('-') or 'hyperfame'}-native.mp4"
+    )
+    output.parent.mkdir(parents=True, exist_ok=True)
+
+    assets = {
+        str(row.get("asset_id")): row
+        for row in document.get("assets", [])
+        if isinstance(row, dict) and row.get("asset_id")
+    }
+    tracks = {track.track_id: track for track in timeline.tracks}
+    clips = sorted(
+        timeline.clips,
+        key=lambda item: (
+            tracks.get(item.track_id).order if item.track_id in tracks else 0,
+            item.start, item.clip_id,
+        ),
+    )
+    resolved: dict[str, Path] = {}
+    for clip in clips:
+        if clip.kind in {"text", "overlay", "layer"} and (
+            clip.properties.get("text") or clip.properties.get("content")
+        ):
+            continue
+        asset = assets.get(clip.asset_id)
+        if asset is None:
+            raise ValueError(f"Clip {clip.label or clip.clip_id} references missing asset {clip.asset_id}.")
+        resolved[clip.clip_id] = _asset_path(root, asset)
+
+    background = _safe_color(
+        settings.get("background_color") or settings.get("background"), "black"
+    )
+    inputs: list[str] = [
+        "-f", "lavfi", "-t", f"{duration:.6f}",
+        "-i", f"color=c={background}:s={width}x{height}:r={fps:g}:d={duration:.6f}",
+    ]
+    input_index: dict[str, int] = {}
+    audio_sources: list[tuple[int, Any, bool]] = []
+    next_input = 1
+    for clip in clips:
+        if clip.clip_id not in resolved:
+            continue
+        path = resolved[clip.clip_id]
+        asset = assets.get(clip.asset_id, {})
+        media_type = str(asset.get("media_type") or clip.kind)
+        if media_type == "image" or clip.kind == "image":
+            inputs += ["-loop", "1", "-framerate", f"{fps:g}", "-t", f"{clip.duration:.6f}", "-i", str(path)]
+        else:
+            inputs += ["-i", str(path)]
+        input_index[clip.clip_id] = next_input
+        has_audio = media_type == "audio" or (
+            media_type == "video" and _probe_has_audio(ffprobe, path)
+        )
+        track = tracks.get(clip.track_id)
+        if has_audio and not (track and track.muted):
+            audio_sources.append((next_input, clip, media_type == "video"))
+        next_input += 1
+
+    graph: list[str] = [f"[0:v]format=rgba[base0]"]
+    base_label = "base0"
+    unsupported: list[str] = []
+    visual_clips = [
+        clip for clip in clips
+        if clip.kind in {"video", "image", "text", "overlay", "layer"}
+        and (clip.clip_id in input_index or clip.properties.get("text") or clip.properties.get("content"))
+        and not (tracks.get(clip.track_id) and not tracks[clip.track_id].visible)
+    ]
+    for index, clip in enumerate(visual_clips, 1):
+        props = clip.properties if isinstance(clip.properties, dict) else {}
+        track = tracks.get(clip.track_id)
+        start, end = float(clip.start), float(clip.end)
+        frames = _frames(props)
+        local = f"(t-{start:.8f})"
+        sx = _ff_expr(_key_expression(frames, "scale_x", local, _number(props.get("scaleX", props.get("scale", 1.0)), 1.0)))
+        sy = _ff_expr(_key_expression(frames, "scale_y", local, _number(props.get("scaleY", props.get("scale", 1.0)), 1.0)))
+        px = _ff_expr(_key_expression(frames, "position_x", local, _number(props.get("offsetX", props.get("transform", {}).get("x", 0.0)))))
+        py = _ff_expr(_key_expression(frames, "position_y", local, _number(props.get("offsetY", props.get("transform", {}).get("y", 0.0)))))
+        rotation = _ff_expr(_key_expression(frames, "rotation", local, _number(props.get("rotation", props.get("transform", {}).get("rotation", 0.0)))))
+        opacity = _key_expression(frames, "opacity", local, float(clip.opacity))
+        transition = str(props.get("transition") or "").lower()
+        transition_duration = min(max(0.0, _number(props.get("transition_duration", 0.35))), clip.duration / 2)
+        if transition in {"cross-fade", "fade-black"} and transition_duration > 0:
+            fade = (
+                f"if(lt(t,{start+transition_duration:.8f}),"
+                f"max(0,min(1,(t-{start:.8f})/{transition_duration:.8f})),"
+                f"if(gt(t,{end-transition_duration:.8f}),"
+                f"max(0,min(1,({end:.8f}-t)/{transition_duration:.8f})),1))"
+            )
+            opacity = f"({opacity})*({fade})"
+        elif transition in {"push", "wipe"}:
+            unsupported.append(f"{clip.label or clip.clip_id}: {transition} rendered as a cut")
+
+        if clip.kind in {"text", "overlay", "layer"} and (
+            props.get("text") or props.get("content")
+        ):
+            native_text = props.get("text")
+            style = native_text if isinstance(native_text, dict) else props.get("style", {})
+            if not isinstance(style, dict):
+                style = {}
+            text_value = (
+                native_text.get("content", "") if isinstance(native_text, dict)
+                else native_text
+            ) or props.get("content") or clip.label
+            text_file = _write_text_file(work, clip.clip_id, str(text_value))
+            font_file = str(style.get("fontFile") or style.get("fontfile") or "")
+            font_option = f":fontfile='{_filter_path(Path(font_file))}'" if font_file and Path(font_file).is_file() else ""
+            fontsize = max(8, min(300, int(_number(style.get("fontSizePx", style.get("size", props.get("fontSize", 48))), 48)))
+            color = _safe_color(style.get("color", props.get("color")), "white")
+            outline = _safe_color(style.get("outlineColor", style.get("outline")), "black")
+            x_expr = f"(w-text_w)/2+({px})*text_w"
+            position = str(style.get("position") or props.get("position") or "center").lower()
+            if position == "top":
+                y_expr = f"H*0.12+({py})*text_h"
+            elif position == "bottom":
+                y_expr = f"H-text_h-H*0.10+({py})*text_h"
+            else:
+                y_expr = f"(h-text_h)/2+({py})*text_h"
+            text_filter = (
+                f"drawtext=textfile='{_filter_path(text_file)}'{font_option}:"
+                f"fontcolor={color}:fontsize='{fontsize}*max(0.05,{sy})':"
+                f"borderw=2:bordercolor={outline}:"
+                f"x='{x_expr}':y='{y_expr}':"
+                f"alpha='{_ff_expr(opacity)}':"
+                f"enable='between(t,{start:.8f},{end:.8f})'"
+            )
+            if style.get("background"):
+                text_filter += f":box=1:boxcolor={_safe_color(style.get('background'))}@0.75:boxborderw=12"
+            graph.append(f"[{base_label}]{text_filter}[base{index}]")
+            base_label = f"base{index}"
+            continue
+
+        input_no = input_index[clip.clip_id]
+        source_in = max(0.0, float(clip.source_in))
+        source_duration = float(clip.duration) * float(clip.playback_rate)
+        chain = (
+            f"[{input_no}:v]trim=start={source_in:.8f}:duration={source_duration:.8f},"
+            f"setpts=(PTS-STARTPTS)/{clip.playback_rate:.8f}+{start:.8f}/TB,"
+        )
+        fit = str(props.get("fit_mode") or props.get("fitMode") or "cover").lower()
+        ratio = f"({width}/{height})"
+        if fit == "stretch":
+            base_w, base_h = str(width), str(height)
+        elif fit == "contain":
+            base_w = f"if(gte(iw/ih,{ratio}),{width},{height}*iw/ih)"
+            base_h = f"if(gte(iw/ih,{ratio}),{width}*ih/iw,{height})"
+        else:
+            base_w = f"if(gte(iw/ih,{ratio}),{height}*iw/ih,{width})"
+            base_h = f"if(gte(iw/ih,{ratio}),{height},{width}*ih/iw)"
+        chain += (
+            f"scale=w='{base_w}*max(0.05,{sx})':h='{base_h}*max(0.05,{sy})':eval=frame,"
+            f"rotate=angle='{rotation}*PI/180':ow=rotw(iw):oh=roth(ih):c=none:eval=frame,"
+            "format=rgba,"
+            f"geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*max(0,min(1,{_ff_expr(opacity)}))"
+        )
+        blur = max(0.0, min(50.0, _number(props.get("blur", 0))))
+        if blur:
+            chain += f",gblur=sigma={blur:.4f}"
+        filter_value = str(props.get("filter") or "").strip()
+        if filter_value and re.fullmatch(r"[a-zA-Z0-9_=.,%() +-]{1,240}", filter_value):
+            chain += f",{filter_value}"
+        chain += f"[vclip{index}]"
+        graph.append(chain)
+        x_expr = f"({width}-overlay_w)/2+({px})*overlay_w"
+        y_expr = f"({height}-overlay_h)/2+({py})*overlay_h"
+        graph.append(
+            f"[{base_label}][vclip{index}]overlay="
+            f"x='{x_expr}':y='{y_expr}':"
+            f"eof_action=pass:shortest=0:"
+            f"enable='between(t,{start:.8f},{end:.8f})'[base{index}]"
+        )
+        base_label = f"base{index}"
+
+    graph.append(f"[{base_label}]format=yuv420p[vout]")
+
+    audio_labels: list[str] = []
+    for audio_index, (input_no, clip, is_video) in enumerate(audio_sources, 1):
+        props = clip.properties if isinstance(clip.properties, dict) else {}
+        frames = _frames(props)
+        local = f"(t-{float(clip.start):.8f})"
+        volume = _ff_expr(_key_expression(frames, "volume", local, float(clip.volume)))
+        source_duration = float(clip.duration) * float(clip.playback_rate)
+        graph.append(
+            f"[{input_no}:a]atrim=start={float(clip.source_in):.8f}:duration={source_duration:.8f},"
+            f"asetpts=(PTS-STARTPTS)/{float(clip.playback_rate):.8f}+{float(clip.start):.8f}/TB,"
+            f"volume='{volume}':eval=frame[a{audio_index}]"
+        )
+        audio_labels.append(f"[a{audio_index}]")
+    if audio_labels:
+        joined = "".join(audio_labels)
+        graph.append(
+            f"{joined}amix=inputs={len(audio_labels)}:duration=longest:dropout_transition=0:normalize=0,"
+            f"atrim=duration={duration:.8f},asetpts=PTS-STARTPTS[aout]"
+        )
+
+    graph_file = work / "native_filter_complex.txt"
+    graph_file.write_text(";\n".join(graph), encoding="utf-8")
+    command = [
+        ffmpeg, "-y", *inputs,
+        "-filter_complex_script", str(graph_file),
+        "-map", "[vout]",
+    ]
+    if audio_labels:
+        command += ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"]
+    else:
+        command += ["-an"]
+    command += [
+        "-t", f"{duration:.8f}", "-r", f"{fps:g}",
+        "-c:v", "libx264", "-preset", preset, "-crf", str(crf),
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+        "-progress", "pipe:1", "-nostats", str(output),
+    ]
+
+    if progress:
+        progress({"stage": "Native FFmpeg · Preparing timeline", "done": 0, "total": 1})
+    with tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as error_log:
+        process = subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=error_log,
+            text=True, encoding="utf-8", errors="replace",
+        )
+        try:
+            assert process.stdout is not None
+            for line in process.stdout:
+                if cancel_event is not None and cancel_event.is_set():
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                    raise InterruptedError("Native FFmpeg render cancelled.")
+                key, _, value = line.strip().partition("=")
+                if key == "out_time_ms" and progress:
+                    done = min(duration, max(0.0, _number(value) / 1_000_000))
+                    progress({
+                        "stage": "Native FFmpeg · Encoding",
+                        "done": done, "total": duration,
+                    })
+            return_code = process.wait()
+        except Exception:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            raise
+        error_log.seek(0)
+        stderr_text = error_log.read()
+    if return_code != 0:
+        raise RuntimeError(
+            f"Native FFmpeg render failed ({return_code}):\n{stderr_text[-8000:]}"
+        )
+    if not output.is_file() or output.stat().st_size <= 0:
+        raise RuntimeError("FFmpeg reported success but did not create a valid output file.")
+
+    probe = subprocess.run(
+        [ffprobe, "-v", "error", "-show_entries", "format=duration,size",
+         "-of", "json", str(output)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+    )
+    if probe.returncode != 0:
+        raise RuntimeError(f"FFprobe could not verify the rendered MP4: {probe.stderr[-4000:]}")
+    metadata = json.loads(probe.stdout or "{}").get("format", {})
+    result = {
+        "output_file": str(output),
+        "duration_seconds": _number(metadata.get("duration"), duration),
+        "size_bytes": int(_number(metadata.get("size"), output.stat().st_size)),
+        "resolution": f"{width}x{height}",
+        "fps": fps,
+        "scene_count": len(visual_clips),
+        "audio_tracks": len(audio_sources),
+        "renderer": "native-ffmpeg",
+        "keyframes": "native-interpolation",
+        "warnings": unsupported,
+    }
+    manifest = output.with_name(output.stem + ".render_manifest.json")
+    manifest.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    if progress:
+        progress({"stage": "Native FFmpeg · Complete", "done": duration, "total": duration, **result})
+    return result
