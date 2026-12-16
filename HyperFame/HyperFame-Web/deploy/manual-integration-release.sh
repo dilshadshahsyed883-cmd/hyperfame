@@ -51,10 +51,13 @@ done
 id hyperfameweb >/dev/null || fail 'HyperFame user missing'
 id vps1deploy >/dev/null || fail 'VPS deploy identity missing'
 systemctl cat hyperfame-web.service >/dev/null 2>&1 || fail 'Separate HyperFame unit missing'
-[[ -x /usr/local/sbin/hyperfame-web-deploy && ! -L /usr/local/sbin/hyperfame-web-deploy ]] ||
-  fail 'Installed, non-symlinked HyperFame helper required'
-[[ "$(stat -c %U /usr/local/sbin/hyperfame-web-deploy)" == root ]] ||
-  fail 'Unexpected installed helper owner'
+if [[ -x /usr/local/sbin/hyperfame-web-deploy && ! -L /usr/local/sbin/hyperfame-web-deploy ]]; then
+  [[ "$(stat -c %U /usr/local/sbin/hyperfame-web-deploy)" == root ]] ||
+    fail 'Unexpected installed helper owner'
+  HELPER_PREEXISTED=1
+elif [[ -e /usr/local/sbin/hyperfame-web-deploy || -L /usr/local/sbin/hyperfame-web-deploy ]]; then
+  fail 'Unsafe pre-existing HyperFame helper path'
+fi
 nginx -t >/dev/null 2>&1 || fail 'Existing Nginx configuration invalid'
 
 exec 8>/run/lock/concat-main-terminal-release.lock
@@ -67,6 +70,7 @@ BACKUP_BASE='/var/backups/hyperfame-web'
 install -d -o root -g root -m 0700 "$BACKUP_BASE"
 BACKUP="$(mktemp -d "$BACKUP_BASE/release.XXXXXXXX")"
 HELPER_CHANGED=0
+HELPER_PREEXISTED=0
 DEPLOY_COMPLETED=0
 SUCCESS=0
 cleanup() {
@@ -87,8 +91,13 @@ cleanup() {
     printf 'HyperFame-only staged release restored after post-deploy smoke failure.\n' >&2
   fi
   if (( code != 0 && HELPER_CHANGED == 1 && SUCCESS == 0 )); then
-    install -o root -g root -m 0750 "$BACKUP/previous-helper" /usr/local/sbin/hyperfame-web-deploy || true
-    printf 'Previous HyperFame helper restored after failure.\n' >&2
+    if (( HELPER_PREEXISTED == 1 )); then
+      install -o root -g root -m 0750 "$BACKUP/previous-helper" /usr/local/sbin/hyperfame-web-deploy || true
+      printf 'Previous HyperFame helper restored after failure.\n' >&2
+    else
+      rm -f -- /usr/local/sbin/hyperfame-web-deploy
+      printf 'First-time HyperFame helper removed after failed bootstrap.\n' >&2
+    fi
   fi
   rm -rf -- "$WORK"
   exit "$code"
@@ -112,7 +121,9 @@ for workflow in hyperfame-web-foundation-ci.yml hyperfame-web-admin-security-ci.
 done
 
 # Keep rollback copies private. Never display env values or contents.
-cp -p /usr/local/sbin/hyperfame-web-deploy "$BACKUP/previous-helper"
+if (( HELPER_PREEXISTED == 1 )); then
+  cp -p /usr/local/sbin/hyperfame-web-deploy "$BACKUP/previous-helper"
+fi
 if [[ -f /etc/hyperfame-web/hyperfame-web.env && ! -L /etc/hyperfame-web/hyperfame-web.env ]]; then
   cp -p /etc/hyperfame-web/hyperfame-web.env "$BACKUP/previous-env"
 elif [[ -e /etc/hyperfame-web/hyperfame-web.env || -L /etc/hyperfame-web/hyperfame-web.env ]]; then
