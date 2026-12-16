@@ -12,6 +12,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from hyperfame.core.keyframes import normalize_keyframes
 from hyperfame.core.timeline import TimelineDocument, TimelineError
 from hyperfame.modules.creative_assets.catalog import AssetSourceUnavailable, build_catalogue, resolve_gpu_font_family
 from hyperfame.modules.creative_assets.transition_sfx import attach_render_projection
@@ -31,8 +32,99 @@ _EDITOR_ONLY_PROPERTIES = {
     "generated_by", "cue_index", "creative_asset_id", "license", "overlay",
     "creative_color_grading", "caption_cue", "caption_preset_id",
     "caption_source_clip_id", "concat_native_clip", "concat_native_kind",
-    "concat_native_media_id",
+    "concat_native_media_id", "keyframes",
 }
+
+
+def _concat_clip_keys(clip_id: str, properties: dict[str, Any], duration: float) -> list[dict[str, Any]] | None:
+    """Translate HyperFame's seconds-based keyframes into native Concat ClipKey rows.
+
+    Concat keys use clip-relative normalized time (0..1), native property names,
+    and the native ease aliases. The GPU worker contract is deliberately not
+    extended: features Concat cannot represent are rejected before packaging.
+    """
+    if "keyframes" not in properties:
+        return None
+    try:
+        frames = normalize_keyframes(properties.get("keyframes"))
+    except (TypeError, ValueError) as exc:
+        raise GPUCompatibilityError(f"Clip {clip_id} has invalid keyframes: {exc}") from exc
+    if not frames:
+        return []
+
+    # Match the native preview's deterministic handling of duplicate keys:
+    # the last authored value for a property at a given local time wins.
+    deduplicated: dict[tuple[str, float], dict[str, Any]] = {}
+    for frame in frames:
+        deduplicated[(frame["property"], float(frame["time"]))] = frame
+    frames = list(deduplicated.values())
+
+    for frame in frames:
+        if float(frame["time"]) > float(duration) + 1e-6:
+            raise GPUCompatibilityError(
+                f"Clip {clip_id} has a keyframe after its duration "
+                f"({frame['time']}s > {duration}s)."
+            )
+        if frame["interpolation"] == "hold":
+            raise GPUCompatibilityError(
+                f"Clip {clip_id} uses hold keyframe interpolation, which the native "
+                "Concat GPU contract cannot represent. Use linear or an easing preset."
+            )
+
+    scale_x = [frame for frame in frames if frame["property"] == "scale_x"]
+    scale_y = [frame for frame in frames if frame["property"] == "scale_y"]
+    if bool(scale_x) != bool(scale_y):
+        raise GPUCompatibilityError(
+            f"Clip {clip_id} has non-uniform scale keyframes. The native Concat GPU "
+            "contract supports uniform scale keys only; scale_x and scale_y must match."
+        )
+    if scale_x and scale_y:
+        signature_x = [
+            (float(frame["time"]), float(frame["value"]), frame["interpolation"])
+            for frame in scale_x
+        ]
+        signature_y = [
+            (float(frame["time"]), float(frame["value"]), frame["interpolation"])
+            for frame in scale_y
+        ]
+        if signature_x != signature_y:
+            raise GPUCompatibilityError(
+                f"Clip {clip_id} has non-uniform scale keyframes. The native Concat GPU "
+                "contract supports uniform scale keys only; scale_x and scale_y must match."
+            )
+
+    property_map = {
+        "position_x": "offsetX",
+        "position_y": "offsetY",
+        "rotation": "rotation",
+        "opacity": "opacity",
+        "volume": "volume",
+    }
+    ease_map = {
+        "linear": "linear",
+        "ease-in": "in",
+        "ease-out": "out",
+        "ease-in-out": "inOut",
+    }
+    native_keys: list[dict[str, Any]] = []
+    for frame in frames:
+        property_name = frame["property"]
+        if property_name == "scale_y":
+            # Matching X/Y curves become one native uniform-scale curve.
+            continue
+        native_property = "scale" if property_name == "scale_x" else property_map.get(property_name)
+        if native_property is None:
+            raise GPUCompatibilityError(
+                f"Clip {clip_id} keyframe property '{property_name}' has no Concat mapping."
+            )
+        native_keys.append({
+            "property": native_property,
+            "at": round(float(frame["time"]) / float(duration), 6),
+            "value": float(frame["value"]),
+            "ease": ease_map[frame["interpolation"]],
+        })
+    native_keys.sort(key=lambda item: (item["property"], item["at"]))
+    return native_keys
 
 
 def _asset_path(root: Path, value: Any, asset_id: str) -> Path:
@@ -273,6 +365,9 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
         for key in _NATIVE_CLIP_FIELDS:
             if key in properties:
                 converted[key] = deepcopy(properties[key])
+        mapped_keys = _concat_clip_keys(clip.clip_id, properties, float(clip.duration))
+        if mapped_keys is not None and (mapped_keys or "keys" not in converted):
+            converted["keys"] = mapped_keys
         if clip.kind == "text" and "text" not in converted:
             converted["text"] = deepcopy(native_text)
         clips.append(converted)
