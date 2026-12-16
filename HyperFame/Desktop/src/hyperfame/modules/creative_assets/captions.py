@@ -698,7 +698,7 @@ def apply_builtin_caption_preset(context, preset_id: str, clip_ids: list[str]) -
     return applied
 
 
-def capture_caption_preset_from_clip(context, clip_id: str, name: str) -> dict[str, Any]:
+def capture_caption_preset_from_clip(context, clip_id: str, name: str, *, word_group: dict[str, int] | None = None) -> dict[str, Any]:
     """Capture editable style, transform and keyframes from any native text clip."""
     if context is None or not getattr(context, "is_open", False):
         raise CreativeAssetError("Open a HyperFame project first.")
@@ -725,7 +725,10 @@ def capture_caption_preset_from_clip(context, clip_id: str, name: str) -> dict[s
     if not isinstance(keyframes, list):
         raise CreativeAssetError("Selected text clip has invalid keyframe data.")
     return CaptionPresetStore().save(
-        name, {"style": saved_style, "transform": transform, "keyframes": keyframes}
+        name, {
+            "style": saved_style, "transform": transform,
+            "keyframes": keyframes, "word_group": word_group,
+        }
     )
 
 
@@ -807,6 +810,14 @@ def update_custom_caption_preset_from_clip(
     keyframes = properties.get("keyframes", [])
     if not isinstance(keyframes, list):
         raise CreativeAssetError("Selected text clip has invalid keyframe data.")
+    existing = next(
+        (item for item in CaptionPresetStore().list() if item.get("id") == preset_id), None
+    )
+    if existing is None:
+        raise CreativeAssetError(f"Custom caption preset not found: {preset_id}")
     return CaptionPresetStore().update(
-        preset_id, {"style": saved_style, "transform": transform, "keyframes": keyframes}
+        preset_id, {
+            "style": saved_style, "transform": transform,
+            "keyframes": keyframes, "word_group": existing.get("word_group"),
+        }
     )
