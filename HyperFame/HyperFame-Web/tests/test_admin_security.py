@@ -18,7 +18,7 @@ from app.modules.admin.security import (
     password_hash,
 )
 
-ORIGIN = "https://hyperfame.example"
+ORIGIN = "https://hyperfame.scenebuilder.online"
 PASSWORD = "Correct-Horse-Staple-Admin-Password-2026"
 
 
@@ -31,7 +31,7 @@ class LocalAdminSecurityTests(unittest.TestCase):
         self.encoded = password_hash(PASSWORD)
         self.environment = {
             "CONCAT_AUTH_MODE": "local-admin",
-            "CONCAT_WEB_PUBLIC_ORIGIN": ORIGIN,
+            "HYPERFAME_WEB_PUBLIC_ORIGIN": ORIGIN,
             "CONCAT_WEB_SECURITY_DB": str(self.db),
             "CONCAT_WEB_DATA_ROOT": str(self.root),
             "CONCAT_ADMIN_USERNAME": "owner",
