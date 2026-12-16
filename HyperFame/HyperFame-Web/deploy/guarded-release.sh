@@ -100,7 +100,7 @@ if any(not values.get(k) for k in required):
 exact = {
     'HYPERFAME_AUTH_MODE': 'local-admin',
     'HYPERFAME_WEB_HOST': '127.0.0.1',
-    'HYPERFAME_WEB_PORT': '18873',
+    'HYPERFAME_WEB_PORT': '18878',
     'HYPERFAME_WEB_DATA_ROOT': '/var/lib/hyperfame-web',
     'HYPERFAME_WEB_SECURITY_DB': '/var/lib/hyperfame-web/security.sqlite3',
     'HYPERFAME_UPLOADER_ENABLED': '1',
@@ -283,7 +283,7 @@ systemctl restart hyperfame-web.service
 
 HEALTHY=0
 for i in {1..12}; do
-  if curl --fail --silent --show-error --max-time 3 http://127.0.0.1:18873/healthz |
+  if curl --fail --silent --show-error --max-time 3 http://127.0.0.1:18878/healthz |
        grep -Fq '"service":"hyperfame-web"'; then
     HEALTHY=1
     break
@@ -292,7 +292,7 @@ for i in {1..12}; do
 done
 [[ "$HEALTHY" == 1 ]] || fail "HyperFame-only loopback health failed"
 for path in /api/v1/session /dashboard; do
-  status="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 6 "http://127.0.0.1:18873$path" || true)"
+  status="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 6 "http://127.0.0.1:18878$path" || true)"
   [[ "$status" == 401 ]] || fail "anonymous private endpoint was not denied: $path"
 done
 rm -f -- "$PACKAGE"
