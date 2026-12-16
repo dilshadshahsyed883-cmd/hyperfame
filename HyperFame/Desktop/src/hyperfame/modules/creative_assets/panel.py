@@ -32,6 +32,9 @@ from .service import (
 from .captions import (
     CaptionPresetStore,
     apply_srt_cues,
+    apply_custom_caption_preset,
+    capture_caption_preset_from_clip,
+    update_custom_caption_preset_from_clip,
     builtin_caption_preset,
     configure_gpu_caption_request,
     export_project_srt,
@@ -158,16 +161,24 @@ class CreativeAssetsPanel(QWidget):
 
         custom_group = QGroupBox("My Caption Presets")
         custom_layout = QVBoxLayout(custom_group)
+        self.caption_clip_source = QComboBox()
+        custom_layout.addWidget(QLabel("Capture / apply style from a text clip"))
+        custom_layout.addWidget(self.caption_clip_source)
         self.custom_caption_list = QListWidget()
         custom_layout.addWidget(self.custom_caption_list)
-        self.caption_save_custom = QPushButton("Save Selected Style")
+        self.caption_save_custom = QPushButton("Save Clip Style")
+        self.caption_update_custom = QPushButton("Update Selected")
+        self.caption_apply_custom = QPushButton("Apply to Clip")
         self.caption_rename_custom = QPushButton("Rename")
         self.caption_delete_custom = QPushButton("Delete")
         self.caption_save_custom.clicked.connect(self._save_custom_caption)
+        self.caption_update_custom.clicked.connect(self._update_custom_caption)
+        self.caption_apply_custom.clicked.connect(self._apply_custom_caption)
         self.caption_rename_custom.clicked.connect(self._rename_custom_caption)
         self.caption_delete_custom.clicked.connect(self._delete_custom_caption)
         custom_layout.addLayout(self._button_row(
-            self.caption_save_custom, self.caption_rename_custom, self.caption_delete_custom,
+            self.caption_save_custom, self.caption_update_custom,
+            self.caption_apply_custom, self.caption_rename_custom, self.caption_delete_custom,
         ))
         layout.addWidget(custom_group)
         return page
@@ -345,10 +356,14 @@ class CreativeAssetsPanel(QWidget):
             timeline = TimelineDocument.from_dict(self.project_context.document.get("timeline", {}))
         except Exception:
             return
+        self.caption_clip_source.clear()
         for clip in timeline.clips:
             if clip.kind in {"audio", "video"}:
                 label = clip.label or clip.clip_id
                 self.caption_source.addItem(f"{label}  •  {clip.kind}", clip.clip_id)
+            elif clip.kind == "text":
+                label = clip.label or clip.clip_id
+                self.caption_clip_source.addItem(f"{label}  •  text", clip.clip_id)
 
     def _refresh_project_state(self, *_args):
         self._refresh_caption_sources()
@@ -528,12 +543,41 @@ class CreativeAssetsPanel(QWidget):
         if not accepted:
             return
         try:
-            preset = builtin_caption_preset(preset_id)
-            saved = self.caption_store.save(
-                name, {"style": preset["style"], "transform": preset["position"], "keyframes": []}
-            )
+            clip_id = self.caption_clip_source.currentData()
+            if clip_id:
+                saved = capture_caption_preset_from_clip(self.project_context, clip_id, name)
+            else:
+                preset = builtin_caption_preset(preset_id)
+                saved = self.caption_store.save(
+                    name, {"style": preset["style"], "transform": preset["position"], "keyframes": []}
+                )
             self._refresh_custom_caption_presets()
             self._show_success(f'Saved custom caption preset: {saved["name"]}')
+        except Exception as exc:
+            self._show_error(str(exc))
+
+    def _update_custom_caption(self):
+        selected = self._selected_item_data(self.custom_caption_list)
+        clip_id = self.caption_clip_source.currentData()
+        if not selected or not clip_id:
+            self._show_error("Select a saved custom preset and a text clip to update it.")
+            return
+        try:
+            saved = update_custom_caption_preset_from_clip(self.project_context, selected, clip_id)
+            self._refresh_custom_caption_presets()
+            self._show_success(f'Updated custom caption preset: {saved["name"]}')
+        except Exception as exc:
+            self._show_error(str(exc))
+
+    def _apply_custom_caption(self):
+        selected = self._selected_item_data(self.custom_caption_list)
+        clip_id = self.caption_clip_source.currentData()
+        if not selected or not clip_id:
+            self._show_error("Select a custom preset and a text clip.")
+            return
+        try:
+            applied = apply_custom_caption_preset(self.project_context, selected, [clip_id])
+            self._show_success(f"Applied custom caption style to {len(applied)} text clip.")
         except Exception as exc:
             self._show_error(str(exc))
 
