@@ -92,6 +92,9 @@ def attach_render_projection(
 
     existing_track_ids = {item.get("id") for item in result.get("tracks", []) if isinstance(item, dict)}
     existing_clip_ids = {item.get("id") for item in result.get("clips", []) if isinstance(item, dict)}
+    existing_media_ids = {item.get("id") for item in result.get("media", []) if isinstance(item, dict)}
+    if existing_media_ids.intersection(item["id"] for item in media):
+        raise ValueError("Transition SFX render media ID collides with authored media.")
     if TRACK_ID in existing_track_ids:
         raise ValueError("Transition SFX render track ID collides with an authored track.")
     if existing_clip_ids.intersection(cue_ids):
