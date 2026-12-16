@@ -17,6 +17,13 @@ CONFIG_PATH = Path.home() / ".codex" / "config.toml"
 DASHBOARD_URL = "http://127.0.0.1:8080/ui"
 
 
+def _hidden_subprocess_options() -> dict[str, int]:
+    """Prevent Windows console tools from opening a visible console window."""
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NO_WINDOW}
+    return {}
+
+
 class _DATA_BLOB(ctypes.Structure):
     _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_ubyte))]
 
@@ -170,6 +177,7 @@ def test_server_import(python: str, core_dir: str) -> tuple[bool, str]:
             [python, "-c", "from powershell_mcp.server import mcp; print('IMPORT_OK')"],
             cwd=core_dir, env=env, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=30, shell=False,
+            **_hidden_subprocess_options(),
         )
     except Exception as exc:
         return False, str(exc)
