@@ -1,13 +1,35 @@
-"""Shared active-project state for every HyperFame Studio component."""
+"""Shared active-project state and undoable document updates for HyperFame Studio."""
 
 from __future__ import annotations
 
+import copy
+import weakref
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, Signal
+from PySide6.QtGui import QUndoCommand, QUndoStack
 
 from hyperfame.core.project import create_project, load_project, save_project
+
+
+class _ProjectDocumentCommand(QUndoCommand):
+    def __init__(self, context: "ProjectContext", before: dict[str, Any],
+                 after: dict[str, Any], label: str) -> None:
+        super().__init__(label)
+        self._context = weakref.ref(context)
+        self._before = copy.deepcopy(before)
+        self._after = copy.deepcopy(after)
+
+    def undo(self) -> None:
+        context = self._context()
+        if context is not None:
+            context._restore_document(self._before)
+
+    def redo(self) -> None:
+        context = self._context()
+        if context is not None:
+            context._restore_document(self._after)
 
 
 class ProjectContext(QObject):
@@ -22,13 +44,30 @@ class ProjectContext(QObject):
         self.settings = settings
         self.root: Path | None = None
         self.document: dict[str, Any] | None = None
+        self.undo_stack = QUndoStack(self)
+        self.undo_stack.setUndoLimit(100)
 
     @property
     def is_open(self) -> bool:
         return self.root is not None and self.document is not None
 
+    @property
+    def can_undo(self) -> bool:
+        return self.undo_stack.canUndo()
+
+    @property
+    def can_redo(self) -> bool:
+        return self.undo_stack.canRedo()
+
+    def undo(self) -> None:
+        self.undo_stack.undo()
+
+    def redo(self) -> None:
+        self.undo_stack.redo()
+
     def open(self, folder_or_file: str | Path) -> tuple[Path, dict[str, Any]]:
         root, document = load_project(folder_or_file)
+        self.undo_stack.clear()
         self.root = root
         self.document = document
         self._remember(root)
@@ -53,13 +92,38 @@ class ProjectContext(QObject):
         *,
         persist: bool = True,
     ) -> None:
+        """Apply an external/non-undoable update and invalidate stale history."""
+        self.undo_stack.clear()
+        self._restore_document(document, persist=persist)
+
+    def replace_document_undoable(
+        self,
+        document: dict[str, Any],
+        label: str = "Edit Project",
+    ) -> None:
+        if self.root is None or self.document is None:
+            raise RuntimeError("Open a HyperFame project before updating project data.")
+        before = copy.deepcopy(self.document)
+        after = copy.deepcopy(document)
+        if before == after:
+            return
+        self.undo_stack.push(_ProjectDocumentCommand(self, before, after, label))
+
+    def _restore_document(
+        self,
+        document: dict[str, Any],
+        *,
+        persist: bool = True,
+    ) -> None:
         if self.root is None:
             raise RuntimeError("Open a HyperFame project before updating project data.")
+        restored = copy.deepcopy(document)
         if persist:
-            save_project(self.root, document)
-        self.document = document
+            save_project(self.root, restored)
+        self.document = restored
         self.projectUpdated.emit(self.root, self.document)
-        self.projectSaved.emit(self.root)
+        if persist:
+            self.projectSaved.emit(self.root)
 
     def refresh(self) -> tuple[Path, dict[str, Any]]:
         if self.root is None:
@@ -67,6 +131,7 @@ class ProjectContext(QObject):
         return self.open(self.root)
 
     def close_project(self) -> None:
+        self.undo_stack.clear()
         self.root = None
         self.document = None
         self.projectChanged.emit(None, None)
