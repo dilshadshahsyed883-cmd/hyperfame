@@ -370,6 +370,12 @@ class NativeConcatMCPProvider:
             current = self._sessions.get(key)
             if current and current["process"].alive:
                 return current, root, project, str(revision)
+            if current:
+                self._sessions.pop(key, None)
+                for job, owner in list(self._job_sessions.items()):
+                    if owner == key:
+                        self._job_sessions.pop(job, None)
+                shutil.rmtree(current["stage"], ignore_errors=True)
             stage = self._stage_project(root, project, str(revision), allowed_roots)
             command, cwd = self._command()
             process = _ConcatMCPProcess(command, cwd=cwd, roots=allowed_roots)
@@ -472,6 +478,10 @@ class NativeConcatMCPProvider:
         session_key = self._job_sessions.get(job_key) if job_key else None
         if session_key:
             session = self._sessions.get(session_key)
+            if session is None or not session["process"].alive:
+                raise NativeConcatUnavailable(
+                    "The original Concat job-owner process exited; this job cannot be recovered."
+                )
         native_args = dict(args)
         if session is None:
             if not args.get("path"):
