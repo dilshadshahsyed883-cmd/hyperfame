@@ -490,7 +490,7 @@ def render_native_project(
         "keyframes": "native-interpolation",
         "warnings": unsupported,
     }
-    manifest = output.with_name(output.stem + ".render_manifest.json")
+    manifest = output.parent / "render_manifest.json"
     manifest.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if progress:
         progress({"stage": "Native FFmpeg · Complete", "done": duration, "total": duration, **result})
