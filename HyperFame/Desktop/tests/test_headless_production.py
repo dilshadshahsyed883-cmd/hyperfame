@@ -1035,3 +1035,77 @@ def test_original_upstream_sfx_files_are_integrity_checked_and_prepared(tmp_path
         })
         assert Path(restored["path"]).is_file()
         assert restored["sha256"] == expected_sha256
+
+
+def test_bulk_color_grade_mcp_apply_validate_and_reset(tmp_path):
+    root = make_project(tmp_path)
+    service = HeadlessProductionService()
+    _, project = load_project(root)
+    track_id = project["timeline"]["tracks"][0]["track_id"]
+    revision = project_revision(project)
+    add_ops = [{"action": "clip_add", "assetId": "asset-video-1",
+                "trackId": track_id, "start": 0, "duration": 5}]
+    add_dry = service.invoke("batch_edit", {
+        "path": str(root), "expectedRevision": revision, "operations": add_ops,
+    })
+    added = service.invoke("batch_edit", {
+        "path": str(root), "expectedRevision": revision, "dryRun": False,
+        "expectedCandidateRevision": add_dry["candidateRevision"], "operations": add_ops,
+    })
+    _, project = load_project(root)
+    clip_id = project["timeline"]["clips"][0]["clip_id"]
+    grade_ops = [{
+        "action": "bulk_color_grade", "mode": "apply", "clipIds": [clip_id],
+        "settings": {
+            "temperature": 5600, "tint": 8, "saturation": 18,
+            "exposure": 0.5, "brightness": 5, "contrast": 12,
+            "highlights": -20, "shadows": 15, "whites": 4, "blacks": -5,
+            "sharpen": 10, "fade": 2, "vignette": 15,
+            "lift": 0.1, "gamma": -0.05, "gain": 0.08,
+            "luma.0.x": 0, "luma.0.y": 0,
+            "luma.1.x": 1, "luma.1.y": 1,
+        },
+    }]
+    dry = service.invoke("batch_edit", {
+        "path": str(root), "expectedRevision": added["revision"],
+        "operations": grade_ops,
+    })
+    assert dry["dryRun"] is True
+    committed = service.invoke("batch_edit", {
+        "path": str(root), "expectedRevision": added["revision"], "dryRun": False,
+        "expectedCandidateRevision": dry["candidateRevision"], "operations": grade_ops,
+    })
+    _, graded = load_project(root)
+    clip = graded["timeline"]["clips"][0]
+    native_effects = clip["properties"]["concat_native_clip"]["videoEffects"]
+    assert native_effects[0]["id"] == "concat.adjust"
+    assert native_effects[0]["params"]["temperature"] == 5600
+    assert native_effects[0]["params"]["luma.1.y"] == 1
+    assert clip["properties"]["videoEffects"] == native_effects
+    assert project_revision(graded) == committed["revision"]
+
+    invalid_ops = [{
+        "action": "bulk_color_grade", "mode": "apply", "clipIds": [clip_id],
+        "settings": {"temperature": 12000},
+    }]
+    with pytest.raises(HeadlessProductionError, match="at most 11000"):
+        service.invoke("batch_edit", {
+            "path": str(root), "expectedRevision": committed["revision"],
+            "operations": invalid_ops,
+        })
+    _, unchanged = load_project(root)
+    assert project_revision(unchanged) == committed["revision"]
+
+    reset_ops = [{"action": "bulk_color_grade", "mode": "reset", "clipIds": [clip_id]}]
+    reset_dry = service.invoke("batch_edit", {
+        "path": str(root), "expectedRevision": committed["revision"],
+        "operations": reset_ops,
+    })
+    service.invoke("batch_edit", {
+        "path": str(root), "expectedRevision": committed["revision"], "dryRun": False,
+        "expectedCandidateRevision": reset_dry["candidateRevision"], "operations": reset_ops,
+    })
+    _, reset_project = load_project(root)
+    reset_clip = reset_project["timeline"]["clips"][0]
+    assert reset_clip["properties"]["concat_native_clip"]["videoEffects"] == []
+    assert reset_clip["properties"]["videoEffects"] == []
