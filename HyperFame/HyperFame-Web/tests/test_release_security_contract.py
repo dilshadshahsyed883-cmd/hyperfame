@@ -11,7 +11,7 @@ class LocalAdminManualReleaseTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.helper = (ROOT / "deploy/guarded-release.sh").read_text()
-        cls.workflow = (ROOT.parent / ".github/workflows/hyperfame-web-deploy.yml").read_text()
+        cls.workflow = (ROOT.parents[1] / ".github/workflows/hyperfame-web-deploy.yml").read_text()
         cls.admin = (ROOT / "app/modules/admin/routes.py").read_text()
         cls.auth = (ROOT / "app/modules/admin/security.py").read_text()
         cls.bootstrap = (ROOT / "deploy/init-local-admin.py").read_text()
@@ -86,7 +86,7 @@ class LocalAdminManualReleaseTests(unittest.TestCase):
             'verify_web_release "$WORK/source" "$SHA" "$REMOTE"',
             'checkout --quiet --detach "$SHA"',
             '[[ "$approved_tree" == "$main_tree" ]]',
-            ':(glob)HyperFame/.github/workflows/hyperfame-web-*.yml',
+            ':(glob).github/workflows/hyperfame-web-*.yml',
             'git -C "$WORK/source" rev-parse HEAD',
             "HYPERFAME_SQLITE_BACKUP=PASS",
             "deploy/init-local-admin.py",
@@ -136,7 +136,7 @@ class LocalAdminManualReleaseTests(unittest.TestCase):
             git("config", "user.name", "Release tests")
             git("config", "user.email", "release@example.invalid")
             commit("HyperFame/HyperFame-Web/app.py", "original")
-            approved = commit("HyperFame/.github/workflows/hyperfame-web-foundation-ci.yml", "original")
+            approved = commit(".github/workflows/hyperfame-web-foundation-ci.yml", "original")
             self.assertEqual(verify(approved, approved).returncode, 0)
             gpu = commit("cloud_render/worker.py", "gpu only")
             exe = commit("upstream/editor.rs", "desktop only")
@@ -154,7 +154,7 @@ class LocalAdminManualReleaseTests(unittest.TestCase):
             self.assertEqual(verify(approved, merged).returncode, 0)
             self.assertNotEqual(verify("0" * 40, merged).returncode, 0)
 
-            workflow = commit("HyperFame/.github/workflows/hyperfame-web-foundation-ci.yml", "changed")
+            workflow = commit(".github/workflows/hyperfame-web-foundation-ci.yml", "changed")
             result = verify(approved, workflow)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Web workflow changed", result.stderr)
@@ -180,7 +180,7 @@ class ExactMainCIGateTests(unittest.TestCase):
         repository="dilshadshahsyed883-cmd/hyperfame"
         for workflow in ["hyperfame-web-foundation-ci.yml","hyperfame-web-admin-security-ci.yml"]:
             run={"head_sha":sha,"head_branch":"main","event":"push","status":"completed",
-                 "conclusion":"success","path":"HyperFame/.github/workflows/"+workflow,
+                 "conclusion":"success","path":".github/workflows/"+workflow,
                  "repository":{"full_name":repository},"head_repository":{"full_name":repository}}
             def verify(payload):
                 return verifier.verified(payload,sha,workflow)
