@@ -188,6 +188,7 @@ class BrowserPreviewPanel(QWidget):
             self.time_label.setText("00:00 / 00:00")
             self._set_native_controls_enabled(False)
             return
+        self._set_selected_clip(None)
         self.refresh_preview()
 
     def _set_native_controls_enabled(self, enabled: bool) -> None:
@@ -307,6 +308,7 @@ class BrowserPreviewPanel(QWidget):
             self.server.stop()
             self._active_mode = "hyperframes"
             self._set_native_controls_enabled(False)
+            self._set_selected_clip(None)
             self.status.setText("Starting official HyperFrames preview…")
             self._page.set_allowed_url(None)
             self._view.setHtml(
