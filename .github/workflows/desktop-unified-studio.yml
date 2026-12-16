@@ -58,8 +58,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: false
-      - name: Initialize original Scene Builder source
-        run: git submodule update --init Source/Scene-Builder
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
