@@ -54,6 +54,86 @@ def _asset_file(root: Path, asset: dict[str, Any]) -> Path | None:
     return None
 
 
+def _preview_keyframes(properties: dict[str, Any], duration: float) -> list[dict[str, Any]]:
+    """Normalize both native MCP keyframe maps and legacy timeline keyframe lists.
+
+    Headless bulk edits store per-property rows with normalized at values;
+    older timeline JSON stores a flat list with absolute time values.
+    """
+    raw = properties.get("keys")
+    if raw is None:
+        raw = properties.get("keyframes")
+    if raw is None:
+        native = properties.get("concat_native_clip", {})
+        raw = native.get("keys") if isinstance(native, dict) else None
+
+    aliases = {
+        "scale": ("scale_x", "scale_y"),
+        "scaleX": ("scale_x",),
+        "scaleY": ("scale_y",),
+        "offsetX": ("position_x",),
+        "offsetY": ("position_y",),
+        "x": ("position_x",),
+        "y": ("position_y",),
+        "position_x": ("position_x",),
+        "position_y": ("position_y",),
+        "rotation": ("rotation",),
+        "opacity": ("opacity",),
+        "volume": ("volume",),
+    }
+    ease_map = {
+        (0.0, 0.0, 1.0, 1.0): "linear",
+        (0.42, 0.0, 1.0, 1.0): "ease-in",
+        (0.0, 0.0, 0.58, 1.0): "ease-out",
+        (0.42, 0.0, 0.58, 1.0): "ease-in-out",
+    }
+    rows: list[tuple[str | None, Any]] = []
+    if isinstance(raw, dict):
+        for property_name, values in raw.items():
+            if isinstance(values, list):
+                rows.extend((str(property_name), value) for value in values)
+    elif isinstance(raw, list):
+        rows.extend((None, value) for value in raw)
+    else:
+        return []
+
+    normalized: list[dict[str, Any]] = []
+    for mapped_property, item in rows:
+        if not isinstance(item, dict):
+            continue
+        property_name = str(item.get("property") or mapped_property or "")
+        targets = aliases.get(property_name, (property_name,))
+        try:
+            if "time" in item:
+                at = float(item["time"])
+            elif "at" in item:
+                at = float(item["at"]) * max(0.0, float(duration))
+            else:
+                continue
+            value = float(item.get("value"))
+        except (TypeError, ValueError):
+            continue
+        interpolation = item.get("interpolation")
+        if interpolation not in {"linear", "hold", "ease-in", "ease-out", "ease-in-out"}:
+            ease = item.get("ease")
+            try:
+                ease_key = tuple(round(float(part), 6) for part in ease)
+            except (TypeError, ValueError):
+                ease_key = ()
+            interpolation = ease_map.get(ease_key, "linear")
+        for target in targets:
+            normalized.append({
+                "time": at,
+                "property": target,
+                "value": value,
+                "interpolation": interpolation,
+            })
+    try:
+        return normalize_keyframes(normalized)
+    except ValueError:
+        return []
+
+
 def _native_preview_html(
     document: dict[str, Any], asset_urls: dict[str, str],
     start_seconds: float | None = None, end_seconds: float | None = None,
@@ -98,10 +178,25 @@ def _native_preview_html(
             continue
         track = tracks.get(clip.track_id)
         properties = clip.properties if isinstance(clip.properties, dict) else {}
-        try:
-            keyframes = normalize_keyframes(properties.get("keys", properties.get("keyframes", [])))
-        except ValueError:
-            keyframes = []
+        keyframes = _preview_keyframes(properties, float(clip.duration))
+        transform = properties.get("transform", {})
+        if not isinstance(transform, dict):
+            transform = {}
+        native_clip = properties.get("concat_native_clip", {})
+        if not isinstance(native_clip, dict):
+            native_clip = {}
+        base_properties = {
+            "offsetX": properties.get("offsetX", transform.get("x", native_clip.get("offsetX", 0.0))),
+            "offsetY": properties.get("offsetY", transform.get("y", native_clip.get("offsetY", 0.0))),
+            "rotation": properties.get("rotation", transform.get("rotation", native_clip.get("rotation", 0.0))),
+            "scale": properties.get("scale", transform.get("scale", native_clip.get("scale", 1.0))),
+            "scaleX": properties.get("scaleX", transform.get("scaleX", 1.0)),
+            "scaleY": properties.get("scaleY", transform.get("scaleY", 1.0)),
+        }
+        base_properties = {
+            key: value for key, value in base_properties.items()
+            if isinstance(value, (str, int, float)) and not isinstance(value, bool)
+        }
         native_text = properties.get("text")
         text_style = dict(native_text) if isinstance(native_text, dict) else None
         if text_style:
@@ -135,9 +230,9 @@ def _native_preview_html(
             "muted": bool(track.muted) if track else False,
             "order": int(track.order) if track else 0,
             "properties": {
+                **base_properties,
                 **{
                     key: properties[key] for key in (
-                        "offsetX", "offsetY", "rotation", "scale", "scaleX", "scaleY",
                         "background", "fontSize", "fontFamily", "color", "textAlign"
                     ) if key in properties and isinstance(properties[key], (str, int, float))
                 },
