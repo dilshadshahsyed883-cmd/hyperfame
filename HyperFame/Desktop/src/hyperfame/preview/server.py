@@ -54,11 +54,14 @@ def _asset_file(root: Path, asset: dict[str, Any]) -> Path | None:
     return None
 
 
-def _preview_keyframes(properties: dict[str, Any], duration: float) -> list[dict[str, Any]]:
-    """Normalize both native MCP keyframe maps and legacy timeline keyframe lists.
+def _preview_keyframes(
+    properties: dict[str, Any], duration: float, clip_start: float = 0.0,
+) -> list[dict[str, Any]]:
+    """Normalize native MCP keys and legacy absolute-time timeline keyframes.
 
-    Headless bulk edits store per-property rows with normalized at values;
-    older timeline JSON stores a flat list with absolute time values.
+    Headless bulk edits store per-property rows with normalized ``at`` values;
+    older timeline JSON stores flat ``time`` values on the project playhead.
+    Convert those absolute times into the clip-local clock used by the player.
     """
     raw = properties.get("keys")
     if raw is None:
@@ -69,8 +72,13 @@ def _preview_keyframes(properties: dict[str, Any], duration: float) -> list[dict
 
     aliases = {
         "scale": ("scale_x", "scale_y"),
+        "zoom": ("scale_x", "scale_y"),
         "scaleX": ("scale_x",),
         "scaleY": ("scale_y",),
+        "scale_x": ("scale_x",),
+        "scale_y": ("scale_y",),
+        "positionX": ("position_x",),
+        "positionY": ("position_y",),
         "offsetX": ("position_x",),
         "offsetY": ("position_y",),
         "x": ("position_x",),
@@ -105,12 +113,17 @@ def _preview_keyframes(properties: dict[str, Any], duration: float) -> list[dict
         targets = aliases.get(property_name, (property_name,))
         try:
             if "time" in item:
-                at = float(item["time"])
+                at = float(item["time"]) - max(0.0, float(clip_start))
             elif "at" in item:
                 at = float(item["at"]) * max(0.0, float(duration))
             else:
                 continue
             value = float(item.get("value"))
+            if not math.isfinite(at) or not math.isfinite(value):
+                continue
+            if "time" in item:
+                # Keep the last pre-clip value as the clip's initial state.
+                at = max(0.0, at)
         except (TypeError, ValueError):
             continue
         interpolation = item.get("interpolation")
@@ -128,8 +141,15 @@ def _preview_keyframes(properties: dict[str, Any], duration: float) -> list[dict
                 "value": value,
                 "interpolation": interpolation,
             })
+    # Multiple legacy keyframes before a clip all collapse to local time zero.
+    # Keep the last value for each property/time pair so the clip starts from the
+    # most recent pre-roll state instead of whichever row happened to come first.
+    deduplicated: dict[tuple[str, float], dict[str, Any]] = {}
+    for frame in normalized:
+        key = (str(frame["property"]), round(float(frame["time"]), 6))
+        deduplicated[key] = frame
     try:
-        return normalize_keyframes(normalized)
+        return normalize_keyframes(list(deduplicated.values()))
     except ValueError:
         return []
 
@@ -197,7 +217,7 @@ def _native_preview_html(
             missing.append(clip.label or asset_info.get("filename") or clip.asset_id)
             continue
         track = tracks.get(clip.track_id)
-        keyframes = _preview_keyframes(properties, float(clip.duration))
+        keyframes = _preview_keyframes(properties, float(clip.duration), float(clip.start))
         transform = properties.get("transform", {})
         if not isinstance(transform, dict):
             transform = {}
@@ -394,6 +414,7 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
  const playButton=document.getElementById('play'), seek=document.getElementById('seek'), clock=document.getElementById('clock');
  const duration=Math.max(0,data.duration||0); const rawStart=Number(data.start), rawEnd=Number(data.end); const rangeStart=Math.max(0,Math.min(duration,Number.isFinite(rawStart)?rawStart:0)); const rangeEnd=Math.max(rangeStart,Math.min(duration,Number.isFinite(rawEnd)?rawEnd:duration)); const rangeDuration=rangeEnd-rangeStart; let current=rangeStart, playing=false, last=0, raf=0;
  const media=[];
+ const mediaErrors=new Map();
  const canvas=data.canvas||{width:1920,height:1080,background:'#050608'};
  const canvasWidth=Math.max(1,Number(canvas.width)||1920),canvasHeight=Math.max(1,Number(canvas.height)||1080);
  stage.style.aspectRatio=canvasWidth+' / '+canvasHeight;
@@ -498,7 +519,12 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
      stage.appendChild(el);
    }
    if(scene.kind==='audio')document.body.appendChild(el);
-   return {scene,el};
+   const item={scene,el,playPending:false,playFailed:false};
+   if(scene.kind==='audio'||scene.kind==='video'){
+     el.addEventListener('error',()=>reportMediaError(scene,'failed to load the media file. Check that the source exists and uses a supported format.'));
+     el.addEventListener('loadedmetadata',()=>clearMediaError(scene));
+   }
+   return item;
  }
  for(const scene of data.scenes||[])media.push(makeScene(scene));
  const visualCount=media.filter(item=>['video','image','text','overlay'].includes(item.scene.kind)).length;
@@ -511,7 +537,38 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
  if(data.missing&&data.missing.length)notices.push('Missing media: '+data.missing.join(', '));
  if(data.colorGradePending)notices.push('Some Adjust/LUT colour effects are not reproduced by the native preview; use the HyperFrames/GPU render for final effect parity.');
  if(data.unsupportedTransitions&&data.unsupportedTransitions.length)notices.push('Preview does not yet reproduce these transitions: '+data.unsupportedTransitions.join(', '));
- document.getElementById('status').textContent=notices.length?notices.join('  •  '):'Native composition preview · '+canvasWidth+' × '+canvasHeight;
+ const statusElement=document.getElementById('status');
+ function refreshStatus(){
+   const messages=[...notices,...Array.from(mediaErrors.values())];
+   statusElement.textContent=messages.length?messages.join('  •  '):'Native composition preview · '+canvasWidth+' × '+canvasHeight;
+ }
+ function reportMediaError(scene,message){
+   const label=String(scene.asset_name||scene.label||scene.kind||'Media');
+   mediaErrors.set(scene.id,String(scene.kind||'Media')+' "'+label+'": '+String(message));
+   refreshStatus();
+ }
+ function clearMediaError(scene){
+   if(mediaErrors.delete(scene.id))refreshStatus();
+ }
+ function requestMediaPlay(item){
+   if(item.playPending||item.playFailed||!item.el.paused)return;
+   item.playPending=true;
+   let result;
+   try{result=item.el.play();}
+   catch(error){
+     item.playPending=false;item.playFailed=true;
+     const reason=error&&error.name==='NotAllowedError'?'playback was blocked by Chromium autoplay policy.':(error&&error.message?error.message:'media playback failed.');
+     reportMediaError(item.scene,reason);return;
+   }
+   if(result&&typeof result.then==='function'){
+     result.then(()=>{item.playPending=false;clearMediaError(item.scene);}).catch(error=>{
+       item.playPending=false;item.playFailed=true;
+       const reason=error&&error.name==='NotAllowedError'?'playback was blocked by Chromium autoplay policy.':(error&&error.message?error.message:'media playback failed.');
+       reportMediaError(item.scene,reason);
+     });
+   }else item.playPending=false;
+ }
+ refreshStatus();
  let selectedClip=null;
  function update(t){
    current=Math.max(0,Math.min(duration,t));seek.value=rangeDuration?String(Math.round((current-rangeStart)/rangeDuration*1000)):'0';
@@ -536,7 +593,8 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
          e.playbackRate=Math.max(.1,Math.min(8,safeNumber(s.rate,1)));
          e.muted=!!s.muted;
          e.volume=Math.max(0,Math.min(1,animatedValue(s,'volume',localTime,s.volume)));
-         if(playing&&e.paused&&!e.muted)e.play().catch(()=>{});else if((!playing||e.muted)&&!e.paused)e.pause();
+         if(playing&&!e.muted)requestMediaPlay(item);
+         else if((!playing||e.muted)&&!e.paused)e.pause();
        }else if(!e.paused)e.pause();
        continue;
      }
@@ -588,16 +646,23 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
        if(active){
          const target=s.source_in+(current-s.start)*s.rate;
          if(e.readyState>=1&&Math.abs((e.currentTime||0)-target)>.2)e.currentTime=target;
-         if(playing&&e.paused&&!e.muted)e.play().catch(()=>{});else if((!playing||e.muted)&&!e.paused)e.pause();
+         if(playing)requestMediaPlay(item);
+         else if(!e.paused)e.pause();
        }else if(!e.paused)e.pause();
      }
    }
  }
  function frame(now){if(!playing)return;if(last)current+=(now-last)/1000;last=now;if(current>=rangeEnd){current=rangeEnd;playing=false;playButton.textContent='Play';last=0;}update(current);if(playing)raf=requestAnimationFrame(frame);}
- function setPlaying(value){playing=!!value&&rangeDuration>0;if(playing){last=0;playButton.textContent='Pause';update(current);raf=requestAnimationFrame(frame);}else{cancelAnimationFrame(raf);last=0;playButton.textContent='Play';update(current);}}
+ function setPlaying(value){
+   const next=!!value&&rangeDuration>0;
+   if(next&&!playing)for(const item of media)item.playFailed=false;
+   playing=next;
+   if(playing){last=0;playButton.textContent='Pause';update(current);raf=requestAnimationFrame(frame);}
+   else{cancelAnimationFrame(raf);last=0;playButton.textContent='Play';update(current);}
+ }
  playButton.addEventListener('click',()=>setPlaying(!playing));
  seek.addEventListener('input',()=>{setPlaying(false);update(rangeStart+rangeDuration*(Number(seek.value)/1000));});
- window.hyperfamePreview={play:()=>setPlaying(true),pause:()=>setPlaying(false),seek:t=>{setPlaying(false);update(rangeStart+(Number(t)||0));},state:()=>({current,duration,start:rangeStart,end:rangeEnd,playing,selectedClip})};
+ window.hyperfamePreview={play:()=>setPlaying(true),pause:()=>setPlaying(false),seek:t=>{setPlaying(false);update(rangeStart+(Number(t)||0));},state:()=>({current,duration,start:rangeStart,end:rangeEnd,playing,selectedClip,mediaErrors:Array.from(mediaErrors.values())})};
  update(rangeStart);
 })();
 </script></body></html>"""
