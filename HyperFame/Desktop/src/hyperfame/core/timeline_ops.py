@@ -6,6 +6,7 @@ from copy import deepcopy
 from math import isfinite
 import uuid
 
+from hyperfame.core.keyframes import evaluate_keyframes, normalize_keyframes
 from hyperfame.core.timeline import (
     TimelineClip,
     TimelineDocument,
@@ -126,6 +127,61 @@ def split_clip(
     second.duration = second_duration
     second.source_in = original.source_in + first_duration * original.playback_rate
     second.label = f"{original.label} (2)" if original.label else ""
+
+    # Rebase local-time animation on the second half so a split does not reset
+    # motion, opacity or audio automation to the beginning of the original clip.
+    for key in ("keyframes", "keys"):
+        raw = (original.properties or {}).get(key)
+        if raw is None:
+            continue
+        if isinstance(raw, dict):
+            rows = []
+            for property_name, values in raw.items():
+                if isinstance(values, list):
+                    rows.extend(
+                        {**item, "property": item.get("property", property_name)}
+                        for item in values if isinstance(item, dict)
+                    )
+        elif isinstance(raw, list):
+            rows = raw
+        else:
+            continue
+        try:
+            frames = normalize_keyframes(rows)
+        except ValueError:
+            continue
+        split_local = first_duration
+        properties = sorted({frame["property"] for frame in frames})
+        first_half = [
+            dict(frame) for frame in frames
+            if float(frame["time"]) <= split_local + 0.000001
+        ]
+        second_half = []
+        for property_name in properties:
+            previous = [
+                frame for frame in frames
+                if frame["property"] == property_name
+                and float(frame["time"]) <= split_local + 0.000001
+            ]
+            interpolation = previous[-1]["interpolation"] if previous else "linear"
+            value = evaluate_keyframes(frames, property_name, split_local)
+            second_half.append({
+                "time": 0.0,
+                "property": property_name,
+                "value": value,
+                "interpolation": interpolation,
+            })
+        second_half.extend(
+            {
+                **frame,
+                "time": round(float(frame["time"]) - split_local, 6),
+            }
+            for frame in frames
+            if float(frame["time"]) > split_local + 0.000001
+        )
+        original.properties[key] = normalize_keyframes(first_half)
+        second.properties[key] = normalize_keyframes(second_half)
+
     original.duration = first_duration
     timeline.clips.append(second)
     _refresh_duration(timeline)
