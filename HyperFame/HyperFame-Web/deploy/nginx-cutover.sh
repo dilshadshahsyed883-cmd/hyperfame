@@ -221,23 +221,7 @@ refresh)
   chmod 0700 "$WORK"
   cp -p -- "$AVAILABLE" "$WORK/previous.conf"
   cp -p -- "$MARKER" "$WORK/previous.marker"
-  python3 - "$TEMPLATE" "$WORK/next.conf" "$CERT" "$KEY" <<'PY'
-from pathlib import Path
-import sys
-source, target, cert, key = map(Path, sys.argv[1:])
-text = source.read_text()
-assert text.count('__HYPERFAME_TLS_FULLCHAIN__') == 1
-assert text.count('__HYPERFAME_TLS_PRIVKEY__') == 1
-for entry in (cert, key):
-    if any(ch in str(entry) for ch in ' ;{}$"\\\t\r\n'):
-        raise SystemExit('Unsafe TLS path')
-text = text.replace('__HYPERFAME_TLS_FULLCHAIN__', str(cert))
-text = text.replace('__HYPERFAME_TLS_PRIVKEY__', str(key))
-target.write_text(text)
-PY
-  chown root:root "$WORK/next.conf"
-  chmod 0644 "$WORK/next.conf"
-  UPDATED=1
+  UPDATED=0
   cleanup_refresh() {
     local exit_code=$?
     trap - EXIT
@@ -257,6 +241,23 @@ PY
     exit "$exit_code"
   }
   trap cleanup_refresh EXIT
+  python3 - "$TEMPLATE" "$WORK/next.conf" "$CERT" "$KEY" <<'PY'
+from pathlib import Path
+import sys
+source, target, cert, key = map(Path, sys.argv[1:])
+text = source.read_text()
+assert text.count('__HYPERFAME_TLS_FULLCHAIN__') == 1
+assert text.count('__HYPERFAME_TLS_PRIVKEY__') == 1
+for entry in (cert, key):
+    if any(ch in str(entry) for ch in ' ;{}$"\\\t\r\n'):
+        raise SystemExit('Unsafe TLS path')
+text = text.replace('__HYPERFAME_TLS_FULLCHAIN__', str(cert))
+text = text.replace('__HYPERFAME_TLS_PRIVKEY__', str(key))
+target.write_text(text)
+PY
+  chown root:root "$WORK/next.conf"
+  chmod 0644 "$WORK/next.conf"
+  UPDATED=1
   mv -f -- "$WORK/next.conf" "$AVAILABLE"
   nginx_valid || fail "NGINX_CONFIG_TEST_FAILED"
   systemctl reload nginx || fail "NGINX_RELOAD_FAILED"
