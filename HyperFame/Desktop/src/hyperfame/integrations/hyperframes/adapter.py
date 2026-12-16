@@ -89,13 +89,14 @@ class HyperFramesAdapter:
                 raise HyperFramesUnavailable("Node.js is required to run the upstream HyperFrames CLI.")
             return [node, executable, *values]
         if suffix in {".cmd", ".bat"}:
-            # cmd.exe is required for Windows npm shims. Reject shell metacharacters
-            # rather than allowing user-selected paths to become command syntax.
-            if any(any(char in value for char in "&|<>^%!\r\n") for value in values):
-                raise ValueError("The selected path contains characters unsupported by the Windows CLI shim.")
-            command_line = subprocess.list2cmdline([executable, *values])
+            # Execute Windows npm shims through CALL. Passing a pre-quoted command
+            # string to cmd.exe /s /c double-quotes the shim path and causes cmd.exe
+            # to treat the quotes as part of the executable name on paths with spaces.
+            # Keep argv separate so subprocess performs Windows argument quoting.
+            if any(any(char in value for char in '&|<>^%!"\\r\\n') for value in [executable, *values]):
+                raise ValueError("The CLI path or arguments contain characters unsupported by the Windows command shim.")
             shell = os.environ.get("COMSPEC", "cmd.exe")
-            return [shell, "/d", "/s", "/c", command_line]
+            return [shell, "/d", "/c", "call", executable, *values]
         return [executable, *values]
 
     @staticmethod
