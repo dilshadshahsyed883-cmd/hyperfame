@@ -2,6 +2,7 @@
 # HyperFame-only HTTPS routing. All mutations are EXPLICIT and manual.
 #   audit
 #   activate <verified-integration-SHA> <fullchain.pem> <privkey.pem>
+#   refresh <new-main-SHA> <fullchain.pem> <privkey.pem> (existing managed site)
 #   rollback <same-verified-integration-SHA>
 # Never modifies Scene/VPS1 config or reloads HyperFame/Scene services.
 set -Eeuo pipefail
@@ -39,12 +40,20 @@ private_admin_page() {
       --resolve "$HOST:443:127.0.0.1" "https://$HOST/auth/login" 2>/dev/null || true)"
   [[ "$code" == 200 ]]
 }
+same_origin_frame_policy() {
+  local policy
+  policy="$(curl -sS -D - -o /dev/null --max-time 8 \
+      --resolve "$HOST:443:127.0.0.1" "https://$HOST/concat-uploader/upload-engine" 2>/dev/null |
+      tr -d '\r' | awk 'tolower($1) == "x-frame-options:" {print toupper($2); exit}')"
+  [[ "$policy" == "SAMEORIGIN" ]]
+}
 wait_for_https() {
   local attempt
   # Nginx reloads are graceful; old workers can briefly serve the previous
-  # default certificate. Retry the SNI + application checks before rollback.
+  # default certificate. Retry SNI, app auth, login and same-origin iframe
+  # policy checks before rollback.
   for attempt in {1..15}; do
-    if site_reachable && anonymous_denied && private_admin_page; then
+    if site_reachable && anonymous_denied && private_admin_page && same_origin_frame_policy; then
       return 0
     fi
     sleep 1
@@ -188,6 +197,87 @@ PY
   echo "EXISTING_SCENE_SITE=UNCHANGED_HTTP_STATUS"
   echo "OTHER_VPS_SERVICES=NOT_TOUCHED"
   ;;
+refresh)
+  [[ "$EUID" -eq 0 ]] || fail "ROOT_REQUIRED"
+  command -v openssl >/dev/null || fail "OPENSSL_MISSING"
+  nginx_valid || fail "CURRENT_NGINX_INVALID"
+  readiness
+  validate_certificate
+  [[ -f "$MARKER" && ! -L "$MARKER" ]] || fail "NO_MANAGED_ROUTE_MARKER"
+  [[ -f "$AVAILABLE" && ! -L "$AVAILABLE" && -L "$ENABLED" ]] ||
+      fail "ROUTE_NOT_MANAGED_BY_THIS_TOOL"
+  [[ "$(readlink "$ENABLED")" == "$AVAILABLE" ]] ||
+      fail "UNEXPECTED_NGINX_LINK_TARGET"
+  read -r ACTIVE_SHA OLD_DIGEST < "$MARKER"
+  [[ "$ACTIVE_SHA" =~ ^[a-f0-9]{40}$ ]] || fail "INVALID_MANAGED_SHA"
+  [[ "$(sha256sum "$AVAILABLE" | cut -d' ' -f1)" == "$OLD_DIGEST" ]] ||
+      fail "NGINX_CONFIG_DRIFT_REVIEW_REQUIRED"
+  BEFORE="$(status_code 'https://app.scenebuilder.online/')"
+  [[ "$BEFORE" =~ ^[1-5][0-9][0-9]$ && "$BEFORE" != 000 ]] ||
+      fail "EXISTING_SITE_BASELINE_UNAVAILABLE"
+  TEMPLATE="$CURRENT/deploy/nginx-site.example.conf"
+  [[ -f "$TEMPLATE" && ! -L "$TEMPLATE" ]] || fail "RELEASE_NGINX_TEMPLATE_MISSING"
+  WORK="$(mktemp -d /etc/hyperfame-web/.nginx-refresh.XXXXXXXX)"
+  chown root:root "$WORK"
+  chmod 0700 "$WORK"
+  cp -p -- "$AVAILABLE" "$WORK/previous.conf"
+  cp -p -- "$MARKER" "$WORK/previous.marker"
+  UPDATED=0
+  cleanup_refresh() {
+    local exit_code=$?
+    trap - EXIT
+    if (( exit_code != 0 && UPDATED == 1 )); then
+      echo "HYPERFAME_NGINX_REFRESH_ROLLBACK=STARTED" >&2
+      cp -p -- "$WORK/previous.conf" "$WORK/restore.conf"
+      mv -f -- "$WORK/restore.conf" "$AVAILABLE"
+      cp -p -- "$WORK/previous.marker" "$WORK/restore.marker"
+      mv -f -- "$WORK/restore.marker" "$MARKER"
+      if nginx_valid; then
+        systemctl reload nginx || echo "HYPERFAME_NGINX_RECOVERY_REQUIRES_OPERATOR=YES" >&2
+      else
+        echo "HYPERFAME_NGINX_RECOVERY_REQUIRES_OPERATOR=YES" >&2
+      fi
+    fi
+    rm -rf -- "$WORK"
+    exit "$exit_code"
+  }
+  trap cleanup_refresh EXIT
+  python3 - "$TEMPLATE" "$WORK/next.conf" "$CERT" "$KEY" <<'PY'
+from pathlib import Path
+import sys
+source, target, cert, key = map(Path, sys.argv[1:])
+text = source.read_text()
+assert text.count('__HYPERFAME_TLS_FULLCHAIN__') == 1
+assert text.count('__HYPERFAME_TLS_PRIVKEY__') == 1
+for entry in (cert, key):
+    if any(ch in str(entry) for ch in ' ;{}$"\\\t\r\n'):
+        raise SystemExit('Unsafe TLS path')
+text = text.replace('__HYPERFAME_TLS_FULLCHAIN__', str(cert))
+text = text.replace('__HYPERFAME_TLS_PRIVKEY__', str(key))
+target.write_text(text)
+PY
+  chown root:root "$WORK/next.conf"
+  chmod 0644 "$WORK/next.conf"
+  UPDATED=1
+  mv -f -- "$WORK/next.conf" "$AVAILABLE"
+  nginx_valid || fail "NGINX_CONFIG_TEST_FAILED"
+  systemctl reload nginx || fail "NGINX_RELOAD_FAILED"
+  wait_for_https || fail "HYPERFAME_HTTPS_HEALTH_FAILED"
+  AFTER="$(status_code 'https://app.scenebuilder.online/')"
+  [[ "$BEFORE" == "$AFTER" ]] || fail "EXISTING_SITE_HTTP_CHANGED"
+  NEW_DIGEST="$(sha256sum "$AVAILABLE" | cut -d' ' -f1)"
+  printf '%s %s\\n' "$SHA" "$NEW_DIGEST" > "$WORK/next.marker"
+  chmod 0600 "$WORK/next.marker"
+  chown root:root "$WORK/next.marker"
+  mv -f -- "$WORK/next.marker" "$MARKER"
+  UPDATED=0
+  echo "HYPERFAME_NGINX_TEMPLATE=REFRESHED"
+  echo "HYPERFAME_HTTPS_HEALTH=PASS"
+  echo "HYPERFAME_ANONYMOUS_DENIAL=PASS"
+  echo "HYPERFAME_UPLOADER_FRAME_POLICY=SAMEORIGIN"
+  echo "EXISTING_SCENE_SITE=UNCHANGED_HTTP_STATUS"
+  echo "OTHER_VPS_SERVICES=NOT_TOUCHED"
+  ;;
 rollback)
   [[ "$EUID" -eq 0 ]] || fail "ROOT_REQUIRED"
   [[ "$SHA" =~ ^[a-f0-9]{40}$ ]] || fail "EXACT_SHA_REQUIRED"
@@ -211,5 +301,5 @@ rollback)
   echo "HYPERFAME_NGINX_ROUTE=REMOVED"
   echo "OTHER_NGINX_SITES=NOT_MODIFIED"
   ;;
-*) fail "USE_audit_activate_or_rollback" ;;
+*) fail "USE_audit_activate_refresh_or_rollback" ;;
 esac
