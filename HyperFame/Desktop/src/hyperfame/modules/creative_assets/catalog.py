@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+from functools import lru_cache
 import re
 import subprocess
 from pathlib import Path
@@ -304,6 +305,7 @@ def build_catalogue() -> dict[str, Any]:
     }
 
 
+@lru_cache(maxsize=256)
 def resolve_gpu_font_family(family: str) -> str | None:
     """Resolve only documented bundled faces and upstream aliases.
 
@@ -412,5 +414,7 @@ def build_asset_manifest() -> dict[str, Any]:
         "source_repository": SOURCE_REPOSITORY,
         "source_revision": catalogue["source_revision"],
         "counts": catalogue["counts"],
+        "font_aliases": catalogue["font_aliases"],
+        "default_font_family": catalogue["default_font_family"],
         "records": records,
     }
