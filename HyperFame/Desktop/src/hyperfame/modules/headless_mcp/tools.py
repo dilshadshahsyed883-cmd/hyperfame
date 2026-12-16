@@ -313,11 +313,48 @@ def _handler(name: str, services: HeadlessServices, registry: ToolRegistry) -> C
             if name == "project_summary":
                 return services.projects.summary(args["path"], args.get("groupOffset", 0), args.get("groupLimit", 50))
             if name == "editing_capabilities":
+                registered = set(registry.tools)
+                timeline_requirements = {
+                    "timeline_read", "timeline_validate", "batch_edit", "clip_add",
+                    "clip_update", "clips_remove", "clip_transform", "keyframe_set",
+                }
+                timeline_editing = timeline_requirements.issubset(registered)
                 return {
-                    "schemaVersion": 1, "mode": "headless",
+                    "schemaVersion": 2,
+                    "mode": "headless",
                     "implementedTools": list(registry.tools),
-                    "domains": {"project": True, "filesystem": True, "media": True, "mediaInventory": True, "timelineEditing": False, "guiSelection": False, "compoundGroups": False},
-                    "unsupported": ["PySide6 GUI state", "Live/Window backend", "timeline mutation and rendering tools assigned to other agents"],
+                    "domains": {
+                        "project": True,
+                        "filesystem": True,
+                        "media": True,
+                        "mediaInventory": True,
+                        "timelineEditing": timeline_editing,
+                        "bulkEditing": "batch_edit" in registered,
+                        "guiSelection": False,
+                        "compoundGroups": False,
+                    },
+                    "bulkOperations": {
+                        "targeting": ["clipIds", "target.kind", "target.trackId", "target.start", "target.end"],
+                        "headlessSelection": False,
+                        "atomicCommit": True,
+                        "actions": {
+                            "bulk_animation": {
+                                "modes": ["apply", "in_out", "remove"],
+                                "basicPresetIndexes": [6, 7, 8, 37, 38, 39, 40, 41, 42, 43, 44],
+                                "providerModes": ["random", "favorites", "canvas_random", "canvas_favorites", "smart_apply", "smart_random", "smart_favorites", "unified", "unified_random", "unified_favorites", "unified_remove"],
+                            },
+                            "bulk_transition": {"modes": ["apply", "remove"], "providerModes": ["random", "favorites"]},
+                            "bulk_effects": {"modes": ["apply", "remove", "remove_preset"], "providerModes": ["random", "favorites", "particle", "remove_particles"]},
+                            "bulk_adjustment": {"modes": ["set", "canvas", "fit", "fill"]},
+                            "bulk_canvas": {"modes": ["apply", "remove"]},
+                        },
+                    },
+                    "unsupported": [
+                        "PySide6 GUI state",
+                        "Live/Window backend",
+                        "GUI selection, playback, drag and modal-dialog state",
+                        "Pixel-level rendering verification for metadata-only canvas and effect requests",
+                    ],
                 }
             if name == "editor_readiness":
                 return {
