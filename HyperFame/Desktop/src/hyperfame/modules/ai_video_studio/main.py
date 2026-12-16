@@ -692,10 +692,14 @@ class MainWindow(QMainWindow):
         self.cancel_transcript_retry_button.setEnabled(False)
 
     def on_transcript_recovery_failed(self, error):
-        self.transcript_recovery_status.setText("Transcript recovery failed · " + str(error))
+        cancelled = "cancel" in str(error).casefold()
+        self.transcript_recovery_status.setText(
+            "Transcript recovery cancelled." if cancelled else "Transcript recovery failed · " + str(error)
+        )
         self.retry_transcripts_button.setEnabled(True)
         self.cancel_transcript_retry_button.setEnabled(False)
-        QMessageBox.warning(self, "Transcript recovery failed", str(error))
+        if not cancelled:
+            QMessageBox.warning(self, "Transcript recovery failed", str(error))
 
     def add_queue_project(self):
         folder = QFileDialog.getExistingDirectory(self, "Add saved project to queue")
