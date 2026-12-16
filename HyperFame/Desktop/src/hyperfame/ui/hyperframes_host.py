@@ -423,7 +423,7 @@ class HyperFramesWorkspace(QWidget):
         job_id = self._active_render_job_id
         if not job_id or self.render_jobs is None or not output:
             return
-        matches = re.findall(r"(?<!\\d)(\\d{1,3})\\s*%", output)
+        matches = re.findall(r"(?<!\d)(\d{1,3})\s*%", output)
         if not matches:
             return
         progress = min(99.0, max(0.0, float(matches[-1])))
