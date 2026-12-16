@@ -14,6 +14,8 @@ from .service import (
     add_text_preset_to_project,
     add_user_font_to_project,
     apply_color_grading_recipe,
+    apply_filter_look_layer,
+    clear_filter_look_layers,
     apply_font_to_text_clips,
     clear_color_grading,
     import_user_font_to_library,
@@ -65,5 +67,7 @@ __all__ = [
     "add_overlay_to_timeline",
     "apply_color_grading_recipe",
     "clear_color_grading",
+    "apply_filter_look_layer",
+    "clear_filter_look_layers",
     "write_asset_manifest",
 ]
