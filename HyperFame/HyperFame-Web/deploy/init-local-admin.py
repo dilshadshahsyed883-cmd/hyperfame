@@ -55,7 +55,7 @@ def main():
         "LUM_DATA_DIR=/var/lib/hyperfame-web/uploader",
         "HYPERFAME_CLOUD_RENDER_ROOT=/var/lib/hyperfame-web",
         "HYPERFAME_WEB_HOST=127.0.0.1",
-        "HYPERFAME_WEB_PORT=18873",
+        "HYPERFAME_WEB_PORT=18878",
     ]
     content = ("\n".join(lines) + "\n").encode()
     # O_EXCL and O_NOFOLLOW prevent racing an existing private environment.
