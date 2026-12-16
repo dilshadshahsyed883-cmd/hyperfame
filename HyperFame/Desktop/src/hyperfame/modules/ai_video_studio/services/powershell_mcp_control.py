@@ -17,6 +17,7 @@ SECRET_PATH = APPDATA / "powershell-mcp" / "secrets" / "control-plane-api-key.dp
 TUNNEL_PROFILE_DIR = APPDATA / "tunnel-client"
 CONFIG_PATH = Path.home() / ".codex" / "config.toml"
 DASHBOARD_URL = "http://127.0.0.1:8080/ui"
+MCP_MODULE = "hyperfame.modules.ai_video_studio.powershell_mcp.server"
 
 
 class _DATA_BLOB(ctypes.Structure):
@@ -111,6 +112,15 @@ def profile_path(profile_name: str) -> Path:
     return TUNNEL_PROFILE_DIR / f"{name}.yaml"
 
 
+def python_package_root(core_dir: str | Path) -> Path:
+    """Resolve the src directory that contains the importable hyperfame package."""
+    start = Path(core_dir).expanduser().resolve()
+    for candidate in (start, *start.parents):
+        if (candidate / "hyperfame" / "__init__.py").is_file():
+            return candidate
+    raise FileNotFoundError(f"Could not locate the HyperFame src package above: {start}")
+
+
 def make_server_block(name: str, python: str, cwd: str) -> str:
     safe_name = "".join(ch if ch.isalnum() or ch in "_-" else "_" for ch in name.strip())
     if not safe_name:
@@ -118,7 +128,7 @@ def make_server_block(name: str, python: str, cwd: str) -> str:
     return (
         f"[mcp_servers.{safe_name}]\n"
         f"command = {json.dumps(python, ensure_ascii=False)}\n"
-        'args = ["-u", "-m", "powershell_mcp.server"]\n'
+        f'args = ["-u", "-m", {json.dumps(MCP_MODULE)}]\n'
         f"cwd = {json.dumps(cwd, ensure_ascii=False)}\n"
         "enabled = true\n"
         "startup_timeout_sec = 30\n"
@@ -152,7 +162,8 @@ def register_codex_server(name: str, python: str, core_dir: str, config_path: Pa
     safe_name = "".join(ch if ch.isalnum() or ch in "_-" else "_" for ch in name.strip())
     if not safe_name:
         raise ValueError("Server name cannot be empty.")
-    block = make_server_block(safe_name, python, core_dir)
+    package_root = python_package_root(core_dir)
+    block = make_server_block(safe_name, python, str(package_root))
     updated = replace_toml_section(old, f"mcp_servers.{safe_name}", block)
     if config.exists():
         backup = config.with_suffix(config.suffix + ".bak")
@@ -165,13 +176,28 @@ def register_codex_server(name: str, python: str, core_dir: str, config_path: Pa
 
 
 def test_server_import(python: str, core_dir: str) -> tuple[bool, str]:
+    """Verify the combined ChatGPT MCP endpoint and all native Headless tools."""
+    try:
+        package_root = python_package_root(core_dir)
+    except Exception as exc:
+        return False, str(exc)
     env = os.environ.copy()
-    env["PYTHONPATH"] = str(core_dir) + os.pathsep + env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = str(package_root) + os.pathsep + env.get("PYTHONPATH", "")
+    script = (
+        "import asyncio\n"
+        "from hyperfame.modules.ai_video_studio.powershell_mcp.server import mcp, HEADLESS_MCP_TOOL_NAMES\n"
+        "tools = asyncio.run(mcp.list_tools())\n"
+        "names = {tool.name for tool in tools}\n"
+        "assert len(HEADLESS_MCP_TOOL_NAMES) >= 109\n"
+        "assert set(HEADLESS_MCP_TOOL_NAMES).issubset(names)\n"
+        "assert 'run_powershell' in names and 'get_system_info' in names\n"
+        "print('IMPORT_OK native=%s total=%s' % (len(HEADLESS_MCP_TOOL_NAMES), len(names)))\n"
+    )
     try:
         result = subprocess.run(
-            [python, "-c", "from powershell_mcp.server import mcp; print('IMPORT_OK')"],
-            cwd=core_dir, env=env, capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=30, shell=False,
+            [python, "-c", script],
+            cwd=str(package_root), env=env, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=60, shell=False,
             **hidden_subprocess_options(),
         )
     except Exception as exc:
