@@ -51,6 +51,10 @@ def _native_preview_html(document: dict[str, Any], asset_urls: dict[str, str]) -
         )
 
     tracks = {item.track_id: item for item in timeline.tracks}
+    creative_metadata = document.get("metadata", {}).get("creative_assets", {})
+    fallback_stack = creative_metadata.get("font_fallback_stack", []) if isinstance(creative_metadata, dict) else []
+    if not isinstance(fallback_stack, list):
+        fallback_stack = []
     scenes = []
     missing = []
     for clip in sorted(timeline.clips, key=lambda item: (item.start, tracks.get(item.track_id).order if item.track_id in tracks else 0)):
@@ -66,6 +70,8 @@ def _native_preview_html(document: dict[str, Any], asset_urls: dict[str, str]) -
             keyframes = []
         native_text = properties.get("text")
         text_style = dict(native_text) if isinstance(native_text, dict) else None
+        if text_style:
+            text_style["fontStack"] = [str(name) for name in fallback_stack if isinstance(name, str)]
         if text_style and text_style.get("fontFamily"):
             try:
                 from hyperfame.modules.creative_assets.catalog import resolve_gpu_font_family
@@ -222,7 +228,10 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
      el.style.opacity=String(Math.max(0,Math.min(1,scene.opacity)));
      if(scene.kind==='text'&&p.textStyle){
        const family=String(style.fontFamily||'Hanken Grotesk').replace(/[^a-zA-Z0-9 _-]/g,'');
-       el.style.fontFamily=family;
+       const stack=[family,...(Array.isArray(style.fontStack)?style.fontStack:[])]
+         .map(name=>String(name).replace(/[^a-zA-Z0-9 _-]/g,''))
+         .filter((name,index,all)=>name&&all.indexOf(name)===index);
+       el.style.fontFamily=stack.map(name=>'"'+name+'"').join(', ')+', sans-serif';
        el.style.fontSize=Math.max(.5,Math.min(100,safeNumber(style.fontSize,.05)*100))+'cqh';
        el.style.fontWeight=String(Math.max(100,Math.min(900,safeNumber(style.fontWeight,600))));
        el.style.fontStyle=style.italic?'italic':'normal';
