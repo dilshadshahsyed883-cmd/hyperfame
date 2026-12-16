@@ -18,6 +18,8 @@ from io import BytesIO
 
 from mcp.server.fastmcp import FastMCP, Image
 
+from ..services.subprocess_utils import hidden_subprocess_options
+
 mcp = FastMCP("PowerShell MCP")
 
 DEFAULT_TIMEOUT = int(os.getenv("POWERSHELL_MCP_TIMEOUT", "45"))
@@ -31,13 +33,6 @@ POWERSHELL = (
     or shutil.which("powershell")
     or "powershell.exe"
 )
-
-
-def _hidden_subprocess_options() -> dict[str, int]:
-    """Prevent Windows console tools from opening a visible console window."""
-    if os.name == "nt":
-        return {"creationflags": subprocess.CREATE_NO_WINDOW}
-    return {}
 
 
 def _audit_url(url: str) -> str:
@@ -86,7 +81,7 @@ def _run_ps(command: str, timeout: int = DEFAULT_TIMEOUT) -> dict[str, Any]:
             errors="replace",
             timeout=timeout,
             shell=False,
-            **_hidden_subprocess_options(),
+            **hidden_subprocess_options(),
         )
         stdout = result.stdout[-MAX_OUTPUT:]
         stderr = result.stderr[-MAX_OUTPUT:]
