@@ -107,12 +107,12 @@ class CBuilderHost(QWidget):
         self.preview_preferences: CBuilderPreferences | None = None
 
         layout = QVBoxLayout(self)
-        heading = QLabel("C Builder")
+        heading = QLabel("Timeline Planner")
         heading.setStyleSheet("font-size: 22px; font-weight: 600;")
         layout.addWidget(heading)
         layout.addWidget(QLabel(
-            "Narration-led media selection, scene composition, captions and typography. "
-            "Source media remains untouched."
+            "JSON-driven visual storyboard, media inventory, narration and production requirements. "
+            "The active project's native timeline JSON controls scene order and timing."
         ))
 
         self.tabs = QTabWidget()
@@ -128,6 +128,7 @@ class CBuilderHost(QWidget):
         self.tabs.addTab(self._style_tab(), "Typography & Composition")
         self.tabs.addTab(self._motion_tab(), "Motion & Keyframes")
         layout.addWidget(self.tabs, 1)
+        self.tabs.setCurrentWidget(self.timeline_tab)
         if self.project_context is not None:
             self.project_context.projectChanged.connect(self._on_shared_project_changed)
             self.project_context.projectUpdated.connect(self._on_shared_project_updated)
