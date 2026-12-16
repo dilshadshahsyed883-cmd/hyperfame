@@ -14,9 +14,13 @@ on:
       - "HyperFame/Desktop/src/hyperfame/modules/headless_mcp/**"
       - "HyperFame/Desktop/src/hyperfame/modules/headless_engines/**"
       - "HyperFame/Desktop/src/hyperfame/modules/headless_production/**"
+      - "HyperFame/Desktop/src/hyperfame/modules/headless_mcp/fastmcp_bridge.py"
+      - "HyperFame/Desktop/src/hyperfame/modules/ai_video_studio/powershell_mcp/**"
+      - "HyperFame/Desktop/src/hyperfame/modules/ai_video_studio/services/powershell_mcp_control.py"
       - "HyperFame/Desktop/tests/test_headless_production.py"
       - "HyperFame/Desktop/tests/test_c_builder_headless.py"
       - "HyperFame/Desktop/tests/headless_mcp/**"
+      - "HyperFame/Desktop/tests/test_chatgpt_mcp_bridge.py"
       - "HyperFame/Desktop/src/hyperfame/core/project.py"
       - ".github/workflows/headless-mcp.yml"
 
@@ -38,11 +42,18 @@ jobs:
       - name: Install optional MCP transport
         run: python -m pip install -r requirements/headless-mcp.txt
       - name: Compile Headless MCP modules
-        run: python -m compileall -q src/hyperfame/modules/headless_mcp src/hyperfame/modules/headless_engines src/hyperfame/modules/headless_production
+        run: python -m compileall -q src/hyperfame/modules/headless_mcp src/hyperfame/modules/headless_engines src/hyperfame/modules/headless_production src/hyperfame/modules/ai_video_studio/powershell_mcp src/hyperfame/modules/ai_video_studio/services/powershell_mcp_control.py
       - name: Smoke-test MCP server registration
         env:
           PYTHONPATH: src
         run: python -c "from hyperfame.modules.headless_mcp.server import create_server, create_registry; from hyperfame.modules.headless_engines.catalog import TOOLS, NATIVE_EXPORT_PREVIEW_TOOL_NAMES; from hyperfame.modules.headless_production import TOOL_NAMES as PRODUCTION_TOOL_NAMES; from mcp.server.models import InitializationOptions; from mcp.server.lowlevel.server import NotificationOptions; server, services = create_server(); capabilities = server.get_capabilities(notification_options=NotificationOptions(), experimental_capabilities={}); InitializationOptions(server_name='hyperfame-headless', server_version='1.0.0', capabilities=capabilities); expected = 30 + len(TOOLS) - len(NATIVE_EXPORT_PREVIEW_TOOL_NAMES) + len(PRODUCTION_TOOL_NAMES); assert len(services.capabilities) == expected; registry, _ = create_registry(); assert len(registry.list_tools()) == expected; assert all(tool.name in registry.tools for tool in TOOLS if tool.name not in NATIVE_EXPORT_PREVIEW_TOOL_NAMES); assert all(name in registry.tools for name in PRODUCTION_TOOL_NAMES)"
+      - name: Smoke-test combined ChatGPT MCP endpoint
+        env:
+          PYTHONPATH: src
+          HYPERFAME_MCP_ROOTS: ${{ runner.temp }}/hyperfame-workspace
+        run: |
+          python -c "import os; from pathlib import Path; Path(os.environ['HYPERFAME_MCP_ROOTS']).mkdir(parents=True, exist_ok=True)"
+          python -c "import asyncio; from hyperfame.modules.ai_video_studio.powershell_mcp.server import mcp, HEADLESS_MCP_TOOL_NAMES; tools = asyncio.run(mcp.list_tools()); names = {tool.name for tool in tools}; assert len(HEADLESS_MCP_TOOL_NAMES) >= 109; assert set(HEADLESS_MCP_TOOL_NAMES).issubset(names); assert {'run_powershell', 'get_system_info'}.issubset(names); result = asyncio.run(mcp.call_tool('concat_version', {})); assert result; print('Combined MCP passed: native=%d total=%d' % (len(HEADLESS_MCP_TOOL_NAMES), len(names)))"
       - name: Run Headless MCP acceptance tests
         env:
           PYTHONPATH: src
