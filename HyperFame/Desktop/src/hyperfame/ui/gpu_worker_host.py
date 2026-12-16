@@ -1,4 +1,4 @@
-"""Remote GPU Worker adapter hosted by the unified Studio export panel."""
+"""Local GPU ZIP preparation panel for manual website upload."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from hyperfame.integrations.gpu_worker.page import GPUWorkerPage
 
 
 class GPUWorkerWorkspace(QWidget):
-    """Keep the original remote worker page while using HyperFame's active project."""
+    """Prepare the original worker-compatible ZIP using HyperFame's active project."""
 
     def __init__(self, settings: SettingsStore, project_context, parent: QWidget | None = None, render_jobs=None) -> None:
         super().__init__(parent)
@@ -35,7 +35,7 @@ class GPUWorkerWorkspace(QWidget):
 
     def _on_project_changed(self, project_root, project) -> None:
         if not project_root or not project:
-            self.project_status.setText("Open a project in HyperFame before preparing a GPU render.")
+            self.project_status.setText("Open a project in HyperFame before preparing a GPU ZIP.")
             self.worker_page.set_active_project(None, None)
             return
         self.project_status.setText(
