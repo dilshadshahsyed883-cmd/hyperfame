@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
     QMainWindow, QMessageBox, QPushButton, QPlainTextEdit, QSpinBox, QTabWidget,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QInputDialog,
 )
 
 from hyperfame.core.keyframes import KEYFRAME_PROPERTIES, INTERPOLATIONS, normalize_keyframes
@@ -25,7 +25,7 @@ from hyperfame.preview.server import PreviewServer
 import hyperfame.ui.browser_preview as browser_preview_module
 from hyperfame.core.timeline import TimelineClip, TimelineDocument
 from hyperfame.core.transcript import TranscriptCue
-from hyperfame.core.timeline_ops import add_clip, add_track, remove_clip
+from hyperfame.core.timeline_ops import add_clip, add_track, remove_clip, split_clip, find_clip
 from hyperfame.core.timeline_json import (
     apply_timeline_payload, build_timeline_payload,
     create_empty_timeline_payload, load_timeline_json, planner_state,
@@ -140,19 +140,18 @@ class CBuilderHost(QWidget):
                 self._on_shared_project_changed(self.project_context.root, self.project_context.document)
 
     def _build_json_workspace(self) -> QWidget:
-        """Minimal JSON-first planner; detailed editing is handled through JSON/MCP."""
+        """Expose native media, timeline, clip inspector and keyframe editing."""
         page = QWidget(self)
         layout = QVBoxLayout(page)
         layout.setContentsMargins(10, 12, 10, 10)
-        layout.setSpacing(12)
+        layout.setSpacing(8)
 
-        heading = QLabel("Timeline JSON")
+        heading = QLabel("C Builder · Native Timeline Editor")
         heading.setStyleSheet("font-size: 18px; font-weight: 700;")
         layout.addWidget(heading)
         description = QLabel(
-            "Import a HyperFame Timeline JSON file. The active project JSON is the source of truth. "
-            "Use HyperFame MCP to inspect and update scenes, media references, narration, captions, "
-            "effects, requirements and keyframes."
+            "Edit the active HyperFame project directly. Media, tracks, clip timing, "
+            "transforms and keyframes are saved to the native project timeline."
         )
         description.setWordWrap(True)
         layout.addWidget(description)
@@ -160,11 +159,8 @@ class CBuilderHost(QWidget):
         project_card = QFrame(page)
         project_card.setObjectName("PanelSubtle")
         project_layout = QVBoxLayout(project_card)
-        project_layout.setContentsMargins(14, 12, 14, 12)
-        project_layout.setSpacing(6)
-        project_label = QLabel("ACTIVE PROJECT")
-        project_label.setObjectName("Muted")
-        project_layout.addWidget(project_label)
+        project_layout.setContentsMargins(12, 8, 12, 8)
+        project_layout.setSpacing(4)
         self.json_project_status = QLabel("No project selected. Open a project using the main project selector.")
         self.json_project_status.setWordWrap(True)
         project_layout.addWidget(self.json_project_status)
@@ -175,24 +171,251 @@ class CBuilderHost(QWidget):
         project_layout.addWidget(self.json_timeline_status)
         layout.addWidget(project_card)
 
-        actions = QHBoxLayout()
+        import_row = QHBoxLayout()
         self.import_timeline_json_button = QPushButton("Import Timeline JSON")
         self.import_timeline_json_button.setObjectName("Primary")
-        self.import_timeline_json_button.setMinimumHeight(38)
         self.import_timeline_json_button.clicked.connect(self._import_timeline_json)
-        actions.addWidget(self.import_timeline_json_button)
-        actions.addStretch(1)
-        layout.addLayout(actions)
-
-        self.json_import_status = QLabel(
-            "Ready. Import a timeline JSON, or use MCP to update the active project's JSON."
-        )
+        import_row.addWidget(self.import_timeline_json_button)
+        import_row.addStretch(1)
+        layout.addLayout(import_row)
+        self.json_import_status = QLabel("Timeline JSON is the source of truth for scene order, timing and media references.")
         self.json_import_status.setWordWrap(True)
         self.json_import_status.setObjectName("Muted")
         layout.addWidget(self.json_import_status)
-        layout.addStretch(1)
+
+        media_panel = QFrame(page)
+        media_panel.setObjectName("PanelSubtle")
+        media_layout = QVBoxLayout(media_panel)
+        media_layout.setContentsMargins(10, 8, 10, 8)
+        media_layout.setSpacing(5)
+        media_layout.addWidget(QLabel("MEDIA LIBRARY"))
+        media_form = QFormLayout()
+        for title, field in (
+            ("Main clips", self.media_folder),
+            ("Supporting clips", self.support_folder),
+            ("Narration", self.narration_folder),
+            ("Music", self.music_folder),
+            ("Intro", self.intro_folder),
+        ):
+            browse = QPushButton("Browse…")
+            browse.clicked.connect(
+                lambda _checked=False, target=field, name=title: self._browse_library(target, name)
+            )
+            row = QHBoxLayout()
+            row.addWidget(field, 1)
+            row.addWidget(browse)
+            media_form.addRow(title, row)
+        media_layout.addLayout(media_form)
+        media_actions = QHBoxLayout()
+        media_actions.addWidget(self.scan_button)
+        add_media = QPushButton("Add Selected Media to Timeline")
+        add_media.clicked.connect(self._add_selected_media)
+        media_actions.addWidget(add_media)
+        media_actions.addWidget(self.media_status, 1)
+        media_layout.addLayout(media_actions)
+        media_layout.addWidget(self.media_table, 1)
+        layout.addWidget(media_panel, 2)
+
+        editor_panel = QFrame(page)
+        editor_panel.setObjectName("PanelSubtle")
+        editor_layout = QVBoxLayout(editor_panel)
+        editor_layout.setContentsMargins(10, 8, 10, 8)
+        editor_layout.setSpacing(6)
+        editor_layout.addWidget(QLabel("TIMELINE CLIPS"))
+        self.editor_table = QTableWidget(0, 6, editor_panel)
+        self.editor_table.setHorizontalHeaderLabels(
+            ["Start (s)", "Duration (s)", "Track", "Type", "Media / Label", "Clip ID"]
+        )
+        self.editor_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.editor_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.editor_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.editor_table.setColumnHidden(5, True)
+        self.editor_table.currentCellChanged.connect(self._select_editor_clip_row)
+        editor_layout.addWidget(self.editor_table, 2)
+
+        operations = QHBoxLayout()
+        for title, callback in (
+            ("Add Track", self._add_editor_track),
+            ("Duplicate", self._duplicate_selected_clip),
+            ("Split", self._split_selected_clip),
+            ("Delete", self._remove_clip),
+            ("Ripple Delete", self._ripple_remove_clip),
+            ("Move Earlier", self._move_scene_up),
+            ("Move Later", self._move_scene_down),
+            ("Save", self._save_project),
+        ):
+            button = QPushButton(title)
+            button.clicked.connect(callback)
+            operations.addWidget(button)
+        editor_layout.addLayout(operations)
+
+        self.clip_start = QDoubleSpinBox()
+        self.clip_start.setRange(0, 86400)
+        self.clip_start.setDecimals(3)
+        self.clip_start.setSuffix(" s")
+        self.split_time = QDoubleSpinBox()
+        self.split_time.setRange(0, 86400)
+        self.split_time.setDecimals(3)
+        self.split_time.setSuffix(" s")
+        inspector = QFormLayout()
+        inspector.addRow("Timeline start", self.clip_start)
+        inspector.addRow("Track", self.clip_track)
+        inspector.addRow("Duration", self.clip_duration)
+        inspector.addRow("Source in", self.clip_source_in)
+        inspector.addRow("Playback speed", self.clip_speed)
+        inspector.addRow("Audio gain", self.clip_volume)
+        inspector.addRow("Opacity", self.clip_opacity)
+        inspector.addRow("Split at timeline time", self.split_time)
+        editor_layout.addLayout(inspector)
+        apply_clip = QPushButton("Apply Clip Properties")
+        apply_clip.clicked.connect(self._apply_clip_properties)
+        editor_layout.addWidget(apply_clip)
+
+        editor_layout.addWidget(QLabel("MOTION & KEYFRAMES"))
+        motion_form = QFormLayout()
+        motion_form.addRow("Property", self.motion_property)
+        motion_form.addRow("Local time", self.motion_time)
+        motion_form.addRow("Value", self.motion_value)
+        motion_form.addRow("Interpolation", self.motion_interpolation)
+        editor_layout.addLayout(motion_form)
+        key_actions = QHBoxLayout()
+        set_key = QPushButton("Set / Update Keyframe")
+        set_key.clicked.connect(self._add_keyframe)
+        delete_key = QPushButton("Delete Selected Keyframe")
+        delete_key.clicked.connect(self._delete_keyframe)
+        key_actions.addWidget(set_key)
+        key_actions.addWidget(delete_key)
+        key_actions.addWidget(self.keyframe_status, 1)
+        editor_layout.addLayout(key_actions)
+        editor_layout.addWidget(self.keyframe_table, 1)
+        layout.addWidget(editor_panel, 3)
+
         self._refresh_json_workspace_status()
         return page
+
+    def _select_editor_clip_row(self, row: int, *_args) -> None:
+        if row < 0 or not hasattr(self, "editor_table"):
+            return
+        cell = self.editor_table.item(row, 0)
+        clip_id = cell.data(Qt.ItemDataRole.UserRole) if cell else None
+        if not clip_id:
+            return
+        for table_row in range(self.timeline_table.rowCount()):
+            bridge = self.timeline_table.item(table_row, 0)
+            if bridge and bridge.data(Qt.ItemDataRole.UserRole) == clip_id:
+                self.timeline_table.selectRow(table_row)
+                self._load_clip_inspector()
+                return
+
+    def _refresh_json_editor(self) -> None:
+        if not hasattr(self, "editor_table"):
+            return
+        table = self.editor_table
+        selected_id = self._selected_clip_id()
+        table_blocker = QSignalBlocker(table)
+        if not self.project:
+            table.setRowCount(0)
+            del table_blocker
+            return
+        try:
+            timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
+        except (TypeError, ValueError):
+            table.setRowCount(0)
+            del table_blocker
+            return
+        tracks = {track.track_id: track.name for track in timeline.tracks}
+        assets = {
+            str(row.get("asset_id")): str(row.get("filename") or row.get("path") or row.get("asset_id"))
+            for row in self.project.get("assets", []) if isinstance(row, dict)
+        }
+        ordered = sorted(timeline.clips, key=lambda clip: (clip.start, tracks.get(clip.track_id, ""), clip.clip_id))
+        table.setRowCount(len(ordered))
+        selected_row = -1
+        for row, clip in enumerate(ordered):
+            values = [
+                f"{clip.start:.3f}", f"{clip.duration:.3f}",
+                tracks.get(clip.track_id, clip.track_id), clip.kind,
+                clip.label or assets.get(clip.asset_id, clip.asset_id), clip.clip_id,
+            ]
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, clip.clip_id)
+                table.setItem(row, column, item)
+            if clip.clip_id == selected_id:
+                selected_row = row
+        table.setCurrentCell(selected_row, 0)
+        del table_blocker
+
+    def _add_editor_track(self) -> None:
+        if not self.project or not self.project_root:
+            QMessageBox.information(self, "C Builder", "Open a project first.")
+            return
+        name, accepted = QInputDialog.getText(self, "Add Track", "Track name:")
+        if not accepted or not name.strip():
+            return
+        kind, accepted = QInputDialog.getItem(
+            self, "Track Type", "Track type:",
+            ["video", "image", "audio", "text", "overlay"], 0, False,
+        )
+        if not accepted:
+            return
+        try:
+            timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
+            add_track(timeline, name, kind=kind)
+            self.project["timeline"] = timeline.to_dict()
+            self._save_active_project()
+            self._refresh_timeline()
+            self.json_import_status.setText(f"Track added: {name} ({kind}).")
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Add Track", str(exc))
+
+    def _duplicate_selected_clip(self) -> None:
+        if not self.project or not self.project_root:
+            return
+        clip_id = self._selected_clip_id()
+        if not clip_id:
+            QMessageBox.information(self, "Duplicate Clip", "Select a timeline clip first.")
+            return
+        try:
+            import uuid
+            timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
+            original = find_clip(timeline, clip_id)
+            duplicate = deepcopy(original)
+            duplicate.clip_id = str(uuid.uuid4())
+            duplicate.start = original.end
+            duplicate.label = f"{original.label} (Copy)" if original.label else "Clip Copy"
+            timeline.clips.append(duplicate)
+            timeline.duration = max((clip.end for clip in timeline.clips), default=0.0)
+            timeline.validate()
+            self.project["timeline"] = timeline.to_dict()
+            self._save_active_project()
+            self._refresh_timeline()
+            self._select_scene_by_id(duplicate.clip_id)
+            self.json_import_status.setText("Clip duplicated after the selected clip.")
+        except (OSError, ValueError, StopIteration) as exc:
+            QMessageBox.warning(self, "Duplicate Clip", str(exc))
+
+    def _split_selected_clip(self) -> None:
+        if not self.project or not self.project_root:
+            return
+        clip_id = self._selected_clip_id()
+        if not clip_id:
+            QMessageBox.information(self, "Split Clip", "Select a timeline clip first.")
+            return
+        try:
+            timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
+            _first, second = split_clip(timeline, clip_id, self.split_time.value())
+            self.project["timeline"] = timeline.to_dict()
+            self._save_active_project()
+            self._refresh_timeline()
+            self._select_scene_by_id(second.clip_id)
+            self.json_import_status.setText(f"Clip split at {self.split_time.value():.3f}s.")
+        except (OSError, ValueError, StopIteration) as exc:
+            QMessageBox.warning(self, "Split Clip", str(exc))
+
+    def _ripple_remove_clip(self) -> None:
+        self._edit_clip(lambda timeline, ident: remove_clip(timeline, ident, ripple=True))
 
     def _refresh_json_workspace_status(self) -> None:
         if not hasattr(self, "json_project_status"):
@@ -222,6 +445,7 @@ class CBuilderHost(QWidget):
             self.json_import_status.setText(
                 "Media inventory scan in progress. Timeline import will be available when it finishes."
             )
+        self._refresh_json_editor()
 
     def _project_tab(self) -> QWidget:
         page = QWidget()
@@ -2523,6 +2747,8 @@ class CBuilderHost(QWidget):
         else:
             self.timeline_table.clearSelection()
         self._load_clip_inspector()
+        self._refresh_json_editor()
+        self._refresh_json_workspace_status()
 
     def _load_clip_inspector(self) -> None:
         if not self.project:
@@ -2542,6 +2768,8 @@ class CBuilderHost(QWidget):
         if index >= 0:
             self.clip_track.setCurrentIndex(index)
         self.clip_duration.setValue(max(0.1, clip.duration))
+        self.clip_start.setValue(max(0.0, clip.start))
+        self.split_time.setValue(clip.start + clip.duration / 2)
         self.clip_source_in.setValue(clip.source_in)
         self.clip_speed.setValue(clip.playback_rate)
         self.clip_volume.setValue(clip.volume)
@@ -2554,11 +2782,13 @@ class CBuilderHost(QWidget):
         volume = self.clip_volume.value()
         opacity = self.clip_opacity.value()
         duration = self.clip_duration.value()
+        start = self.clip_start.value()
 
         def apply(timeline, ident):
-            clip = next(item for item in timeline.clips if item.clip_id == ident)
+            clip = find_clip(timeline, ident)
             if track_id:
                 clip.track_id = str(track_id)
+            clip.start = start
             clip.duration = duration
             clip.source_in = source_in
             clip.playback_rate = speed
