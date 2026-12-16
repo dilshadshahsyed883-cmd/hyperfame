@@ -2678,7 +2678,10 @@ class CBuilderHost(QWidget):
                 "position": preferences.caption_position,
             }
             for clip in timeline.clips:
-                if not clip.properties.get("c_builder_generated"):
+                if not (
+                    clip.properties.get("c_builder_generated")
+                    or clip.properties.get("c_builder_manual")
+                ):
                     continue
                 if clip.properties.get("role") == "caption":
                     clip.properties["style"] = style
