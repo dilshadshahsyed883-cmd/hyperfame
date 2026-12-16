@@ -1,46 +1,61 @@
-# Scene Builder GPU Worker integration
+# HyperFame GPU Worker integration
 
 ## HyperFame GPU Worker
 
-This folder documents the separately deployed GPU Worker product and its compatibility contract with HyperFame Desktop. The desktop-side client and ZIP preparation adapter remain inside `HyperFame/Desktop/src/hyperfame/integrations/gpu_worker/`.
+This folder documents the separately deployed CUDA/NVENC GPU Worker service and
+its compatibility contract with HyperFame Desktop. The desktop-side client,
+Concat manifest adapter, and ZIP packager live inside
+`HyperFame/Desktop/src/hyperfame/integrations/gpu_worker/`.
 
-## Preservation boundary
+## Independence boundary
 
-The original Scene Builder repository is pinned as the Git submodule
-Source/Scene-Builder at commit 75dda862fbb490ea945f6264af8227dd78b88f62.
-The worker, project bundle packager, hybrid renderer, Dockerfile, dependency
-pins, CUDA/CuPy, FFmpeg and NVENC implementation are not copied, patched,
-renamed or replaced by HyperFame. The worker remains independently deployable.
+HyperFame Desktop owns its GPU ZIP packaging implementation. It does not import
+Scene Builder Python modules, initialize a Scene Builder submodule, run Git to
+download packaging code, or require Scene Builder source files at export time.
 
-Initialize the source after cloning HyperFame:
+The separately deployed GPU Worker remains an independent service. Its HTTP
+API, CUDA/NVENC renderer, container image, and existing version-1 Concat bundle
+contract are preserved. HyperFame's native packager must remain compatible with
+that worker contract; it must not silently invent a new ZIP schema.
 
-    git submodule update --init Source/Scene-Builder
+## Native ZIP contract
 
-The original GPU deployment remains the Scene Builder deployment. Build and
-run it using its own cloud_render/scenebuilder/gpu/Dockerfile and deployment
-instructions. Do not install the worker inside the HyperFame desktop process.
+HyperFame prepares a version-1 ZIP with these entries:
+
+- `bundle.json` — version, project filename, media references and render contract.
+- `project/concat.json` — native Concat project JSON.
+- `media/<sha256-id>.<ext>` — each unique referenced media file.
+
+The control manifest uses the worker's existing fields:
+
+- `version: 1`
+- `project_file: concat.json` (legacy `wolfcut.json` remains readable)
+- `references[]` with media index, archive member, SHA-256 and byte size.
+- `render_contract.id: concat-cuda-hybrid-v1`
+- `render_contract.version` selected for the project features.
+
+The packager verifies source media while writing, then restores the generated
+ZIP into a temporary directory and checks the project/media references and
+checksums before making the ZIP available for upload. Existing project files
+and source media are never modified.
 
 ## HyperFame adapter flow
 
     HyperFame project
       -> integrations/gpu_worker/adapter.py
       -> native Concat concat.json
-      -> original cloud_render.scenebuilder.project_bundle.pack()
-      -> original bundle.json + project/concat.json + media/<sha256-id>.<ext>
-      -> original project_bundle.restore() round-trip verification
+      -> integrations/gpu_worker/packager.py
+      -> worker-compatible bundle.json + project/concat.json + media/*
+      -> native restore/checksum round-trip verification
       -> authenticated worker /api/validate
       -> resumable upload -> CUDA/NVENC worker -> MP4 download
 
-The adapter writes a temporary Concat project and calls the original packer.
-It does not implement or rename the ZIP manifest. The original packer owns
-bundle version, render contract selection, media reference indexing, SHA256
-checksums, archive members and restore semantics. The generated archive is
-round-trip checked with the original restore function before it is offered for
-upload.
+The adapter fails closed when a HyperFame feature cannot be represented by the
+worker's native Concat schema. The remote worker's `/api/validate` endpoint
+remains mandatory before upload. Local ZIP verification checks archive
+structure, media references and SHA-256 integrity; remote validation checks the
+manifest against the connected worker image.
 
-The remote worker validation endpoint is mandatory before upload. A local ZIP
-round-trip validates archive structure and media integrity; /api/validate
-validates the Concat render schema against the connected worker image.
 
 ## Worker API used
 
