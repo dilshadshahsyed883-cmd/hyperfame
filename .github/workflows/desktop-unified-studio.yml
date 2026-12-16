@@ -3,7 +3,9 @@ name: HyperFame Desktop Unified Studio
 on:
   push:
     branches:
+      - main
       - agent/unified-studio-browser-preview
+  workflow_dispatch:
     paths:
       - "HyperFame/Desktop/**"
       - ".github/workflows/desktop-unified-studio.yml"
