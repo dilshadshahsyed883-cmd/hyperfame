@@ -65,7 +65,15 @@ def _native_preview_html(document: dict[str, Any], asset_urls: dict[str, str]) -
         except ValueError:
             keyframes = []
         native_text = properties.get("text")
-        text_style = native_text if isinstance(native_text, dict) else None
+        text_style = dict(native_text) if isinstance(native_text, dict) else None
+        if text_style and text_style.get("fontFamily"):
+            try:
+                from hyperfame.modules.creative_assets.catalog import resolve_gpu_font_family
+                resolved_family = resolve_gpu_font_family(text_style["fontFamily"])
+                if resolved_family:
+                    text_style["fontFamily"] = resolved_family
+            except Exception:
+                pass
         text_value = text_style.get("content", "") if text_style else native_text
         scenes.append({
             "id": clip.clip_id,
@@ -223,7 +231,8 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
        el.style.lineHeight=String(Math.max(.5,Math.min(3,safeNumber(style.lineHeight,1.2))));
        el.style.letterSpacing=(safeNumber(style.tracking)*100)+'cqh';
        el.style.wordSpacing=(safeNumber(style.wordSpacing)*100)+'cqh';
-       el.style.maxWidth=(Math.max(.05,Math.min(1,safeNumber(style.maxWidth,.88)))*100)+'%';
+       const maxWidth=safeNumber(style.maxWidth,0);
+       el.style.maxWidth=maxWidth>0?(Math.min(1,maxWidth)*100)+'%':'none';
        if(style.background)el.style.background=String(style.background);
        if(style.backgroundRadius)el.style.borderRadius=(safeNumber(style.backgroundRadius)*100)+'cqh';
        if(style.backgroundPaddingX||style.backgroundPaddingY)
