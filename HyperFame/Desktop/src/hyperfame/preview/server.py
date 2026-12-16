@@ -141,8 +141,15 @@ def _preview_keyframes(
                 "value": value,
                 "interpolation": interpolation,
             })
+    # Multiple legacy keyframes before a clip all collapse to local time zero.
+    # Keep the last value for each property/time pair so the clip starts from the
+    # most recent pre-roll state instead of whichever row happened to come first.
+    deduplicated: dict[tuple[str, float], dict[str, Any]] = {}
+    for frame in normalized:
+        key = (str(frame["property"]), round(float(frame["time"]), 6))
+        deduplicated[key] = frame
     try:
-        return normalize_keyframes(normalized)
+        return normalize_keyframes(list(deduplicated.values()))
     except ValueError:
         return []
 
