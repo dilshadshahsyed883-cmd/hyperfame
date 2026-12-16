@@ -611,3 +611,20 @@ for line in sys.stdin:
     assert cancelled["state"] == "cancelled"
     assert cancelled["cancellationConfirmed"] is True
     provider.close()
+
+
+def test_agent_one_registry_and_headless_services_contract():
+    from hyperfame.modules.headless_mcp.services import HeadlessServices
+    from hyperfame.modules.headless_mcp.tools import ToolRegistry
+
+    services = HeadlessServices(
+        projects=None, workspace=None, media=None, revisions=None, logger=None
+    )
+    services.concat_mcp_command = ["concat-mcp", "headless"]
+    registry = ToolRegistry()
+    registered = register_tools(registry, services)
+    assert len(registered) == 44
+    assert set(registry.tools) == set(registered)
+    assert services.capabilities == registered
+    assert services.providers["export_preview"].available is True
+    services.providers["export_preview"].close()

@@ -15,7 +15,7 @@ This module is an adapter layer, not another editing or rendering engine.
 - Native export and native preview tools proxy to the pinned original Scene Builder `concat-mcp headless` process. The provider uses the existing C Builder Concat bridge to stage the current HyperFame timeline as a native `concat.json`; the original Concat API, concat-host, concat-export and concat-render crates perform all pixel rendering. No Python renderer or second editing engine is introduced.
 - Asynchronous jobs are owned by this MCP process. Job IDs are not adopted from or applied to unrelated processes.
 
-The module does not edit the central MCP registry. It registers through Agent 1's exact contract: registry.register(name, description, handler, input_schema). A register_tool keyword adapter is retained for compatible registries. It consumes Agent 1's shared ProjectService, WorkspaceService and RevisionService; direct project-file access is retained only as a standalone test fallback.
+The module does not edit the central MCP server or registry. Agent 1's composition root must invoke this module's register_tools(registry, services) hook. It registers through the exact shared contract: registry.register(name, description, handler, input_schema). It accepts Agent 1's HeadlessServices dataclass, attaches an optional providers map without replacing shared services, and appends registered names to its capabilities list. It consumes the shared ProjectService, WorkspaceService and RevisionService; direct project-file access is retained only as a standalone test fallback.
 
 ## Tool inventory — 44
 

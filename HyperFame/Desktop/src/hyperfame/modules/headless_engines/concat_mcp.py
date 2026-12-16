@@ -580,6 +580,12 @@ def ensure_native_provider(services: Any) -> NativeConcatMCPProvider | None:
         providers = services.setdefault("providers", {})
     else:
         providers = getattr(services, "providers", None)
+        if providers is None and services is not None:
+            providers = {}
+            try:
+                setattr(services, "providers", providers)
+            except (AttributeError, TypeError):
+                return None
     if not isinstance(providers, dict):
         return None
     existing = providers.get("export_preview") or providers.get("headless_export_preview")
