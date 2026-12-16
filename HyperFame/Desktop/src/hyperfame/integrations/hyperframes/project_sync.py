@@ -17,7 +17,7 @@ from hyperfame.core.project import save_project
 from hyperfame.core.timeline import TimelineDocument
 
 PINNED_UPSTREAM_REVISION = "3a8ff7f672d9ccc7424709f274f2520235af7ee9"
-SYNC_SCHEMA_VERSION = 3
+SYNC_SCHEMA_VERSION = 4
 WORKSPACE_DIRECTORY = Path(".hyperfame") / "hyperframes"
 
 
@@ -45,6 +45,135 @@ def _project_fingerprint(project: dict[str, Any]) -> str:
         payload["metadata"] = metadata
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+
+def _discover_nested_compositions(workspace: Path) -> dict[str, Path]:
+    """Find safe, self-contained custom HyperFrames compositions in the workspace."""
+    folder = workspace / "compositions"
+    if not folder.is_dir():
+        return {}
+    discovered: dict[str, Path] = {}
+    for candidate in sorted(folder.glob("*.html"), key=lambda item: item.name.casefold()):
+        composition_id = candidate.stem
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", composition_id) or candidate.is_symlink():
+            continue
+        try:
+            candidate.resolve().relative_to(folder.resolve())
+            source = candidate.read_text(encoding="utf-8")
+        except (OSError, ValueError, UnicodeError):
+            continue
+        template = re.search(r"<template\b[^>]*>(.*?)</template\s*>", source, re.I | re.S)
+        if template is None:
+            continue
+        for root_tag in re.finditer(r"<div\b[^>]*>", template.group(1), re.I | re.S):
+            tag = root_tag.group(0)
+            root_id = re.search(r"\bid\s*=\s*([\"'])root\1", tag, re.I)
+            declared_id = re.search(r"\bdata-composition-id\s*=\s*([\"'])(.*?)\1", tag, re.I | re.S)
+            if root_id and declared_id and declared_id.group(2) == composition_id:
+                discovered[composition_id] = candidate
+                break
+    return discovered
+
+
+def _nested_mount_source(workspace: Path, value: str) -> Path | None:
+    """Resolve only a direct compositions/<file>.html reference inside the workspace."""
+    normalized = str(value or "").replace("\\", "/")
+    parts = normalized.split("/")
+    if len(parts) != 2 or parts[0] != "compositions" or not parts[1].lower().endswith(".html"):
+        return None
+    if any(part in {"", ".", ".."} for part in parts):
+        return None
+    folder = (workspace / "compositions").resolve()
+    candidate = (workspace / Path(*parts)).resolve()
+    try:
+        candidate.relative_to(folder)
+    except (OSError, ValueError):
+        return None
+    return candidate if candidate.is_file() else None
+
+
+def _existing_nested_composition_hosts(workspace: Path) -> dict[str, str]:
+    """Read valid existing mount tags so a native timeline resync cannot erase them."""
+    index_path = workspace / "index.html"
+    try:
+        index = index_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return {}
+    discovered = _discover_nested_compositions(workspace)
+    hosts: dict[str, str] = {}
+    pattern = r"<div\b[^>]*\bdata-composition-src\s*=\s*([\"'])([^\"']+)\1[^>]*>\s*</div>"
+    for match in re.finditer(pattern, index, re.I | re.S):
+        tag = match.group(0)
+        classes = re.search(r"\bclass\s*=\s*([\"'])(.*?)\1", tag, re.I | re.S)
+        declared_id = re.search(r"\bdata-composition-id\s*=\s*([\"'])(.*?)\1", tag, re.I | re.S)
+        if not classes or "clip" not in classes.group(2).split() or not declared_id:
+            continue
+        composition_id = declared_id.group(2)
+        source = _nested_mount_source(workspace, match.group(2))
+        expected = discovered.get(composition_id)
+        if source is not None and expected is not None and source == expected.resolve():
+            hosts.setdefault(composition_id, tag)
+    return hosts
+
+
+def _nested_composition_duration(path: Path, fallback: float) -> float:
+    """Infer a restored host's duration from its internal timed clips when possible."""
+    try:
+        source = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return max(0.001, fallback)
+    template = re.search(r"<template\b[^>]*>(.*?)</template\s*>", source, re.I | re.S)
+    if template is None:
+        return max(0.001, fallback)
+    latest_end = 0.0
+    for tag_match in re.finditer(r"<[^>]+>", template.group(1), re.I | re.S):
+        tag = tag_match.group(0)
+        start_match = re.search(r"\bdata-start\s*=\s*([\"'])([0-9.]+)\1", tag, re.I)
+        duration_match = re.search(r"\bdata-duration\s*=\s*([\"'])([0-9.]+)\1", tag, re.I)
+        if not start_match or not duration_match:
+            continue
+        try:
+            start = float(start_match.group(2))
+            duration = float(duration_match.group(2))
+        except (TypeError, ValueError):
+            continue
+        if 0 <= start < 86400 and 0 < duration < 86400:
+            latest_end = max(latest_end, start + duration)
+    return max(0.001, latest_end or fallback)
+
+
+def _nested_compositions_are_mounted(workspace: Path) -> bool:
+    """A sync is stale when a valid custom composition exists but has no root mount."""
+    discovered = _discover_nested_compositions(workspace)
+    if not discovered:
+        return True
+    mounted = _existing_nested_composition_hosts(workspace)
+    return set(discovered).issubset(mounted)
+
+
+def _nested_composition_mounts(workspace: Path, timeline: TimelineDocument,
+                               duration: float, width: int, height: int) -> list[str]:
+    """Preserve valid mounts and automatically mount any saved composition that lacks one."""
+    discovered = _discover_nested_compositions(workspace)
+    if not discovered:
+        return []
+    existing = _existing_nested_composition_hosts(workspace)
+    track_index = len(timeline.tracks)
+    mounts: list[str] = []
+    for composition_id, source in discovered.items():
+        if composition_id in existing:
+            mounts.append(existing[composition_id])
+            continue
+        nested_duration = _nested_composition_duration(source, duration)
+        mounts.append(
+            f'<div class="clip" data-composition-id="{html.escape(composition_id, quote=True)}" '
+            f'data-composition-src="compositions/{html.escape(source.name, quote=True)}" '
+            f'data-start="0.000000" data-duration="{nested_duration:.6f}" '
+            f'data-track-index="{track_index}" data-width="{width}" data-height="{height}"></div>'
+        )
+    return mounts
+
 
 def is_current_sync(workspace: str | Path, project_document: dict[str, Any]) -> bool:
     """Return true only when project data, composition and every media byte are current."""
@@ -91,6 +220,7 @@ def is_current_sync(workspace: str | Path, project_document: dict[str, Any]) -> 
         return (
             manifest.get("schema_version") == SYNC_SCHEMA_VERSION
             and manifest.get("native_project_sha256") == _project_fingerprint(project_document)
+            and _nested_compositions_are_mounted(workspace_root)
         )
     except (HyperFramesSyncError, OSError, ValueError, TypeError, KeyError):
         return False
@@ -480,7 +610,8 @@ def _clip_markup(clip: Any, track_index: int, track: Any, asset_map: dict[str, d
 
 
 def _composition_html(project: dict[str, Any], timeline: TimelineDocument,
-                      asset_map: dict[str, dict[str, Any]], copied_paths: dict[str, str]) -> str:
+                      asset_map: dict[str, dict[str, Any]], copied_paths: dict[str, str],
+                      nested_mounts: list[str] | None = None) -> str:
     settings = project.get("settings", {})
     width = int(settings.get("width", 1920))
     height = int(settings.get("height", 1080))
@@ -525,6 +656,7 @@ def _composition_html(project: dict[str, Any], timeline: TimelineDocument,
        data-height="{height}" data-fps="{fps:.6f}" data-no-timeline>
     {"".join(body)}
   </div>
+    {"".join(nested_mounts or [])}
 </body>
 </html>
 """
@@ -583,7 +715,16 @@ def sync_project(project_root: str | Path, project_document: dict[str, Any]) -> 
             "sha256": asset_sha256,
         })
 
-    composition = _composition_html(project_document, timeline, asset_map, copied_paths)
+    settings = project_document.get("settings", {})
+    width = int(settings.get("width", 1920))
+    height = int(settings.get("height", 1080))
+    timeline_duration = max(timeline.duration, max((clip.end for clip in timeline.clips), default=0.0))
+    nested_mounts = _nested_composition_mounts(
+        workspace, timeline, timeline_duration, width, height
+    )
+    composition = _composition_html(
+        project_document, timeline, asset_map, copied_paths, nested_mounts
+    )
     composition_file = workspace / "index.html"
     manifest_file = workspace / "hyperfame-sync.json"
     _atomic_text(composition_file, composition)
