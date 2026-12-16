@@ -2,6 +2,7 @@
 # HyperFame-only HTTPS routing. All mutations are EXPLICIT and manual.
 #   audit
 #   activate <verified-integration-SHA> <fullchain.pem> <privkey.pem>
+#   refresh <new-main-SHA> <fullchain.pem> <privkey.pem> (existing managed site)
 #   rollback <same-verified-integration-SHA>
 # Never modifies Scene/VPS1 config or reloads HyperFame/Scene services.
 set -Eeuo pipefail
