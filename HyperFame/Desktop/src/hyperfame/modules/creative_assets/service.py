@@ -496,9 +496,7 @@ def add_font_to_project(context, family: str) -> list[str]:
             "role": "primary" if family_name == family else "script-fallback",
         }
 
-    creative["font_fallback_stack"] = [
-        name for name in catalogue["font_fallback_families"] if name != family
-    ]
+    creative["font_fallback_stack"] = list(catalogue["font_fallback_families"])
     _commit(context, root, document)
     return all_asset_ids
 
