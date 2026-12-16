@@ -178,3 +178,26 @@ This branch update records implementation and automated checks, not production r
 - No automatic MCP tunnel startup was added; existing Settings → Automation Control and explicit connection controls remain unchanged.
 - Source integration only. No test suite, package build, live Groq request or Windows GUI acceptance run is claimed.
 
+
+
+## Timeline Planner JSON and three-stage Studio update
+
+**Committed on main:** implementation added for the simplified three-stage workflow and JSON-driven Timeline Planner.
+
+### Added
+- Studio now has three primary tabs: Timeline Planner, Preview, and Export & Queue.
+- Production Tools and Creative Assets are retained as supporting tabs inside the Planner stage; HyperFrames and GPU Worker remain renderer choices inside Export & Queue.
+- Added the versioned `hyperfame.timeline` JSON interchange module at `src/hyperfame/core/timeline_json.py`.
+- Timeline JSON can be imported, created from an empty native model, and exported as a portable file.
+- Canonical JSON serializes the native renderer-neutral timeline tracks and clips. The compact scene-list form is accepted and converted to native clips.
+- Media references are validated against the active project's media inventory before import. Source files are never copied or moved by timeline JSON import/export.
+- The Timeline Planner now displays visual scene cards and keeps the existing native scene inspector/edit actions connected to the shared project model.
+- Added configurable automatic requirements for visual scenes, narration and duration bounds/tolerance.
+- Added four manual approval checks: story flow, visual relevance, narration/captions and final review.
+- Manual approvals are fingerprinted against relevant project content and reset when that content changes.
+- Added the detailed contract in `docs/modules/TIMELINE_JSON_SCHEMA.md`.
+
+### Boundaries / not claimed
+- The canonical timeline remains the active project's JSON timeline object; the standalone JSON file is an import/export representation, not a parallel editing database.
+- Visual cards currently represent visual clips; audio, captions and overlays remain in the same native timeline JSON and are edited through their existing project tools.
+- This is a source-code update. No Windows GUI acceptance, package build, executable packaging or production-render verification is claimed in this update.
