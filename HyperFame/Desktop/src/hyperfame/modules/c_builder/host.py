@@ -8,8 +8,9 @@ import json
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal, Qt, QSignalBlocker, QUrl
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
     QPlainTextEdit, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
@@ -26,6 +27,7 @@ from hyperfame.core.transcript import TranscriptCue
 from hyperfame.core.timeline_ops import add_clip, add_track, remove_clip
 
 from .catalog import scan_library, merge_catalogs, keyword_for_asset
+from .media_preview import create_media_preview
 from .concat_bridge import import_concat_document, export_concat_document
 from .engine import build_timeline, validate_production_readiness
 from .models import CBuilderPreferences
@@ -54,6 +56,22 @@ class _ScanWorker(QThread):
             self.failed.emit(str(exc))
 
 
+class _MediaPreviewWorker(QThread):
+    completed_preview = Signal(str, str, str, int)
+
+    def __init__(self, asset: MediaAsset, cache_dir: Path, generation: int, parent=None) -> None:
+        super().__init__(parent)
+        self.asset = asset
+        self.cache_dir = cache_dir
+        self.generation = generation
+
+    def run(self) -> None:
+        preview_path, message = create_media_preview(self.asset, self.cache_dir)
+        self.completed_preview.emit(
+            self.asset.asset_id, preview_path or "", message, self.generation
+        )
+
+
 class CBuilderHost(QWidget):
     """Isolated C Builder module; shares HyperFame's project and timeline contracts."""
 
@@ -70,6 +88,10 @@ class CBuilderHost(QWidget):
         self.scan_worker: _ScanWorker | None = None
         self._scan_generation = 0
         self._scan_pending = False
+        self._assets_by_id: dict[str, MediaAsset] = {}
+        self._preview_worker: _MediaPreviewWorker | None = None
+        self._preview_generation = 0
+        self._pending_preview: tuple[MediaAsset, int] | None = None
         self.preferences = CBuilderPreferences()
         self.preview_plan: list[dict] | None = None
         self.preview_timeline: TimelineDocument | None = None
@@ -168,9 +190,12 @@ class CBuilderHost(QWidget):
         self._clear_preview_state()
         self._scan_generation += 1
         self._scan_pending = False
+        self._preview_generation += 1
+        self._pending_preview = None
         self.project_root = Path(root) if root else None
         self.project = document
         self.assets = []
+        self._assets_by_id = {}
         self.cues = []
         self.narration_sections = []
         if not self.project_root or not self.project:
@@ -178,6 +203,9 @@ class CBuilderHost(QWidget):
             self.project_status.setText("No active project. Open or create one in HyperFame.")
             self.media_status.setText("No active project.")
             self.media_table.setRowCount(0)
+            self.media_preview_label.setPixmap(QPixmap())
+            self.media_preview_label.setText("No active project")
+            self.media_preview_details.setText("Open a project to browse media.")
             self.keyword_table.setRowCount(0)
             self.support_table.setRowCount(0)
             self.cue_table.setRowCount(0)
@@ -246,13 +274,50 @@ class CBuilderHost(QWidget):
         self.media_status = QLabel("No media scanned.")
         actions.addWidget(self.media_status, 1)
         layout.addLayout(actions)
+
+        filters = QHBoxLayout()
+        self.media_filter = QComboBox()
+        for label, value in (
+            ("All Media", "all"), ("Videos", "video"), ("Images", "image"),
+            ("Audio", "audio"), ("Speech", "speech"), ("Processed", "processed"),
+        ):
+            self.media_filter.addItem(label, value)
+        self.media_filter.currentIndexChanged.connect(self._filter_media)
+        self.media_search = QLineEdit()
+        self.media_search.setPlaceholderText("Search filename, folder or media type…")
+        self.media_search.textChanged.connect(self._filter_media)
+        filters.addWidget(self.media_filter)
+        filters.addWidget(self.media_search, 1)
+        layout.addLayout(filters)
+
+        browser = QHBoxLayout()
         self.media_table = QTableWidget(0, 7)
         self.media_table.setHorizontalHeaderLabels(
             ["Use", "Filename", "Type", "Duration", "Dimensions", "Size", "Keyword group"]
         )
         self.media_table.horizontalHeader().setStretchLastSection(True)
         self.media_table.setSortingEnabled(False)
-        layout.addWidget(self.media_table, 1)
+        self.media_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.media_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.media_table.currentCellChanged.connect(lambda *_args: self._preview_selected_media())
+        browser.addWidget(self.media_table, 1)
+
+        preview_panel = QVBoxLayout()
+        self.media_preview_label = QLabel("Select media to preview")
+        self.media_preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.media_preview_label.setMinimumSize(280, 180)
+        self.media_preview_label.setMaximumWidth(360)
+        self.media_preview_label.setStyleSheet(
+            "background: #111827; border: 1px solid #334155; border-radius: 8px; color: #94A3B8;"
+        )
+        self.media_preview_details = QLabel("Image, video and audio previews appear here.")
+        self.media_preview_details.setWordWrap(True)
+        self.media_preview_details.setMaximumWidth(360)
+        preview_panel.addWidget(self.media_preview_label, 1)
+        preview_panel.addWidget(self.media_preview_details)
+        browser.addLayout(preview_panel)
+        layout.addLayout(browser, 1)
+
         layout.addWidget(QLabel("Keyword groups — enable/disable groups and adjust planning weight (0–100)."))
         self.keyword_table = QTableWidget(0, 5)
         self.keyword_table.setHorizontalHeaderLabels(["Use", "Keyword", "Type", "Assets", "Weight"])
@@ -895,6 +960,7 @@ class CBuilderHost(QWidget):
                 if existing_id:
                     asset.asset_id = existing_id
         self.assets = assets
+        self._assets_by_id = {asset.asset_id: asset for asset in assets}
         saved_ids = set()
         saved_rules = {}
         saved_supporting = []
@@ -922,6 +988,7 @@ class CBuilderHost(QWidget):
         }
         saved_ids.intersection_update(available_ids)
         use_saved_selection = bool(saved_ids)
+        blocker = QSignalBlocker(self.media_table)
         self.media_table.setRowCount(len(assets))
         for row, asset in enumerate(assets):
             is_main_visual = (
@@ -939,6 +1006,7 @@ class CBuilderHost(QWidget):
                 else Qt.CheckState.Unchecked
             )
             use_item.setData(Qt.ItemDataRole.UserRole, asset.asset_id)
+            use_item.setToolTip(asset.path)
             self.media_table.setItem(row, 0, use_item)
             values = [
                 asset.filename, asset.media_type,
@@ -947,7 +1015,19 @@ class CBuilderHost(QWidget):
                 self._format_size(asset.size_bytes), keyword_for_asset(asset),
             ]
             for column, value in enumerate(values, 1):
-                self.media_table.setItem(row, column, QTableWidgetItem(value))
+                cell = QTableWidgetItem(value)
+                cell.setToolTip(asset.path)
+                self.media_table.setItem(row, column, cell)
+        del blocker
+        self._filter_media()
+        first_visible = next(
+            (row for row in range(self.media_table.rowCount()) if not self.media_table.isRowHidden(row)),
+            None,
+        )
+        if first_visible is not None:
+            self.media_table.setCurrentCell(first_visible, 1)
+        else:
+            self._preview_selected_media()
         self._populate_asset_combos()
         self._refresh_keyword_groups(saved_rules)
         self._refresh_supporting_table(saved_supporting)
@@ -996,6 +1076,102 @@ class CBuilderHost(QWidget):
             return
         self.media_status.setText("Media scan failed.")
         QMessageBox.warning(self, "Media Library", message)
+
+    def _filter_media(self, *_args) -> None:
+        if not hasattr(self, "media_table"):
+            return
+        selected_type = self.media_filter.currentData() if hasattr(self, "media_filter") else "all"
+        query = self.media_search.text().strip().casefold() if hasattr(self, "media_search") else ""
+        narration_root = (
+            Path(self.narration_folder.text()).expanduser().resolve()
+            if hasattr(self, "narration_folder") and self.narration_folder.text().strip()
+            else None
+        )
+        for row in range(self.media_table.rowCount()):
+            item = self.media_table.item(row, 0)
+            asset = self._assets_by_id.get(item.data(Qt.ItemDataRole.UserRole)) if item else None
+            if asset is None:
+                self.media_table.setRowHidden(row, True)
+                continue
+            path = Path(asset.path)
+            if selected_type == "speech":
+                matches_type = bool(
+                    narration_root and self._path_is_within(path, narration_root)
+                ) or any(part.casefold() in {"speech", "voiceover", "narration"} for part in path.parts)
+            elif selected_type == "processed":
+                matches_type = any(
+                    part.casefold() in {"processed", "converted", "transcoded"}
+                    for part in path.parts
+                )
+            else:
+                matches_type = selected_type == "all" or asset.media_type == selected_type
+            haystack = f"{asset.filename} {asset.path} {asset.media_type}".casefold()
+            self.media_table.setRowHidden(row, not (matches_type and (not query or query in haystack)))
+
+    def _preview_selected_media(self) -> None:
+        row = self.media_table.currentRow()
+        item = self.media_table.item(row, 0) if row >= 0 else None
+        asset = self._assets_by_id.get(item.data(Qt.ItemDataRole.UserRole)) if item else None
+        self._preview_generation += 1
+        generation = self._preview_generation
+        if asset is None:
+            self._pending_preview = None
+            self.media_preview_label.setPixmap(QPixmap())
+            self.media_preview_label.setText("Select media to preview")
+            self.media_preview_details.setText("Image, video and audio previews appear here.")
+            return
+        details = [
+            asset.filename,
+            f"Type: {asset.media_type}",
+            f"Size: {self._format_size(asset.size_bytes)}",
+            f"Duration: {asset.duration:.2f}s" if asset.duration is not None else "Duration: —",
+            f"Resolution: {asset.width} × {asset.height}" if asset.width and asset.height else "Resolution: —",
+            asset.path,
+        ]
+        self.media_preview_label.setPixmap(QPixmap())
+        self.media_preview_label.setText("Preparing preview…")
+        self.media_preview_details.setText("\n".join(details))
+        self._pending_preview = (asset, generation)
+        if self._preview_worker is None or not self._preview_worker.isRunning():
+            self._start_media_preview(asset, generation)
+
+    def _start_media_preview(self, asset: MediaAsset, generation: int) -> None:
+        if not self.project_root:
+            self.media_preview_label.setText("Open a project to cache previews.")
+            self._pending_preview = None
+            return
+        self._pending_preview = None
+        worker = _MediaPreviewWorker(asset, self.project_root / "thumbnails", generation, self)
+        self._preview_worker = worker
+        worker.completed_preview.connect(self._on_media_preview_ready)
+        worker.finished.connect(lambda current=worker: self._on_media_preview_finished(current))
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _on_media_preview_ready(self, asset_id: str, preview_path: str, message: str, generation: int) -> None:
+        if generation != self._preview_generation:
+            return
+        if preview_path:
+            pixmap = QPixmap(preview_path)
+            if not pixmap.isNull():
+                self.media_preview_label.setText("")
+                self.media_preview_label.setPixmap(
+                    pixmap.scaled(
+                        self.media_preview_label.size(),
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                )
+                return
+        self.media_preview_label.setPixmap(QPixmap())
+        self.media_preview_label.setText(message)
+
+    def _on_media_preview_finished(self, worker: _MediaPreviewWorker) -> None:
+        if self._preview_worker is worker:
+            self._preview_worker = None
+        pending = self._pending_preview
+        if pending and pending[1] == self._preview_generation:
+            self._start_media_preview(*pending)
 
     def _refresh_keyword_groups(self, saved_rules: dict | None = None) -> None:
         from collections import Counter
