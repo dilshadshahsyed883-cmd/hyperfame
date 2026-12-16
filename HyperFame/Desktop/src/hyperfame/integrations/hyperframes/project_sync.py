@@ -17,6 +17,7 @@ from hyperfame.core.project import save_project
 from hyperfame.core.timeline import TimelineDocument
 
 PINNED_UPSTREAM_REVISION = "3a8ff7f672d9ccc7424709f274f2520235af7ee9"
+SYNC_SCHEMA_VERSION = 2
 WORKSPACE_DIRECTORY = Path(".hyperfame") / "hyperframes"
 
 
@@ -52,7 +53,10 @@ def is_current_sync(workspace: str | Path, project_document: dict[str, Any]) -> 
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return manifest.get("native_project_sha256") == _project_fingerprint(project_document)
+    return (
+        manifest.get("schema_version") == SYNC_SCHEMA_VERSION
+        and manifest.get("native_project_sha256") == _project_fingerprint(project_document)
+    )
 
 def _safe_filename(value: str) -> str:
     name = re.sub(r"[^A-Za-z0-9._-]+", "_", value).strip("._")
@@ -471,7 +475,7 @@ def sync_project(project_root: str | Path, project_document: dict[str, Any]) -> 
     manifest_file = workspace / "hyperfame-sync.json"
     _atomic_text(composition_file, composition)
     manifest = {
-        "schema_version": 1,
+        "schema_version": SYNC_SCHEMA_VERSION,
         "project_id": project_document.get("project_id"),
         "upstream": "https://github.com/heygen-com/hyperframes",
         "upstream_revision": PINNED_UPSTREAM_REVISION,
