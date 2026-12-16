@@ -21,7 +21,7 @@ from mcp.server.fastmcp import FastMCP, Image
 
 from ..services.subprocess_utils import hidden_subprocess_options
 
-mcp = FastMCP("PowerShell MCP")
+mcp = FastMCP("HyperFame MCP")
 
 DEFAULT_TIMEOUT = int(os.getenv("POWERSHELL_MCP_TIMEOUT", "45"))
 MAX_OUTPUT = int(os.getenv("POWERSHELL_MCP_MAX_OUTPUT", "30000"))
