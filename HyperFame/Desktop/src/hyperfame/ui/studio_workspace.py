@@ -22,6 +22,7 @@ from hyperfame.ui.external_editors import (
     find_capcut_executable,
     find_scene_builder_executable,
     launch_external_editor,
+    launch_scene_builder,
 )
 
 
@@ -170,7 +171,7 @@ class StudioWorkspace(QWidget):
             )
             executable = find_scene_builder_executable()
             if executable:
-                launch_external_editor(executable, export_dir)
+                launch_scene_builder(executable, export_dir)
                 QMessageBox.information(
                     self, "Scene Builder",
                     f"Scene Builder Concat export created:{chr(10)}{concat_file}{chr(10)}{chr(10)}"

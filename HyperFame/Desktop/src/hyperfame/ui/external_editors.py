@@ -183,8 +183,22 @@ def create_scene_builder_export(project_root: str | Path, project: dict[str, Any
 
 
 def launch_external_editor(executable: Path, target: Path) -> None:
+    """Launch an editor with its target path as a positional argument."""
     subprocess.Popen(
         [str(executable), str(target)],
+        cwd=str(executable.parent),
+        close_fds=True,
+    )
+
+
+def launch_scene_builder(executable: Path, project_dir: Path) -> None:
+    """Open a Concat project directory using the CLI's explicit --project option."""
+    if not executable.is_file():
+        raise FileNotFoundError(f"Scene Builder executable was not found: {executable}")
+    if not project_dir.is_dir():
+        raise FileNotFoundError(f"Scene Builder project directory was not found: {project_dir}")
+    subprocess.Popen(
+        [str(executable), "--project", str(project_dir)],
         cwd=str(executable.parent),
         close_fds=True,
     )
