@@ -86,8 +86,8 @@ class HyperFramesWorkspace(QWidget):
         heading.setStyleSheet("font-size: 19px; font-weight: 700;")
         layout.addWidget(heading)
         layout.addWidget(QLabel(
-            "Synchronize the active HyperFame project with the official HyperFrames engine. "
-            "Its preview is hosted in the shared Browser Preview tab; the upstream engine remains optional."
+            "The optional official engine uses the shared Browser Preview. Enable HyperFrames and "
+            "sync the active project from Settings; render configuration and actions stay here."
         ))
 
         project_row = QHBoxLayout()
@@ -96,10 +96,25 @@ class HyperFramesWorkspace(QWidget):
         project_row.addWidget(self.native_project_status, 1)
         layout.addLayout(project_row)
 
+        # These are the only HyperFrames configuration controls. Keep them in
+        # Settings while the rendering configuration and actions stay in Export.
+        self.settings_panel = QWidget()
+        settings_layout = QVBoxLayout(self.settings_panel)
+        settings_layout.setContentsMargins(16, 16, 16, 16)
+        settings_layout.setSpacing(12)
+
         self.enable_hyperframes = QCheckBox("Enable HyperFrames feature")
         self.enable_hyperframes.setChecked(self.feature.enabled())
         self.enable_hyperframes.toggled.connect(self._toggle_hyperframes)
-        layout.addWidget(self.enable_hyperframes)
+        settings_layout.addWidget(self.enable_hyperframes)
+
+        sync_row = QHBoxLayout()
+        self.sync_button = QPushButton("Sync Active Project")
+        self.sync_button.clicked.connect(self._sync_hyperframes_project)
+        sync_row.addWidget(self.sync_button)
+        sync_row.addStretch(1)
+        settings_layout.addLayout(sync_row)
+        settings_layout.addStretch(1)
 
         self.hyperframes_status = QLabel()
         self.hyperframes_status.setWordWrap(True)
@@ -111,13 +126,6 @@ class HyperFramesWorkspace(QWidget):
         self.hf_project_path.setPlaceholderText("The active project's HyperFrames workspace appears here after synchronization")
         path_row.addWidget(self.hf_project_path, 1)
         layout.addLayout(path_row)
-
-        sync_row = QHBoxLayout()
-        self.sync_button = QPushButton("Sync Active Project")
-        self.sync_button.clicked.connect(self._sync_hyperframes_project)
-        sync_row.addWidget(self.sync_button)
-        sync_row.addStretch(1)
-        layout.addLayout(sync_row)
 
         # Render settings are arranged as a compact two-column card so every
         # control remains fully visible at normal desktop window sizes.
