@@ -31,7 +31,7 @@ class TimelineTrack:
     order: int = 0
 
     def validate(self) -> None:
-        if self.kind not in {"video", "image", "audio", "text", "overlay"}:
+        if self.kind not in {"video", "image", "audio", "text", "overlay", "layer"}:
             raise TimelineError(f"Unsupported track kind: {self.kind}")
 
 
@@ -67,7 +67,7 @@ class TimelineClip:
             raise TimelineError("Clip volume must not exceed 4.0.")
         if opacity > 1:
             raise TimelineError("Clip opacity must be between 0.0 and 1.0.")
-        if self.kind not in {"video", "image", "audio", "text", "overlay"}:
+        if self.kind not in {"video", "image", "audio", "text", "overlay", "layer"}:
             raise TimelineError(f"Unsupported clip kind: {self.kind}")
         if not isinstance(self.properties, dict):
             raise TimelineError("Clip properties must be an object.")
