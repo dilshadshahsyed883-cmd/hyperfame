@@ -1,8 +1,4 @@
-"""Native Python C Builder module with lazy GUI exports.
-
-Headless data/bridge imports must not require PySide6. The GUI host is loaded
-only when CBuilderHost is explicitly requested.
-"""
+"""Native Python C Builder module with lazy desktop-host loading."""
 
 from .models import CBuilderPreferences
 
