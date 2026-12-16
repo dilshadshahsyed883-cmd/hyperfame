@@ -252,6 +252,17 @@ class CBuilderHost(QWidget):
             button.clicked.connect(callback)
             operations.addWidget(button)
         editor_layout.addLayout(operations)
+        track_operations = QHBoxLayout()
+        for title, callback in (
+            ("Track Up", lambda: self._move_editor_track(-1)),
+            ("Track Down", lambda: self._move_editor_track(1)),
+            ("Delete Track", self._delete_editor_track),
+        ):
+            button = QPushButton(title)
+            button.clicked.connect(callback)
+            track_operations.addWidget(button)
+        track_operations.addStretch(1)
+        editor_layout.addLayout(track_operations)
 
         self.clip_start = QDoubleSpinBox()
         self.clip_start.setRange(0, 86400)
@@ -406,6 +417,62 @@ class CBuilderHost(QWidget):
             self.json_import_status.setText(f"Track added: {name} ({kind}).")
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Add Track", str(exc))
+
+    def _move_editor_track(self, direction: int) -> None:
+        if not self.project or not self.project_root:
+            return
+        track_id = self.clip_track.currentData()
+        if not track_id:
+            QMessageBox.information(self, "Tracks", "Select a track in the clip inspector first.")
+            return
+        try:
+            timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
+            ordered = sorted(timeline.tracks, key=lambda item: (item.order, item.track_id))
+            index = next(i for i, item in enumerate(ordered) if item.track_id == track_id)
+            target = index + direction
+            if target < 0 or target >= len(ordered):
+                return
+            ordered[index], ordered[target] = ordered[target], ordered[index]
+            for order, track in enumerate(ordered):
+                track.order = order
+            self.project["timeline"] = timeline.to_dict()
+            self._save_active_project()
+            self._refresh_timeline()
+            self.json_import_status.setText("Track layer order updated.")
+        except (OSError, ValueError, StopIteration) as exc:
+            QMessageBox.warning(self, "Move Track", str(exc))
+
+    def _delete_editor_track(self) -> None:
+        if not self.project or not self.project_root:
+            return
+        track_id = self.clip_track.currentData()
+        if not track_id:
+            QMessageBox.information(self, "Tracks", "Select a track in the clip inspector first.")
+            return
+        try:
+            timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
+            track = next(item for item in timeline.tracks if item.track_id == track_id)
+            clip_count = sum(1 for clip in timeline.clips if clip.track_id == track_id)
+            answer = QMessageBox.question(
+                self, "Delete Track",
+                f"Delete '{track.name}' and its {clip_count} clip(s)? This cannot be undone.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            timeline.tracks = [item for item in timeline.tracks if item.track_id != track_id]
+            timeline.clips = [item for item in timeline.clips if item.track_id != track_id]
+            for order, item in enumerate(sorted(timeline.tracks, key=lambda row: (row.order, row.track_id))):
+                item.order = order
+            timeline.duration = max((clip.end for clip in timeline.clips), default=0.0)
+            timeline.validate()
+            self.project["timeline"] = timeline.to_dict()
+            self._save_active_project()
+            self._refresh_timeline()
+            self.json_import_status.setText(f"Track deleted: {track.name}.")
+        except (OSError, ValueError, StopIteration) as exc:
+            QMessageBox.warning(self, "Delete Track", str(exc))
 
     def _duplicate_selected_clip(self) -> None:
         if not self.project or not self.project_root:
