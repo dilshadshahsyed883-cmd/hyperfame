@@ -701,3 +701,33 @@ def write_asset_manifest(destination: str | Path | None = None) -> Path:
             pass
         raise
     return target
+
+
+def preview_builtin_sound_path(sound_id: str) -> Path:
+    """Return a local preview file without adding anything to a project timeline."""
+    sound = next((item for item in build_catalogue()["sounds"] if item["id"] == sound_id), None)
+    if sound is None:
+        raise CreativeAssetError(f"Unknown built-in sound: {sound_id}")
+    if sound["kind"] == "bundled":
+        path = source_root() / sound["source_path"]
+        if not path.is_file() or path.is_symlink():
+            raise CreativeAssetError(f"Bundled sound is missing: {sound['name']}")
+        return path
+    folder = application_data_dir() / "creative-assets" / "preview"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / (sound_id.replace(".", "-") + ".wav")
+    payload = _builtin_sound_bytes(sound)
+    descriptor, temporary = tempfile.mkstemp(prefix="sfx-preview-", suffix=".tmp", dir=folder)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, target)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+    return target
