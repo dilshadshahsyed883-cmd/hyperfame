@@ -10,6 +10,7 @@ from hyperfame.core.render_jobs import RenderJobStore
 from hyperfame.core.settings import SettingsStore
 from hyperfame.modules.ai_video_studio.host import AIStudioHost
 from hyperfame.modules.c_builder.host import CBuilderHost
+from hyperfame.modules.creative_assets.panel import CreativeAssetsPanel
 from hyperfame.ui.browser_preview import BrowserPreviewPanel
 from hyperfame.ui.gpu_worker_host import GPUWorkerWorkspace
 from hyperfame.ui.hyperframes_host import HyperFramesWorkspace
@@ -27,6 +28,7 @@ class StudioWorkspace(QWidget):
 
         self.ai_video_studio = AIStudioHost(project_context, settings, self, render_jobs=self.render_jobs)
         self.c_builder = CBuilderHost(settings, project_context=project_context, parent=self)
+        self.creative_assets = CreativeAssetsPanel(settings, project_context, self)
         self.hyperframes = HyperFramesWorkspace(settings, project_context=project_context, parent=self, render_jobs=self.render_jobs)
         self.browser_preview = BrowserPreviewPanel(project_context, self.hyperframes, self)
         self.gpu_worker = GPUWorkerWorkspace(settings, project_context=project_context, parent=self, render_jobs=self.render_jobs)
@@ -35,6 +37,7 @@ class StudioWorkspace(QWidget):
         self.workspace_tabs.setDocumentMode(True)
         self.workspace_tabs.addTab(self.ai_video_studio.studio_widget, "Production")
         self.workspace_tabs.addTab(self.c_builder, "Scenes & Media")
+        self.workspace_tabs.addTab(self.creative_assets, "Creative Assets")
         self.workspace_tabs.addTab(self.browser_preview, "Browser Preview")
         self.workspace_tabs.addTab(self._build_export_panel(), "Render & Export")
 
