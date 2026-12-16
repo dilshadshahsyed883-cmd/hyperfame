@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
+import uuid
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QLabel, QTabWidget, QVBoxLayout, QWidget, QMessageBox
+from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QTimer
+from PySide6.QtWidgets import (
+    QCheckBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+    QPushButton, QTabWidget, QVBoxLayout, QWidget,
+)
 
-from hyperfame.core.settings import SettingsStore
+from hyperfame.core.settings import SettingsStore, application_data_dir
 
 
 class AIStudioHost(QWidget):
@@ -21,6 +27,13 @@ class AIStudioHost(QWidget):
         self._active_render_jobs: dict[str, str] = {}
         self.settings = settings or project_context.settings
         self._controller = None
+        self.chatgpt_tunnel_process = QProcess(self)
+        self.chatgpt_tunnel_process.setProcessChannelMode(QProcess.MergedChannels)
+        self.chatgpt_tunnel_process.started.connect(self._on_chatgpt_tunnel_started)
+        self.chatgpt_tunnel_process.finished.connect(self._on_chatgpt_tunnel_finished)
+        self.chatgpt_tunnel_process.errorOccurred.connect(self._on_chatgpt_tunnel_error)
+        self.chatgpt_tunnel_process.readyReadStandardOutput.connect(self._drain_chatgpt_tunnel_output)
+        self.chatgpt_tunnel_runtime_dir = None
         self.studio_widget = QTabWidget(self)
         self.studio_widget.setDocumentMode(True)
         self.export_widget = None
@@ -89,11 +102,14 @@ class AIStudioHost(QWidget):
         wrapper = QWidget(self)
         layout = QVBoxLayout(wrapper)
         layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(10)
+
         enabled = bool(self.settings.get("automation_control.enabled", False))
         self.automation_enabled = QCheckBox("Enable PowerShell MCP automation controls")
         self.automation_enabled.setChecked(enabled)
         self.automation_enabled.toggled.connect(self._set_automation_enabled)
         layout.addWidget(self.automation_enabled)
+
         permissions = QLabel(
             "Tool approval: prompt before tool calls. File changes require confirmation; "
             "autonomous workflows remain allowlisted."
@@ -101,20 +117,325 @@ class AIStudioHost(QWidget):
         permissions.setWordWrap(True)
         permissions.setStyleSheet("color: #929bb1; padding: 4px 2px;")
         layout.addWidget(permissions)
-        original_panel.setEnabled(enabled)
-        layout.addWidget(original_panel, 1)
+
+        from .services.chatgpt_tunnel import read_saved_profile
+
+        try:
+            saved_profile = read_saved_profile()
+        except Exception:
+            saved_profile = None
+        self._saved_chatgpt_profile = saved_profile
+
+        profile_initialized = bool(
+            self.settings.get("automation_control.profile_initialized", False)
+        )
+        if profile_initialized:
+            saved_binary = str(self.settings.get("automation_control.tunnel_binary", "") or "")
+            saved_id = str(self.settings.get("automation_control.tunnel_id", "") or "")
+        else:
+            saved_binary = str((saved_profile or {}).get("binary") or "")
+            saved_id = str((saved_profile or {}).get("id") or "")
+            if not saved_binary:
+                try:
+                    from .services.powershell_mcp_control import detect_tunnel_client
+                    saved_binary = detect_tunnel_client()
+                except Exception:
+                    saved_binary = ""
+            self.settings.set("automation_control.tunnel_binary", saved_binary)
+            self.settings.set("automation_control.tunnel_id", saved_id)
+            self.settings.set("automation_control.profile_initialized", True)
+
+        self.automation_tabs = QTabWidget(wrapper)
+        self.automation_tabs.setDocumentMode(True)
+
+        connection_page = QWidget(self.automation_tabs)
+        connection_layout = QVBoxLayout(connection_page)
+        connection_layout.setContentsMargins(14, 14, 14, 14)
+        connection_layout.setSpacing(10)
+        connection_layout.addWidget(QLabel(
+            "Connect HyperFame's PowerShell MCP server to ChatGPT through the authenticated tunnel client."
+        ))
+
+        path_row = QHBoxLayout()
+        path_row.addWidget(QLabel("Tunnel path"))
+        self.chatgpt_tunnel_path_input = QLineEdit(saved_binary)
+        self.chatgpt_tunnel_path_input.setPlaceholderText("Path to tunnel-client.exe")
+        path_row.addWidget(self.chatgpt_tunnel_path_input, 1)
+        browse = QPushButton("Browse")
+        browse.clicked.connect(self._browse_chatgpt_tunnel_binary)
+        path_row.addWidget(browse)
+        connection_layout.addLayout(path_row)
+
+        id_row = QHBoxLayout()
+        id_row.addWidget(QLabel("Tunnel ID"))
+        self.chatgpt_tunnel_id_input = QLineEdit(saved_id)
+        self.chatgpt_tunnel_id_input.setPlaceholderText("tunnel_...")
+        id_row.addWidget(self.chatgpt_tunnel_id_input, 1)
+        connection_layout.addLayout(id_row)
+
+        connection_layout.addWidget(QLabel("Runtime API key"))
+        self.chatgpt_tunnel_key_input = QLineEdit()
+        self.chatgpt_tunnel_key_input.setEchoMode(QLineEdit.Password)
+        self.chatgpt_tunnel_key_input.setPlaceholderText(
+            "Saved securely — leave blank to reuse, enter new to replace"
+        )
+        connection_layout.addWidget(self.chatgpt_tunnel_key_input)
+
+        self.chatgpt_saved_key_label = QLabel()
+        self.chatgpt_saved_key_label.setWordWrap(True)
+        self.chatgpt_saved_key_label.setObjectName("Muted")
+        connection_layout.addWidget(self.chatgpt_saved_key_label)
+
+        actions = QHBoxLayout()
+        self.chatgpt_connect_button = QPushButton("Connect ChatGPT")
+        self.chatgpt_connect_button.setObjectName("Primary")
+        self.chatgpt_connect_button.clicked.connect(self._connect_chatgpt_tunnel)
+        self.chatgpt_disconnect_button = QPushButton("Disconnect")
+        self.chatgpt_disconnect_button.clicked.connect(self._disconnect_chatgpt_tunnel)
+        self.chatgpt_disconnect_button.setEnabled(False)
+        actions.addWidget(self.chatgpt_connect_button)
+        actions.addWidget(self.chatgpt_disconnect_button)
+        actions.addStretch(1)
+        connection_layout.addLayout(actions)
+
+        self.chatgpt_tunnel_status_label = QLabel("Disconnected")
+        self.chatgpt_tunnel_status_label.setObjectName("Muted")
+        connection_layout.addWidget(self.chatgpt_tunnel_status_label)
+        connection_layout.addWidget(QLabel(
+            "Tunnel path and ID are saved in HyperFame settings. The runtime API key is stored "
+            "in Windows Credential Manager, never in settings.json."
+        ))
+        connection_layout.addStretch(1)
+
+        self.chatgpt_tunnel_path_input.editingFinished.connect(
+            self._persist_chatgpt_tunnel_settings
+        )
+        self.chatgpt_tunnel_id_input.editingFinished.connect(
+            self._persist_chatgpt_tunnel_settings
+        )
+
+        self.automation_tabs.addTab(connection_page, "ChatGPT Connection")
+        self.automation_tabs.addTab(original_panel, "Advanced PowerShell MCP")
+        self.automation_tabs.setEnabled(enabled)
+        layout.addWidget(self.automation_tabs, 1)
+
         self.automation_control_widget = wrapper
+        self._refresh_chatgpt_saved_key_status()
+        self._refresh_chatgpt_tunnel_controls()
 
     def _set_automation_enabled(self, enabled: bool) -> None:
         self.settings.set("automation_control.enabled", bool(enabled))
-        if not enabled and self._controller is not None:
-            stop_tunnel = getattr(self._controller, "_stop_mcp_tunnel", None)
-            if callable(stop_tunnel):
-                stop_tunnel()
-        if self.automation_control_widget is not None:
-            content = self.automation_control_widget.layout().itemAt(2).widget()
-            if content is not None:
-                content.setEnabled(bool(enabled))
+        if not enabled:
+            self._disconnect_chatgpt_tunnel()
+            if self._controller is not None:
+                stop_tunnel = getattr(self._controller, "_stop_mcp_tunnel", None)
+                if callable(stop_tunnel):
+                    stop_tunnel()
+        self.automation_tabs.setEnabled(bool(enabled))
+        self._refresh_chatgpt_tunnel_controls()
+
+    def _persist_chatgpt_tunnel_settings(self) -> None:
+        self.settings.set(
+            "automation_control.tunnel_binary",
+            self.chatgpt_tunnel_path_input.text().strip(),
+        )
+        self.settings.set(
+            "automation_control.tunnel_id",
+            self.chatgpt_tunnel_id_input.text().strip(),
+        )
+        self.settings.set("automation_control.profile_initialized", True)
+        self._refresh_chatgpt_saved_key_status()
+
+    def _refresh_chatgpt_saved_key_status(self) -> None:
+        from .services.chatgpt_tunnel import read_saved_profile
+
+        tunnel_id = self.chatgpt_tunnel_id_input.text().strip()
+        try:
+            profile = read_saved_profile()
+        except Exception:
+            profile = None
+        self._saved_chatgpt_profile = profile
+        has_key = bool(
+            profile
+            and profile.get("id") == tunnel_id
+            and profile.get("key")
+        )
+        if has_key:
+            self.chatgpt_saved_key_label.setText(
+                "Runtime API key saved securely for this tunnel — leave blank to reuse, enter a new key to replace."
+            )
+        else:
+            self.chatgpt_saved_key_label.setText(
+                "No saved Runtime API key for this tunnel ID. Enter a key when connecting."
+            )
+
+    def _browse_chatgpt_tunnel_binary(self) -> None:
+        current = self.chatgpt_tunnel_path_input.text().strip()
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select tunnel-client.exe",
+            current,
+            "Executable (*.exe);;All files (*)",
+        )
+        if path:
+            self.chatgpt_tunnel_path_input.setText(path)
+            self._persist_chatgpt_tunnel_settings()
+
+    def _connect_chatgpt_tunnel(self) -> None:
+        if self.chatgpt_tunnel_process.state() != QProcess.NotRunning:
+            return
+        from .services.chatgpt_tunnel import (
+            build_mcp_command,
+            build_tunnel_arguments,
+            read_saved_profile,
+            selected_saved_key,
+            valid_tunnel_id,
+            write_saved_profile,
+        )
+
+        try:
+            binary_path = Path(self.chatgpt_tunnel_path_input.text().strip()).expanduser()
+            if not binary_path.is_absolute() or not binary_path.is_file() or binary_path.is_symlink():
+                raise FileNotFoundError("Select a valid absolute path to tunnel-client.exe.")
+            binary = str(binary_path.resolve(strict=True))
+
+            tunnel_id = self.chatgpt_tunnel_id_input.text().strip()
+            if not valid_tunnel_id(tunnel_id):
+                raise ValueError("Enter a valid OpenAI tunnel ID beginning with tunnel_.")
+
+            entered_key = self.chatgpt_tunnel_key_input.text().strip()
+            saved_profile = read_saved_profile()
+            key = selected_saved_key(entered_key, tunnel_id, saved_profile)
+            environment_only = False
+            if not key:
+                key = os.environ.get("CONTROL_PLANE_API_KEY", "").strip()
+                environment_only = bool(key)
+            if (
+                not key
+                or any(character in key for character in ("\r", "\n", "\0"))
+                or key.startswith(("env:", "file:"))
+            ):
+                raise ValueError(
+                    "Runtime API key is required. Enter a new key or use the securely saved key for this tunnel ID."
+                )
+
+            self.chatgpt_tunnel_path_input.setText(binary)
+            self._persist_chatgpt_tunnel_settings()
+
+            if entered_key or (saved_profile and saved_profile.get("id") == tunnel_id and saved_profile.get("key")):
+                write_saved_profile(binary, tunnel_id, key)
+                self._saved_chatgpt_profile = {
+                    "binary": binary,
+                    "id": tunnel_id,
+                    "key": key,
+                    "headless": False,
+                }
+                self._refresh_chatgpt_saved_key_status()
+            elif environment_only:
+                # Environment-provided credentials are intentionally not copied into the vault.
+                pass
+
+            runtime_root = application_data_dir() / "chatgpt-tunnel"
+            runtime_root.mkdir(parents=True, exist_ok=True)
+            runtime_dir = runtime_root / uuid.uuid4().hex
+            runtime_dir.mkdir()
+            self.chatgpt_tunnel_runtime_dir = runtime_dir
+            (runtime_dir / "config.yaml").write_text(
+                "config_version: 1\n",
+                encoding="utf-8",
+            )
+
+            package_root = Path(__file__).resolve().parents[3]
+            mcp_command = build_mcp_command(sys.executable)
+            arguments = build_tunnel_arguments(tunnel_id, mcp_command, runtime_dir)
+
+            environment = QProcessEnvironment.systemEnvironment()
+            environment.insert("CONTROL_PLANE_API_KEY", key)
+            existing_pythonpath = environment.value("PYTHONPATH", "")
+            pythonpath = str(package_root)
+            if existing_pythonpath:
+                pythonpath += os.pathsep + existing_pythonpath
+            environment.insert("PYTHONPATH", pythonpath)
+
+            self.chatgpt_tunnel_process.setProcessEnvironment(environment)
+            self.chatgpt_tunnel_process.setWorkingDirectory(str(package_root))
+            self.chatgpt_tunnel_process.setProgram(binary)
+            self.chatgpt_tunnel_process.setArguments(arguments)
+            self.chatgpt_tunnel_status_label.setText("Connecting to ChatGPT…")
+            self._refresh_chatgpt_tunnel_controls()
+            self.chatgpt_tunnel_process.start()
+            self.chatgpt_tunnel_key_input.clear()
+            key = ""
+        except Exception as exc:
+            self._cleanup_chatgpt_tunnel_runtime()
+            QMessageBox.warning(self, "ChatGPT connection failed", str(exc))
+            self._refresh_chatgpt_tunnel_controls()
+
+    def _on_chatgpt_tunnel_started(self) -> None:
+        # The child already inherited the launch environment; clear the key from
+        # the QProcess object's retained environment after process creation.
+        self.chatgpt_tunnel_process.setProcessEnvironment(QProcessEnvironment.systemEnvironment())
+        self.chatgpt_tunnel_status_label.setText(
+            "Tunnel process started · waiting for ChatGPT connection readiness."
+        )
+        self._refresh_chatgpt_tunnel_controls()
+
+    def _drain_chatgpt_tunnel_output(self) -> None:
+        # Do not mirror raw tunnel output into the UI or logs; it may contain identifiers.
+        self.chatgpt_tunnel_process.readAllStandardOutput()
+
+    def _on_chatgpt_tunnel_finished(self, exit_code: int, _exit_status) -> None:
+        if exit_code == 0:
+            self.chatgpt_tunnel_status_label.setText("Disconnected")
+        else:
+            self.chatgpt_tunnel_status_label.setText(
+                f"Tunnel stopped with exit code {exit_code}."
+            )
+        self.chatgpt_tunnel_process.setProcessEnvironment(QProcessEnvironment.systemEnvironment())
+        self._cleanup_chatgpt_tunnel_runtime()
+        self._refresh_chatgpt_tunnel_controls()
+
+    def _on_chatgpt_tunnel_error(self, _error) -> None:
+        self.chatgpt_tunnel_process.setProcessEnvironment(QProcessEnvironment.systemEnvironment())
+        self.chatgpt_tunnel_status_label.setText(
+            "Tunnel could not start: " + self.chatgpt_tunnel_process.errorString()
+        )
+        self._cleanup_chatgpt_tunnel_runtime()
+        self._refresh_chatgpt_tunnel_controls()
+
+    def _disconnect_chatgpt_tunnel(self) -> None:
+        if self.chatgpt_tunnel_process.state() == QProcess.NotRunning:
+            return
+        self.chatgpt_tunnel_status_label.setText("Disconnecting…")
+        self.chatgpt_tunnel_process.terminate()
+        QTimer.singleShot(8000, self._force_stop_chatgpt_tunnel)
+        self._refresh_chatgpt_tunnel_controls()
+
+    def _force_stop_chatgpt_tunnel(self) -> None:
+        if self.chatgpt_tunnel_process.state() != QProcess.NotRunning:
+            self.chatgpt_tunnel_process.kill()
+
+    def _refresh_chatgpt_tunnel_controls(self) -> None:
+        if not hasattr(self, "chatgpt_connect_button"):
+            return
+        running = self.chatgpt_tunnel_process.state() != QProcess.NotRunning
+        enabled = self.automation_enabled.isChecked()
+        self.chatgpt_connect_button.setEnabled(enabled and not running)
+        self.chatgpt_disconnect_button.setEnabled(enabled and running)
+
+    def _cleanup_chatgpt_tunnel_runtime(self) -> None:
+        runtime_dir = getattr(self, "chatgpt_tunnel_runtime_dir", None)
+        self.chatgpt_tunnel_runtime_dir = None
+        if runtime_dir is None:
+            return
+        try:
+            if runtime_dir.exists():
+                for child in runtime_dir.iterdir():
+                    if child.is_file():
+                        child.unlink(missing_ok=True)
+                runtime_dir.rmdir()
+        except OSError:
+            pass
 
     def _install_project_bridge(self) -> None:
         controller = self._controller
@@ -320,6 +641,12 @@ class AIStudioHost(QWidget):
             self.studio_widget.setCurrentIndex(index)
 
     def closeEvent(self, event) -> None:
+        if self.chatgpt_tunnel_process.state() != QProcess.NotRunning:
+            self.chatgpt_tunnel_process.terminate()
+            if not self.chatgpt_tunnel_process.waitForFinished(5000):
+                self.chatgpt_tunnel_process.kill()
+                self.chatgpt_tunnel_process.waitForFinished(2000)
+            self._cleanup_chatgpt_tunnel_runtime()
         if self._controller is not None:
             controller = self._controller
             pipeline_thread = getattr(controller, "pipeline_thread", None)
