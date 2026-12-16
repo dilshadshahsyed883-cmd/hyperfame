@@ -95,3 +95,18 @@ Implemented on `agent/issue-8-production-planning`:
 - Background music is represented as contiguous native audio clips, with the configured lower volume applied while supporting clips are on screen.
 
 Preview behavior: Plan, Intro and Video previews open an isolated, read-only browser session using HyperFame's existing PreviewServer. Intro and body previews are time-range bounded, play native media/audio, and never replace or save the active project. Unsupported advanced effects may differ from final export.
+
+
+## Timeline Planner JSON integration
+
+The native HyperFame project timeline JSON is the single source of truth. The standalone versioned `hyperfame.timeline` file is used for import/export and does not create a second editing database.
+
+- Import JSON validates the schema, native track/clip model and media IDs against the active project's inventory before applying changes.
+- Create New Timeline initializes an empty native timeline while preserving project identity, settings and media inventory.
+- Export JSON serializes the active native timeline, requirements and manual approvals.
+- The visual storyboard displays visual clips from the native JSON; scene property edits and move/remove actions update the shared project timeline.
+- Automatic requirements check visual media, optional narration, duration bounds, media references, file availability and known source ranges.
+- Manual approvals cover story flow, visual relevance, narration/captions and final review. A content fingerprint invalidates approvals after relevant project changes.
+- The compact scene-list JSON form is accepted on import and converted to native tracks/clips. Canonical export uses the native track/clip representation.
+
+See `docs/modules/TIMELINE_JSON_SCHEMA.md` for the version 1 contract.
