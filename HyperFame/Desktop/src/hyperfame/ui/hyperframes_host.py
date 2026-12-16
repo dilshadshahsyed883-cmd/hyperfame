@@ -13,7 +13,11 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
+    QGroupBox,
     QHBoxLayout,
+    QFrame,
+    QScrollArea,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -64,9 +68,19 @@ class HyperFramesWorkspace(QWidget):
         self._preview_stopping = False
         self._preview_restart_pending = False
 
-        layout = QVBoxLayout(self)
+        root_layout = QVBoxLayout(self)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content_widget = QWidget()
+        layout = QVBoxLayout(content_widget)
         layout.setContentsMargins(22, 20, 22, 22)
-        layout.setSpacing(12)
+        layout.setSpacing(14)
+        scroll.setWidget(content_widget)
+        root_layout.addWidget(scroll)
 
         heading = QLabel("HyperFrames — Official Rendering Engine")
         heading.setStyleSheet("font-size: 19px; font-weight: 700;")
@@ -105,7 +119,15 @@ class HyperFramesWorkspace(QWidget):
         sync_row.addStretch(1)
         layout.addLayout(sync_row)
 
-        render_form = QFormLayout()
+        # Render settings are arranged as a compact two-column card so every
+        # control remains fully visible at normal desktop window sizes.
+        render_group = QGroupBox("Render settings")
+        render_group.setObjectName("HyperFramesRenderSettings")
+        render_grid = QGridLayout(render_group)
+        render_grid.setContentsMargins(16, 18, 16, 14)
+        render_grid.setHorizontalSpacing(18)
+        render_grid.setVerticalSpacing(12)
+
         self.hf_format = QComboBox()
         self.hf_format.addItems(["mp4", "webm", "mov", "gif", "png-sequence", "hls"])
         self.hf_quality = QComboBox()
@@ -118,12 +140,29 @@ class HyperFramesWorkspace(QWidget):
         self.hf_workers.setRange(0, 24)
         self.hf_workers.setSpecialValueText("Auto")
         self.hf_browser_gpu = QCheckBox("Disable browser GPU acceleration")
-        render_form.addRow("Output format", self.hf_format)
-        render_form.addRow("Quality", self.hf_quality)
-        render_form.addRow("Frame rate", self.hf_fps)
-        render_form.addRow("Render workers", self.hf_workers)
-        render_form.addRow("Browser capture", self.hf_browser_gpu)
-        layout.addLayout(render_form)
+
+        for control in (self.hf_format, self.hf_quality, self.hf_fps, self.hf_workers):
+            control.setMinimumHeight(36)
+
+        def setting_field(label_text: str, control: QWidget) -> QWidget:
+            field = QWidget(render_group)
+            field_layout = QVBoxLayout(field)
+            field_layout.setContentsMargins(0, 0, 0, 0)
+            field_layout.setSpacing(5)
+            label = QLabel(label_text)
+            label.setObjectName("Muted")
+            field_layout.addWidget(label)
+            field_layout.addWidget(control)
+            return field
+
+        render_grid.addWidget(setting_field("Output format", self.hf_format), 0, 0)
+        render_grid.addWidget(setting_field("Quality preset", self.hf_quality), 0, 1)
+        render_grid.addWidget(setting_field("Frame rate (FPS)", self.hf_fps), 1, 0)
+        render_grid.addWidget(setting_field("Render workers", self.hf_workers), 1, 1)
+        render_grid.addWidget(self.hf_browser_gpu, 2, 0, 1, 2)
+        render_grid.setColumnStretch(0, 1)
+        render_grid.setColumnStretch(1, 1)
+        layout.addWidget(render_group)
 
         actions = QHBoxLayout()
         self.check_button = QPushButton("Check Project")
@@ -133,13 +172,18 @@ class HyperFramesWorkspace(QWidget):
         self.stop_button.clicked.connect(self._stop_process)
         self.render_button.clicked.connect(self._render_project)
         for button in (self.check_button, self.stop_button, self.render_button):
+            button.setMinimumHeight(38)
             actions.addWidget(button)
+        actions.setSpacing(10)
         layout.addLayout(actions)
 
         self.hf_output = QPlainTextEdit()
         self.hf_output.setReadOnly(True)
         self.hf_output.setPlaceholderText("HyperFrames CLI output will appear here.")
-        layout.addWidget(self.hf_output, 1)
+        self.hf_output.setMinimumHeight(140)
+        self.hf_output.setMaximumHeight(220)
+        layout.addWidget(self.hf_output)
+        layout.addStretch(1)
         self.project_context.projectChanged.connect(self._on_shared_project_changed)
         self.project_context.projectUpdated.connect(self._on_shared_project_updated)
         self._on_shared_project_changed(self.project_context.root, self.project_context.document)
