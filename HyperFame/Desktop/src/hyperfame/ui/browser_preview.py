@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import shutil
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, QUrl, Qt
+from PySide6.QtCore import QProcess, QTimer, QUrl, Qt
 from PySide6.QtWidgets import (
     QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSlider,
     QVBoxLayout, QWidget
@@ -81,6 +82,8 @@ class BrowserPreviewPanel(QWidget):
         self._refresh_scheduled = False
         self._fallback_message = ""
         self._ready_status = ""
+        self._open_chrome_when_ready = False
+        self._chrome_opened_for_session = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
@@ -94,6 +97,11 @@ class BrowserPreviewPanel(QWidget):
         self.status = QLabel("No project selected")
         self.status.setObjectName("Muted")
         header.addWidget(self.status)
+        self.open_chrome_button = QPushButton("Open in Chrome")
+        self.open_chrome_button.setToolTip("Open this active HyperFrames Studio preview in Google Chrome")
+        self.open_chrome_button.setEnabled(False)
+        self.open_chrome_button.clicked.connect(self.open_in_chrome)
+        header.addWidget(self.open_chrome_button)
         self.refresh_button = QPushButton("Refresh")
         self.refresh_button.clicked.connect(self.refresh_preview)
         header.addWidget(self.refresh_button)
@@ -177,8 +185,86 @@ class BrowserPreviewPanel(QWidget):
             self.hyperframes_workspace.previewReady.connect(self._on_hyperframes_preview_ready)
             self.hyperframes_workspace.previewError.connect(self._on_hyperframes_preview_error)
             self.hyperframes_workspace.previewAvailabilityChanged.connect(self._schedule_preview_refresh)
+        self._update_open_chrome_enabled()
         if self.project_context.is_open:
             self._on_project_changed(self.project_context.root, self.project_context.document)
+
+    def _update_open_chrome_enabled(self) -> None:
+        available = bool(
+            self.project_context.is_open
+            and self.hyperframes_workspace is not None
+            and self.hyperframes_workspace.can_preview()
+        )
+        self.open_chrome_button.setEnabled(available)
+        if not available:
+            self._open_chrome_when_ready = False
+            self._chrome_opened_for_session = False
+
+    @staticmethod
+    def _find_chrome_executable() -> str | None:
+        candidates: list[Path] = []
+        if os.name == "nt":
+            for variable in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+                base = os.environ.get(variable)
+                if base:
+                    candidates.append(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe")
+            names = ("chrome.exe", "chrome")
+        else:
+            candidates.extend((
+                Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+                Path("/usr/bin/google-chrome"),
+                Path("/usr/bin/google-chrome-stable"),
+            ))
+            names = ("google-chrome", "google-chrome-stable")
+        for candidate in candidates:
+            if candidate.is_file():
+                return str(candidate)
+        for name in names:
+            located = shutil.which(name)
+            if located:
+                return located
+        return None
+
+    def open_in_chrome(self) -> None:
+        """Open the active official HyperFrames Studio URL in Google Chrome."""
+        self._update_open_chrome_enabled()
+        if not self.open_chrome_button.isEnabled() or self.hyperframes_workspace is None:
+            QMessageBox.information(
+                self, "HyperFrames Preview",
+                "Enable HyperFrames and sync the active project before opening its Studio preview.",
+            )
+            return
+        self._open_chrome_when_ready = True
+        if not self.hyperframes_workspace.start_embedded_preview():
+            self._open_chrome_when_ready = False
+            QMessageBox.warning(
+                self, "HyperFrames Preview",
+                "The official HyperFrames preview could not be started. Check the HyperFrames Engine status and try again.",
+            )
+
+    def _launch_chrome(self, value: str) -> bool:
+        url = QUrl(value)
+        if url.scheme() != "http" or url.host() != "127.0.0.1" or url.port() <= 0:
+            QMessageBox.warning(self, "Open in Chrome", "HyperFrames returned an invalid local preview URL.")
+            return False
+        executable = self._find_chrome_executable()
+        if not executable:
+            QMessageBox.warning(
+                self, "Google Chrome not found",
+                "Google Chrome could not be found. Install Chrome or add chrome.exe to PATH, then try again.",
+            )
+            return False
+        try:
+            result = QProcess.startDetached(executable, [url.toString()])
+            started = result[0] if isinstance(result, tuple) else bool(result)
+        except (OSError, RuntimeError, TypeError):
+            started = False
+        if not started:
+            QMessageBox.warning(self, "Open in Chrome", "Google Chrome could not be launched.")
+            return False
+        self._chrome_opened_for_session = True
+        self.status.setText("Official HyperFrames Studio · opened in Chrome")
+        return True
 
     @staticmethod
     def _clock(value: float) -> str:
@@ -197,6 +283,7 @@ class BrowserPreviewPanel(QWidget):
         self._on_project_changed(self.project_context.root, self.project_context.document)
 
     def _on_project_changed(self, root, document) -> None:
+        self._update_open_chrome_enabled()
         next_root = Path(root).resolve() if root else None
         if next_root != self._project_root:
             self._project_root = next_root
@@ -474,7 +561,7 @@ class BrowserPreviewPanel(QWidget):
             )
 
     def _on_hyperframes_preview_ready(self, url: str) -> None:
-        if self._view is None or not self.project_context.is_open:
+        if not self.project_context.is_open:
             return
         if (
             self.hyperframes_workspace is None
@@ -484,16 +571,28 @@ class BrowserPreviewPanel(QWidget):
             return
         parsed = QUrl(url)
         if parsed.scheme() != "http" or parsed.host() != "127.0.0.1" or parsed.port() <= 0:
+            self._open_chrome_when_ready = False
             self._on_hyperframes_preview_error("HyperFrames returned an unsafe preview URL.")
             return
         self.server.stop()
         self._active_mode = "hyperframes"
         self._set_native_controls_enabled(False)
-        self._page.set_allowed_url(url)
-        self._view.load(parsed)
-        self.status.setText("Official HyperFrames Studio · starting")
+        chrome_opened = False
+        if self._open_chrome_when_ready:
+            self._open_chrome_when_ready = False
+            chrome_opened = self._launch_chrome(url)
+        if self._view is not None and self._page is not None:
+            self._page.set_allowed_url(url)
+            self._view.load(parsed)
+            suffix = " · Chrome also open" if chrome_opened else ""
+            self.status.setText(f"Official HyperFrames Studio · starting{suffix}")
+        elif chrome_opened:
+            self.status.setText("Official HyperFrames Studio · opened in Chrome")
 
     def _on_hyperframes_preview_error(self, message: str) -> None:
+        if self._open_chrome_when_ready:
+            self._open_chrome_when_ready = False
+            QMessageBox.warning(self, "HyperFrames Preview", message)
         if self._active_mode != "hyperframes" or not self.project_context.is_open:
             return
         self._fallback_message = f"HyperFrames preview unavailable: {message}"
@@ -503,6 +602,9 @@ class BrowserPreviewPanel(QWidget):
     def _on_load_finished(self, ok: bool) -> None:
         if not ok:
             if self._active_mode == "hyperframes":
+                if self._chrome_opened_for_session:
+                    self.status.setText("Embedded preview failed · official preview remains open in Chrome")
+                    return
                 self._on_hyperframes_preview_error("The embedded HyperFrames page failed to load.")
             else:
                 self.status.setText("Preview failed to load. Check media paths and the application log.")
