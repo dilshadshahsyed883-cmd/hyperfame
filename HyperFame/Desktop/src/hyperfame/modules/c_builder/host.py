@@ -307,6 +307,7 @@ class CBuilderHost(QWidget):
             self.scene_cards.clear()
             self.keyframe_table.setRowCount(0)
             self.keyframe_status.setText("No scene selected.")
+            self._refresh_json_workspace_status()
             return
         self.project_path.setText(str(self.project_root))
         self.project_status.setText(f"{self.project.get('title', self.project_root.name)}\n{self.project_root}")
