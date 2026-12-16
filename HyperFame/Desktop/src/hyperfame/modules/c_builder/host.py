@@ -19,6 +19,8 @@ from hyperfame.core.keyframes import KEYFRAME_PROPERTIES, INTERPOLATIONS, normal
 from hyperfame.core.media_library import MediaAsset
 from hyperfame.core.project import PROJECT_FILENAME, create_project, load_project, save_project
 from hyperfame.core.settings import SettingsStore
+from hyperfame.preview.server import PreviewServer
+import hyperfame.ui.browser_preview as browser_preview_module
 from hyperfame.core.timeline import TimelineClip, TimelineDocument
 from hyperfame.core.transcript import TranscriptCue
 from hyperfame.core.timeline_ops import add_clip, add_track, remove_clip
@@ -1664,6 +1666,61 @@ class CBuilderHost(QWidget):
             QMessageBox.warning(self, "C Builder Reroll", str(exc))
 
     def _show_plan_preview(self, title: str, start: float = 0.0, end: float | None = None) -> None:
+        if not self.preview_timeline or not self.preview_project:
+            return
+        end = self.preview_timeline.duration if end is None else end
+        if browser_preview_module.WEBENGINE_AVAILABLE:
+            server = PreviewServer()
+            try:
+                url = server.start(
+                    self.project_root,
+                    self.preview_project,
+                    start_seconds=start,
+                    end_seconds=end,
+                )
+                dialog = QDialog(self)
+                dialog.setWindowTitle(title)
+                dialog.resize(1120, 720)
+                layout = QVBoxLayout(dialog)
+                status = QLabel(
+                    "Read-only native browser preview · media stays in its original folders. "
+                    "Advanced effects may differ from the final render."
+                )
+                status.setWordWrap(True)
+                layout.addWidget(status)
+                view = browser_preview_module.QWebEngineView(dialog)
+                page = browser_preview_module._RestrictedPreviewPage(server, view)
+                view.setPage(page)
+                settings = view.settings()
+                settings.setAttribute(
+                    browser_preview_module.QWebEngineSettings.WebAttribute.JavascriptEnabled, True
+                )
+                settings.setAttribute(
+                    browser_preview_module.QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, False
+                )
+                settings.setAttribute(
+                    browser_preview_module.QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, False
+                )
+                settings.setAttribute(
+                    browser_preview_module.QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False
+                )
+                layout.addWidget(view, 1)
+                close = QPushButton("Close")
+                close.clicked.connect(dialog.accept)
+                layout.addWidget(close)
+                view.load(QUrl(url))
+                dialog.finished.connect(lambda _result: server.stop())
+                dialog.exec()
+            except Exception as exc:
+                QMessageBox.warning(self, "C Builder Browser Preview", str(exc))
+            finally:
+                server.stop()
+            return
+        self._show_sequence_table_preview(title, start, end)
+
+    def _show_sequence_table_preview(
+        self, title: str, start: float = 0.0, end: float | None = None
+    ) -> None:
         if not self.preview_timeline:
             return
         end = self.preview_timeline.duration if end is None else end
@@ -1672,8 +1729,7 @@ class CBuilderHost(QWidget):
         dialog.resize(980, 560)
         layout = QVBoxLayout(dialog)
         note = QLabel(
-            "Read-only sequence preview. It shows the exact native timeline plan and selected sources; "
-            "pixel-rendered playback is handled by the separate preview/render adapter."
+            "Read-only sequence preview. It shows the native timeline plan, timing, roles and selected sources."
         )
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -1681,9 +1737,7 @@ class CBuilderHost(QWidget):
         table.setHorizontalHeaderLabels(["Start (s)", "Duration (s)", "Type", "Role", "Source", "Label"])
         table.horizontalHeader().setStretchLastSection(True)
         table.setSortingEnabled(False)
-        asset_names = {
-            asset.asset_id: asset.filename for asset in self.assets
-        }
+        asset_names = {asset.asset_id: asset.filename for asset in self.assets}
         for row in self.preview_project.get("assets", []) if self.preview_project else []:
             if isinstance(row, dict) and row.get("asset_id"):
                 asset_names.setdefault(
@@ -1691,16 +1745,13 @@ class CBuilderHost(QWidget):
                     str(row.get("filename") or row.get("path") or row["asset_id"]),
                 )
         clips = sorted(self.preview_timeline.clips, key=lambda clip: (clip.start, clip.track_id))
-        visible = [
-            clip for clip in clips
-            if clip.end > start and clip.start < end
-        ]
+        visible = [clip for clip in clips if clip.end > start and clip.start < end]
         table.setRowCount(len(visible))
         for row, clip in enumerate(visible):
             role = str(clip.properties.get("role", ""))
             values = (
-                f"{clip.start:.3f}",
-                f"{clip.duration:.3f}",
+                f"{max(clip.start, start) - start:.3f}",
+                f"{min(clip.end, end) - max(clip.start, start):.3f}",
                 clip.kind,
                 role,
                 asset_names.get(clip.asset_id, clip.asset_id),
