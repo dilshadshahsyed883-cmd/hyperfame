@@ -763,7 +763,9 @@ class CreativeAssetsPanel(QWidget):
         try:
             preset_id = self._selected_caption_preset() or "cuda-caption.classic-subtitle"
             clip_ids = apply_srt_cues(self.project_context, self.staged_srt_cues, preset_id=preset_id)
-            self._show_success(f"Applied {len(clip_ids)} staged SRT cues as editable text clips.")
+            applied_count = len(clip_ids)
+            self.staged_srt_cues = []
+            self._show_success(f"Applied {applied_count} staged SRT cues as editable text clips.")
         except Exception as exc:
             self._show_error(str(exc))
 
