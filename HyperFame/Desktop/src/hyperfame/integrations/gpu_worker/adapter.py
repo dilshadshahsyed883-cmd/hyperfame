@@ -290,7 +290,7 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
         manifest["gpuCaptionRequest"] = deepcopy(caption_request)
 
     try:
-        manifest = attach_render_projection(manifest, creative)
+        manifest = attach_render_projection(manifest, creative, root)
     except ValueError as exc:
         raise GPUCompatibilityError(str(exc)) from exc
 
