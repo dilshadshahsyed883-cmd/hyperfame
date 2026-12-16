@@ -66,7 +66,7 @@ class MetricCard(QFrame):
         title = QLabel(label)
         title.setObjectName("MetricLabel")
         glyph = QLabel(icon)
-        glyph.setStyleSheet("color: #a18cff; font-size: 16pt;")
+        glyph.setStyleSheet("color: #2f6fda; font-size: 16pt;")
         top.addWidget(title)
         top.addStretch(1)
         top.addWidget(glyph)

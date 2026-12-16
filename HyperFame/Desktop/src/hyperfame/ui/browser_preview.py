@@ -149,7 +149,7 @@ class BrowserPreviewPanel(QWidget):
                 self._page.set_allowed_url(None)
             if self._view is not None:
                 self._view.setHtml(
-                    "<html><body style='background:#10131b;color:#e8ecf2;font:16px Segoe UI;padding:32px'>"
+                    "<html><body style='background:#f7f7f8;color:#202123;font:16px Segoe UI;padding:32px'>"
                     "<h2>No active project</h2><p>Open a project to preview its scenes and media.</p></body></html>"
                 )
             self.status.setText("No project selected")
@@ -179,7 +179,7 @@ class BrowserPreviewPanel(QWidget):
             self.status.setText("Starting official HyperFrames preview…")
             self._page.set_allowed_url(None)
             self._view.setHtml(
-                "<html><body style='background:#10131b;color:#e8ecf2;font:16px Segoe UI;padding:32px'>"
+                "<html><body style='background:#f7f7f8;color:#202123;font:16px Segoe UI;padding:32px'>"
                 "<h2>Starting official HyperFrames Studio</h2><p>Waiting for the local preview server…</p></body></html>"
             )
             if not self.hyperframes_workspace.start_embedded_preview():
@@ -208,7 +208,7 @@ class BrowserPreviewPanel(QWidget):
             self._active_mode = "unavailable"
             self.status.setText(f"Preview error: {exc}")
             self._view.setHtml(
-                "<html><body style='background:#10131b;color:#e8ecf2;font:16px Segoe UI;padding:32px'>"
+                "<html><body style='background:#f7f7f8;color:#202123;font:16px Segoe UI;padding:32px'>"
                 "<h2>Preview unavailable</h2><p>The project preview could not be started.</p></body></html>"
             )
 

@@ -82,15 +82,15 @@ class MainWindow(QMainWindow):
         mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
         mark.setFixedSize(34, 34)
         mark.setStyleSheet(
-            "background: #7657ed; color: white; border-radius: 10px; "
+            "background: #2f6fda; color: white; border-radius: 10px; "
             "font-size: 17pt; font-weight: 800;"
         )
         brand = QVBoxLayout()
         brand.setSpacing(0)
         name = QLabel("HyperFame")
-        name.setStyleSheet("font-size: 12pt; font-weight: 750; color: #f4f3ff;")
+        name.setStyleSheet("font-size: 12pt; font-weight: 750; color: #202123;")
         edition = QLabel("STUDIO  /  DESKTOP")
-        edition.setStyleSheet("font-size: 7pt; letter-spacing: 1px; color: #858da5;")
+        edition.setStyleSheet("font-size: 7pt; letter-spacing: 1px; color: #6b7280;")
         brand.addWidget(name)
         brand.addWidget(edition)
         row.addWidget(mark)
@@ -98,10 +98,10 @@ class MainWindow(QMainWindow):
 
         separator = QFrame()
         separator.setFrameShape(QFrame.Shape.VLine)
-        separator.setStyleSheet("color: #2a3043;")
+        separator.setStyleSheet("color: #e5e7eb;")
         row.addWidget(separator)
         project_label = QLabel("ACTIVE PROJECT")
-        project_label.setStyleSheet("font-size: 8pt; color: #7f89a2; font-weight: 700;")
+        project_label.setStyleSheet("font-size: 8pt; color: #6b7280; font-weight: 700;")
         row.addWidget(project_label)
 
         self.project_selector = QComboBox()
@@ -110,7 +110,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self.project_selector)
 
         new_project = QPushButton("+ New")
-        new_project.setObjectName("Primary")
+        new_project.setObjectName("PrimaryButton")
         new_project.clicked.connect(self.create_project)
         open_project = QPushButton("Open Project")
         open_project.setObjectName("GhostButton")
@@ -136,7 +136,7 @@ class MainWindow(QMainWindow):
             control.setFixedSize(34, 32)
             control.setToolTip(tooltip)
             if glyph == "×":
-                control.setStyleSheet("QPushButton:hover { background: #522b3b; color: #ffb7c4; }")
+                control.setStyleSheet("QPushButton:hover { background: #fee2e2; color: #b91c1c; }")
             control.clicked.connect(action)
             row.addWidget(control)
         return bar
@@ -158,7 +158,7 @@ class MainWindow(QMainWindow):
                 heading = QLabel(group)
                 heading.setStyleSheet(
                     "font-size: 7pt; font-weight: 750; letter-spacing: 1.2px; "
-                    "color: #69738c; padding: 13px 10px 4px;"
+                    "color: #6b7280; padding: 13px 10px 4px;"
                 )
                 layout.addWidget(heading)
             button = QPushButton(f"  {glyph}     {key}")
@@ -179,10 +179,10 @@ class MainWindow(QMainWindow):
         bottom_layout.setSpacing(4)
         bottom_layout.addWidget(QLabel("WORKSPACE STATUS"))
         self.workspace_state = QLabel("●  Studio ready")
-        self.workspace_state.setStyleSheet("font-size: 9pt; color: #65d8a6; font-weight: 650;")
+        self.workspace_state.setStyleSheet("font-size: 9pt; color: #15803d; font-weight: 650;")
         bottom_layout.addWidget(self.workspace_state)
         self.workspace_detail = QLabel("One shared project · one preview")
-        self.workspace_detail.setStyleSheet("font-size: 8pt; color: #858da5;")
+        self.workspace_detail.setStyleSheet("font-size: 8pt; color: #6b7280;")
         self.workspace_detail.setWordWrap(True)
         bottom_layout.addWidget(self.workspace_detail)
         layout.addWidget(bottom)
@@ -190,19 +190,19 @@ class MainWindow(QMainWindow):
 
     def _statusbar(self) -> QWidget:
         footer = QFrame()
-        footer.setStyleSheet("background: #0e111a; border-top: 1px solid #22283a;")
+        footer.setObjectName("StatusBar")
         footer.setFixedHeight(27)
         row = QHBoxLayout(footer)
         row.setContentsMargins(16, 0, 12, 0)
         dot = QLabel("●")
-        dot.setStyleSheet("color: #58d6a0; font-size: 8pt;")
+        dot.setStyleSheet("color: #16a34a; font-size: 8pt;")
         row.addWidget(dot)
         self.status_label = QLabel("Ready · no background services auto-started")
-        self.status_label.setStyleSheet("font-size: 8pt; color: #858da5;")
+        self.status_label.setStyleSheet("font-size: 8pt; color: #6b7280;")
         row.addWidget(self.status_label)
         row.addStretch(1)
         version = QLabel("HYPERFAME  ·  DESKTOP")
-        version.setStyleSheet("font-size: 7pt; letter-spacing: 1px; color: #606a82;")
+        version.setStyleSheet("font-size: 7pt; letter-spacing: 1px; color: #9ca3af;")
         row.addWidget(version)
         row.addWidget(QSizeGrip(footer))
         return footer
