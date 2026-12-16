@@ -28,6 +28,7 @@ from .service import (
     clear_color_grading,
     import_user_sound_to_mine,
     list_mine_sounds,
+    write_asset_manifest,
 )
 from .captions import (
     CaptionPresetStore,
@@ -72,6 +73,9 @@ class CreativeAssetsPanel(QWidget):
         heading.setStyleSheet("font-size: 18px; font-weight: 700;")
         layout.addWidget(heading)
         layout.addWidget(self.status)
+        self.manifest_button = QPushButton("Generate SHA-256 Asset Manifest")
+        self.manifest_button.clicked.connect(self._generate_manifest)
+        layout.addLayout(self._button_row(self.manifest_button))
         layout.addWidget(self.tabs, 1)
 
         self.project_context.projectChanged.connect(self._refresh_project_state)
@@ -272,6 +276,13 @@ class CreativeAssetsPanel(QWidget):
         self.overlay_add_button.clicked.connect(self._add_overlay)
         layout.addLayout(self._button_row(self.overlay_add_button))
         return page
+
+    def _generate_manifest(self):
+        try:
+            path = write_asset_manifest()
+            self._show_success(f"Creative asset manifest generated: {path}")
+        except Exception as exc:
+            self._show_error(str(exc))
 
     def _load_catalogue(self):
         try:
