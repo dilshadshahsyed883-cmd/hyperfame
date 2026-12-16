@@ -47,7 +47,7 @@ These features are intentionally not represented as complete:
 - Native audio recording, microphone selection, voiceover take management and waveform playback.
 - ASR/karaoke word alignment, caption batch processing, advanced subtitle formats and full caption preset renderer.
 - Pixel-accurate scene preview and actual typography rasterization.
-- Pixel-accurate scene/video playback preview and actual typography rasterization; the current planning previews are read-only native timeline/asset sequence views.\n- Native transition/effect/animation parity, keyframe curves, masks, particles, color grading, overlays and SFX.
+- Advanced effect parity and pixel-perfect final-render equivalence; browser previews use HyperFame's shared native preview server and may differ from final export for unsupported effects.\n- Native transition/effect/animation parity, keyframe curves, masks, particles, color grading, overlays and SFX.
 - FFmpeg export, CUDA/NVDEC/NVENC rendering, resumable GPU jobs and cloud-worker submission.
 - Live/Headless MCP C Builder tools.
 
@@ -93,4 +93,4 @@ Implemented on `agent/issue-8-production-planning`:
 - Readiness validation reports missing transcript timing, invalid media selections, missing narration/music, inactive keyword groups and output-path problems.
 - Background music is represented as contiguous native audio clips, with the configured lower volume applied while supporting clips are on screen.
 
-Preview limitation: Plan/Intro/Video previews currently show the read-only native clip sequence, timing, role and selected source. They do not render pixels or play a composed video; that remains the responsibility of the separate Studio preview/render adapter.
+Preview behavior: Plan, Intro and Video previews open an isolated, read-only browser session using HyperFame's existing PreviewServer. Intro and body previews are time-range bounded, play native media/audio, and never replace or save the active project. Unsupported advanced effects may differ from final export.
