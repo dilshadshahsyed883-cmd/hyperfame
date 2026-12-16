@@ -36,17 +36,122 @@ _EDITOR_ONLY_PROPERTIES = {
 }
 
 
-def _concat_clip_keys(clip_id: str, properties: dict[str, Any], duration: float) -> list[dict[str, Any]] | None:
-    """Translate HyperFame's seconds-based keyframes into native Concat ClipKey rows.
+def _concat_clip_keys(
+    clip_id: str,
+    properties: dict[str, Any],
+    duration: float,
+    clip_start: float = 0.0,
+) -> list[dict[str, Any]] | None:
+    """Translate HyperFame keyframes into native Concat ClipKey rows.
 
-    Concat keys use clip-relative normalized time (0..1), native property names,
-    and the native ease aliases. The GPU worker contract is deliberately not
-    extended: features Concat cannot represent are rejected before packaging.
+    HyperFame stores both property-grouped normalized keys (at) and older
+    flat local/absolute-time rows (time). Concat expects at as a normalized
+    clip fraction and native property/ease names.
     """
     if "keyframes" not in properties:
         return None
+    raw = properties.get("keyframes")
+    if raw is None:
+        return []
+
+    aliases = {
+        "scale": ("scale_x", "scale_y"),
+        "zoom": ("scale_x", "scale_y"),
+        "scaleX": ("scale_x",),
+        "scaleY": ("scale_y",),
+        "scale_x": ("scale_x",),
+        "scale_y": ("scale_y",),
+        "positionX": ("position_x",),
+        "positionY": ("position_y",),
+        "offsetX": ("position_x",),
+        "offsetY": ("position_y",),
+        "x": ("position_x",),
+        "y": ("position_y",),
+        "position_x": ("position_x",),
+        "position_y": ("position_y",),
+        "rotation": ("rotation",),
+        "opacity": ("opacity",),
+        "volume": ("volume",),
+    }
+    ease_aliases = {
+        "linear": "linear",
+        "in": "ease-in",
+        "ease-in": "ease-in",
+        "out": "ease-out",
+        "ease-out": "ease-out",
+        "inOut": "ease-in-out",
+        "ease-in-out": "ease-in-out",
+    }
+    preset_beziers = {
+        (0.0, 0.0, 1.0, 1.0): "linear",
+        (0.42, 0.0, 1.0, 1.0): "ease-in",
+        (0.0, 0.0, 0.58, 1.0): "ease-out",
+        (0.42, 0.0, 0.58, 1.0): "ease-in-out",
+    }
+    rows: list[dict[str, Any]] = []
+
+    def append_row(item: Any, grouped_property: str | None = None) -> None:
+        if not isinstance(item, dict):
+            raise GPUCompatibilityError(f"Clip {clip_id} contains an invalid keyframe row.")
+        property_name = str(item.get("property") or grouped_property or "")
+        targets = aliases.get(property_name)
+        if targets is None:
+            raise GPUCompatibilityError(
+                f"Clip {clip_id} uses unsupported keyframe property '{property_name}'."
+            )
+        try:
+            if "time" in item:
+                local_time = max(0.0, float(item["time"]) - float(clip_start))
+            elif "at" in item:
+                at = float(item["at"])
+                if not math.isfinite(at) or not 0.0 <= at <= 1.0:
+                    raise ValueError("normalized keyframe position must be between 0 and 1")
+                local_time = at * float(duration)
+            else:
+                raise ValueError("keyframe row is missing 'time' or 'at'")
+            value = float(item["value"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise GPUCompatibilityError(f"Clip {clip_id} has an invalid keyframe: {exc}") from exc
+        interpolation = item.get("interpolation")
+        if interpolation not in {"linear", "hold", "ease-in", "ease-out", "ease-in-out"}:
+            ease = item.get("ease")
+            try:
+                ease_key = tuple(round(float(part), 6) for part in ease)
+            except (TypeError, ValueError):
+                ease_key = ()
+            if ease_key in preset_beziers:
+                interpolation = preset_beziers[ease_key]
+            elif isinstance(interpolation, str) and interpolation in ease_aliases:
+                interpolation = ease_aliases[interpolation]
+            else:
+                raise GPUCompatibilityError(
+                    f"Clip {clip_id} uses an easing curve not represented by the "
+                    "renderer-neutral keyframe model."
+                )
+        for target in targets:
+            rows.append({
+                "time": local_time,
+                "property": target,
+                "value": value,
+                "interpolation": interpolation,
+            })
+
+    if isinstance(raw, dict):
+        for grouped_property, values in raw.items():
+            if not isinstance(values, list):
+                raise GPUCompatibilityError(
+                    f"Clip {clip_id} keyframes for '{grouped_property}' must be a list."
+                )
+            for item in values:
+                append_row(item, str(grouped_property))
+    elif isinstance(raw, list):
+        for item in raw:
+            append_row(item)
+    else:
+        raise GPUCompatibilityError(f"Clip {clip_id} keyframes must be a list or property map.")
+
     try:
-        frames = normalize_keyframes(properties.get("keyframes"))
+        frames = normalize_keyframes(rows)
     except (TypeError, ValueError) as exc:
         raise GPUCompatibilityError(f"Clip {clip_id} has invalid keyframes: {exc}") from exc
     if not frames:
@@ -125,7 +230,6 @@ def _concat_clip_keys(clip_id: str, properties: dict[str, Any], duration: float)
         })
     native_keys.sort(key=lambda item: (item["property"], item["at"]))
     return native_keys
-
 
 def _asset_path(root: Path, value: Any, asset_id: str) -> Path:
     if not isinstance(value, str) or not value.strip():
@@ -365,7 +469,7 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
         for key in _NATIVE_CLIP_FIELDS:
             if key in properties:
                 converted[key] = deepcopy(properties[key])
-        mapped_keys = _concat_clip_keys(clip.clip_id, properties, float(clip.duration))
+        mapped_keys = _concat_clip_keys(clip.clip_id, properties, float(clip.duration), float(clip.start))
         if mapped_keys is not None and (mapped_keys or "keys" not in converted):
             converted["keys"] = mapped_keys
         if clip.kind == "text" and "text" not in converted:
