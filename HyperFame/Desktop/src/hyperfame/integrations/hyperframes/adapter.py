@@ -27,7 +27,7 @@ class HyperFramesAdapter:
     ALLOWED_COMMANDS = frozenset({
         "add", "audio", "benchmark", "beats", "browser", "catalog", "check",
         "cloud", "cloudrun", "compositions", "doctor", "info", "init",
-        "keyframes", "lambda", "lint", "normalize-audio", "preview", "render",
+        "keyframes", "lambda", "lint", "media-treatment", "normalize-audio", "preview", "render",
         "snapshot", "timeline", "transcribe", "tts",
     })
 

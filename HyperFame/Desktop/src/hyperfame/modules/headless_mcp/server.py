@@ -10,20 +10,50 @@ from typing import Any
 
 from .services import HeadlessMCPError, build_services
 from .tools import ToolRegistry, register_tools
+from hyperfame.modules.headless_engines.register import register_tools as register_headless_engine_tools
 
 
 def create_registry() -> tuple[ToolRegistry, Any]:
     services = build_services()
     registry = ToolRegistry()
     register_tools(registry, services)
+    register_headless_engine_tools(registry, services)
     return registry, services
+
+
+def _tool_response_content(payload: dict[str, Any], TextContent: Any, ImageContent: Any) -> list[Any]:
+    """Serialize tool metadata as text and preserve upstream image blocks as MCP images."""
+    result = payload.get("result")
+    image_items: list[Any] = []
+    if isinstance(result, dict) and isinstance(result.get("content"), list):
+        result = dict(result)
+        safe_content = []
+        for block in result["content"]:
+            if isinstance(block, dict) and block.get("type") == "image":
+                data = block.get("data")
+                mime_type = block.get("mimeType") or block.get("mime_type")
+                if isinstance(data, str) and data and isinstance(mime_type, str) and mime_type:
+                    image_items.append(ImageContent(type="image", data=data, mimeType=mime_type))
+                    safe_content.append({
+                        key: value for key, value in block.items()
+                        if key not in {"data", "mime_type"}
+                    })
+                    continue
+            safe_content.append(block)
+        result["content"] = safe_content
+        payload = {**payload, "result": result}
+    text_item = TextContent(
+        type="text",
+        text=json.dumps(payload, ensure_ascii=False, default=str),
+    )
+    return [text_item, *image_items]
 
 
 def create_server():
     """Create the MCP SDK server lazily so importing the services needs no MCP SDK."""
     try:
         from mcp.server import Server
-        from mcp.types import TextContent, Tool
+        from mcp.types import ImageContent, TextContent, Tool
     except ImportError as exc:
         raise RuntimeError(
             "The MCP SDK is not installed. Install requirements/headless-mcp.txt."
@@ -53,7 +83,7 @@ def create_server():
         except Exception:
             services.logger.exception("Unhandled MCP transport failure for %s", name)
             payload = {"ok": False, "error": {"code": "internal_error", "message": "Tool execution failed."}}
-        return [TextContent(type="text", text=json.dumps(payload, ensure_ascii=False, default=str))]
+        return _tool_response_content(payload, TextContent, ImageContent)
 
     return server, services
 

@@ -1,0 +1,36 @@
+name: HyperFame Headless Engines
+
+on:
+  push:
+    branches:
+      - agent/headless-engines
+      - main
+  pull_request:
+    paths:
+      - "HyperFame/Desktop/src/hyperfame/modules/headless_engines/**"
+      - "HyperFame/Desktop/tests/test_headless_engines.py"
+      - "HyperFame/Desktop/src/hyperfame/integrations/hyperframes/**"
+      - ".github/workflows/headless-engines.yml"
+
+jobs:
+  headless-engines:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test runner
+        run: python -m pip install --upgrade pip pytest
+      - name: Compile Python entry points
+        working-directory: HyperFame/Desktop
+        env:
+          PYTHONPATH: src
+        run: python -m py_compile scripts/build_concat_mcp.py scripts/smoke_test_concat_mcp.py src/hyperfame/modules/headless_engines/concat_mcp.py
+      - name: Run headless engine tests
+        working-directory: HyperFame/Desktop
+        env:
+          PYTHONPATH: src
+        run: python -m pytest tests/test_headless_engines.py -q
