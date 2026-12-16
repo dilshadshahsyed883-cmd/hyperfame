@@ -18,10 +18,10 @@ from typing import Any
 
 SOURCE_REPOSITORY = "https://github.com/dilshadshahsyed883-cmd/scenebuilder"
 COLOR_GRADING_PRESET_NAMES = (
-    ("hyperfame.color-grade.cinematic", "Cinematic"),
-    ("hyperfame.color-grade.sports-vibrant", "Sports Vibrant"),
-    ("hyperfame.color-grade.dark-documentary", "Dark Documentary"),
-    ("hyperfame.color-grade.natural-hd", "Natural HD"),
+    ("hyperfame.color-grade.source-1", "Source preset 1 — name pending"),
+    ("hyperfame.color-grade.source-2", "Source preset 2 — name pending"),
+    ("hyperfame.color-grade.source-3", "Source preset 3 — name pending"),
+    ("hyperfame.color-grade.source-4", "Source preset 4 — name pending"),
 )
 
 
