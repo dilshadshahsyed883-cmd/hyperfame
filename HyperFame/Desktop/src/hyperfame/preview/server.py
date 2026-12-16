@@ -25,17 +25,33 @@ from hyperfame.core.timeline import TimelineDocument
 
 
 def _asset_file(root: Path, asset: dict[str, Any]) -> Path | None:
-    raw = str(asset.get("relative_path") or asset.get("path") or "").strip()
-    if not raw:
-        return None
-    candidate = Path(raw).expanduser()
-    if not candidate.is_absolute():
-        candidate = root / candidate
-    try:
-        candidate = candidate.resolve(strict=True)
-    except OSError:
-        return None
-    return candidate if candidate.is_file() else None
+    """Resolve the first existing asset location, preferring the canonical path.
+
+    Older MCP imports could store a project-relative display path while keeping
+    the actual source in an absolute ``path``/``original_path`` field. Try each
+    recorded location so those projects remain previewable after the importer
+    switches to portable project-local copies.
+    """
+    root = root.resolve()
+    seen: set[str] = set()
+    for key in ("path", "relative_path", "original_path"):
+        raw = str(asset.get(key) or "").strip()
+        if not raw:
+            continue
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            candidate = root / candidate
+        try:
+            resolved = candidate.resolve(strict=True)
+        except OSError:
+            continue
+        identity = str(resolved).casefold()
+        if identity in seen:
+            continue
+        seen.add(identity)
+        if resolved.is_file():
+            return resolved
+    return None
 
 
 def _native_preview_html(
