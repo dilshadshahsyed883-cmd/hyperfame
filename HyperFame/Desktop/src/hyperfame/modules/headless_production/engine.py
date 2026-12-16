@@ -1336,8 +1336,9 @@ class HeadlessProductionService:
         # The minimum useful duration is one visible frame, not 10% of a clip.
         # This allows short in/out phases even when the source clip is very long.
         minimum_duration_factor = min(1.0, frame / clip.duration)
+        default_duration = 0.1 if preset_index == 41 else 1.0
         duration_factor = _safe_number(
-            settings.get("duration", 1.0), "duration", minimum_duration_factor, 1.0
+            settings.get("duration", default_duration), "duration", minimum_duration_factor, 1.0
         )
         speed = _safe_number(settings.get("speed", 1.0), "speed", 0.25, 3.0)
         transform = clip.properties.get("transform", {})
