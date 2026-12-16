@@ -171,10 +171,7 @@ class CreativeAssetTests(unittest.TestCase):
             ):
                 sound = import_user_sound_to_mine(input_wav)
                 self.assertEqual(sound["name"], "user-sound")
-                timeline = TimelineDocument(
-                    width=1920, height=1080, fps=30.0, duration=0.0,
-                    tracks=[], clips=[],
-                )
+                timeline = TimelineDocument(fps=30.0, duration=0.0, tracks=[], clips=[])
                 context = _FakeProjectContext(
                     root / "project",
                     {"metadata": {}, "assets": [], "timeline": timeline.to_dict()},
@@ -211,10 +208,7 @@ class CreativeAssetTests(unittest.TestCase):
                 label="Video",
                 properties={"videoEffects": [manual]},
             )
-            timeline = TimelineDocument(
-                width=1920, height=1080, fps=30.0, duration=2.0,
-                tracks=[track], clips=[clip],
-            )
+            timeline = TimelineDocument(fps=30.0, duration=2.0, tracks=[track], clips=[clip])
             context = _FakeProjectContext(
                 root,
                 {"metadata": {}, "assets": [], "timeline": timeline.to_dict()},
