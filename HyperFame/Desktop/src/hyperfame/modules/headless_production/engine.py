@@ -17,6 +17,7 @@ import re
 from pathlib import Path
 import tempfile
 import time
+import tomllib
 from typing import Any, Callable
 from uuid import uuid4
 
@@ -70,7 +71,7 @@ TOOL_DESCRIPTIONS = {
     "timeline_read": "Read the active native timeline, tracks, clips and media inventory.",
     "clips_select": "Return paged clip IDs filtered by type, track, time or group.",
     "timeline_validate": "Validate native timeline structure and media references.",
-    "batch_edit": "Dry-run or atomically commit revision-bound native timeline edits. Supports bulk_animation, bulk_transition, bulk_effects, bulk_adjustment and bulk_canvas in one transaction, targeting explicit clipIds or a track/type/time filter.",
+    "batch_edit": "Dry-run or atomically commit revision-bound native timeline edits. Supports bulk_animation, bulk_transition, bulk_effects, bulk_adjustment, bulk_color_grade and bulk_canvas in one transaction, targeting explicit clipIds or a track/type/time filter.",
     "edit_apply": "Apply one native timeline edit command as a single undoable change.",
     "edit_undo": "Undo the latest committed headless edit.",
     "edit_redo": "Redo the latest undone headless edit.",
@@ -1257,7 +1258,7 @@ class HeadlessProductionService:
             members = set(_compound_clip_ids(project, compound))
             if not set(ids).issubset(members):
                 raise HeadlessProductionError("Batch target includes clips outside the requested compound group.")
-        if action in {"bulk_animation", "bulk_transition", "bulk_effects", "bulk_adjustment", "bulk_canvas"}:
+        if action in {"bulk_animation", "bulk_transition", "bulk_effects", "bulk_adjustment", "bulk_color_grade", "bulk_canvas"}:
             invalid_kind = [clip_id for clip_id in ids if find_clip(timeline, clip_id).kind not in {"image", "video"}]
             if invalid_kind:
                 raise HeadlessProductionError(f"{action} only supports image/video clips.")
@@ -1411,6 +1412,78 @@ class HeadlessProductionService:
             ]
         return [{"property": property_name, **point} for point in points]
 
+    def _validate_color_grade_settings(self, preset_id: str, settings: dict[str, Any]) -> dict[str, float]:
+        """Validate colour controls against the bundled native effect manifest.
+
+        Curve coordinates use the upstream flat parameter convention:
+        luma.0.x, luma.0.y, luma.1.x, luma.1.y (and red/green/blue).
+        """
+        if not isinstance(settings, dict) or not settings:
+            raise HeadlessProductionError("Color grading requires a non-empty settings object.")
+
+        parameter_rows: list[dict[str, Any]] = []
+        manifest_path = Path(__file__).with_name("data") / "effects" / f"{preset_id}.toml"
+        if manifest_path.is_file():
+            try:
+                manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+                parameter_rows = manifest.get("param", [])
+            except (OSError, tomllib.TOMLDecodeError) as exc:
+                raise HeadlessProductionError(f"Cannot read colour effect manifest: {preset_id}") from exc
+        elif preset_id.startswith("concat.lut-"):
+            lut_path = Path(__file__).with_name("data") / "cinematic_luts.json"
+            try:
+                lut_rows = json.loads(lut_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise HeadlessProductionError("Cannot read the cinematic LUT catalogue.") from exc
+            lut = next((row for row in lut_rows if isinstance(row, dict) and row.get("id") == preset_id), None)
+            if lut is None:
+                raise HeadlessProductionError(f"Unknown cinematic LUT: {preset_id}")
+            parameter_rows = lut.get("params", [])
+        else:
+            raise HeadlessProductionError(f"Unsupported native colour-grade preset: {preset_id}")
+
+        parameters = {
+            str(row.get("key")): row for row in parameter_rows
+            if isinstance(row, dict) and row.get("key")
+        }
+        curve_names = {
+            key for key, row in parameters.items() if row.get("type") == "curve"
+        }
+        normalized: dict[str, float] = {}
+        curve_points: dict[str, dict[int, dict[str, float]]] = {}
+        for key, value in settings.items():
+            parameter = parameters.get(key)
+            if parameter is not None:
+                if parameter.get("type") == "curve":
+                    raise HeadlessProductionError(
+                        f"{key} is a curve; provide point coordinates such as {key}.0.x and {key}.0.y."
+                    )
+                normalized[key] = _safe_number(
+                    value, key, parameter.get("min"), parameter.get("max")
+                )
+                continue
+            match = re.fullmatch(r"(luma|red|green|blue)\.(\d{1,2})\.(x|y)", str(key))
+            if not match or match.group(1) not in curve_names:
+                raise HeadlessProductionError(f"Unknown colour-grade parameter: {key}")
+            channel, point_text, axis = match.groups()
+            point_index = int(point_text)
+            if point_index > 15:
+                raise HeadlessProductionError("Curve point indexes must be between 0 and 15.")
+            coordinate = _safe_number(value, str(key), 0.0, 1.0)
+            normalized[str(key)] = coordinate
+            curve_points.setdefault(channel, {}).setdefault(point_index, {})[axis] = coordinate
+
+        for channel, points in curve_points.items():
+            ordered = sorted(points.items())
+            if len(ordered) < 2:
+                raise HeadlessProductionError(f"{channel} curve requires at least two points.")
+            if any(set(point.values()) != {"x", "y"} for _, point in ordered):
+                raise HeadlessProductionError(f"Every {channel} curve point requires both x and y.")
+            x_values = [point["x"] for _, point in ordered]
+            if any(right <= left for left, right in zip(x_values, x_values[1:])):
+                raise HeadlessProductionError(f"{channel} curve x coordinates must increase strictly.")
+        return normalized
+
     def _apply_batch_preset(self, action: str, operation: dict[str, Any],
                             project: dict[str, Any], timeline: TimelineDocument) -> dict[str, Any]:
         mode = str(operation.get("mode", ""))
@@ -1494,6 +1567,63 @@ class HeadlessProductionService:
                     changed.append(clip_id)
             else:
                 raise HeadlessProductionError("Unsupported bulk_canvas mode.")
+        elif action == "bulk_color_grade":
+            preset_id = str(operation.get("presetId") or "concat.adjust")
+            if mode == "reset":
+                for clip_id in ids:
+                    clip = find_clip(timeline, clip_id)
+                    native = self._native_clip(clip)
+                    effects = native.setdefault("videoEffects", [])
+                    remaining = [
+                        effect for effect in effects
+                        if not (
+                            effect.get("id") in {"concat.adjust", "concat.curves"}
+                            or str(effect.get("id", "")).startswith(("concat.lut-", "concat.look."))
+                        )
+                    ]
+                    if len(remaining) != len(effects):
+                        native["videoEffects"] = remaining
+                        clip.properties["videoEffects"] = deepcopy(remaining)
+                        changed.append(clip_id)
+                    else:
+                        skipped.append(clip_id)
+            elif mode == "remove":
+                for clip_id in ids:
+                    clip = find_clip(timeline, clip_id)
+                    native = self._native_clip(clip)
+                    effects = native.setdefault("videoEffects", [])
+                    remaining = [effect for effect in effects if effect.get("id") != preset_id]
+                    if len(remaining) != len(effects):
+                        native["videoEffects"] = remaining
+                        clip.properties["videoEffects"] = deepcopy(remaining)
+                        changed.append(clip_id)
+                    else:
+                        skipped.append(clip_id)
+            elif mode == "apply":
+                requested = operation.get("settings")
+                if not isinstance(requested, dict) or not requested:
+                    raise HeadlessProductionError("bulk_color_grade apply requires non-empty settings.")
+                for clip_id in ids:
+                    clip = find_clip(timeline, clip_id)
+                    native = self._native_clip(clip)
+                    effects = native.setdefault("videoEffects", [])
+                    if not isinstance(effects, list) or any(not isinstance(effect, dict) for effect in effects):
+                        raise HeadlessProductionError(f"Clip {clip_id} native effect chain is invalid.")
+                    existing = next((effect for effect in effects if effect.get("id") == preset_id), {})
+                    existing_params = existing.get("params", {})
+                    if not isinstance(existing_params, dict):
+                        raise HeadlessProductionError(f"Clip {clip_id} has invalid {preset_id} parameters.")
+                    merged = {**deepcopy(existing_params), **deepcopy(requested)}
+                    settings = self._validate_color_grade_settings(preset_id, merged)
+                    effect = {**deepcopy(existing), "id": preset_id, "params": settings, "enabled": True}
+                    updated = [row for row in effects if row.get("id") != preset_id] + [effect]
+                    native["videoEffects"] = updated
+                    # The browser preview reads this mirror to display its explicit
+                    # "colour effect pending" notice; native Concat data remains authoritative.
+                    clip.properties["videoEffects"] = deepcopy(updated)
+                    changed.append(clip_id)
+            else:
+                raise HeadlessProductionError("bulk_color_grade mode must be apply, remove or reset.")
         elif action == "bulk_effects":
             if mode in {"random", "favorites", "particle", "remove_particles"}:
                 provider = self._provider("bulk_effects")
@@ -1736,7 +1866,7 @@ class HeadlessProductionService:
                     "_stableTrackId": str(UUID(sha256(f"{seed}:track".encode("ascii")).hexdigest()[:32])),
                     "_deterministicSeed": seed,
                 }
-                if action in {"bulk_animation", "bulk_transition", "bulk_effects", "bulk_adjustment", "bulk_canvas"}:
+                if action in {"bulk_animation", "bulk_transition", "bulk_effects", "bulk_adjustment", "bulk_color_grade", "bulk_canvas"}:
                     provider = self._provider(action)
                     if callable(provider):
                         report = provider({**stable_operation, "timeline": timeline, "project": candidate})
