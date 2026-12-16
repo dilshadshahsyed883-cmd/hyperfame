@@ -13,6 +13,7 @@ from concurrent.futures import Future
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 from urllib.parse import urlsplit, urlunsplit
 from io import BytesIO
 
@@ -1273,6 +1274,208 @@ def run_verified_workflow(steps: list[dict[str, Any]], confirm_modifications: bo
         "steps_succeeded": completed,
         "results": results,
     }
+
+
+
+# HyperFame sectioned narration controls. These are separate from OS PowerShell tools.
+_NARRATION_JOBS: dict[str, dict[str, Any]] = {}
+_NARRATION_JOBS_LOCK = threading.RLock()
+
+
+def _resolve_narration_project(project_folder: str) -> tuple[Path, Path]:
+    raw = Path(str(project_folder or "")).expanduser()
+    if not raw.is_absolute():
+        raise ValueError("Provide an absolute path to the HyperFame project folder.")
+    if raw.is_symlink():
+        raise ValueError("Symbolic-link project folders are not accepted.")
+    root = raw.resolve(strict=True)
+    if not root.is_dir() or not (root / "project.json").is_file():
+        raise ValueError("Folder must be an existing HyperFame project containing project.json.")
+    manifest = root / "Narration" / "narration_sections.json"
+    if manifest.is_symlink() or not manifest.is_file():
+        raise FileNotFoundError("Sectioned narration manifest not found in this project.")
+    resolved_manifest = manifest.resolve(strict=True)
+    if not resolved_manifest.is_relative_to(root):
+        raise ValueError("Narration manifest resolves outside the selected project.")
+    return root, resolved_manifest
+
+
+def _record_narration_progress(job_id: str, event: dict) -> None:
+    if not isinstance(event, dict):
+        return
+    with _NARRATION_JOBS_LOCK:
+        job = _NARRATION_JOBS.get(job_id)
+        if job is None:
+            return
+        job["events"].append(dict(event))
+        job["events"] = job["events"][-40:]
+        event_status = str(event.get("status", "")).casefold()
+        if event_status in {"started", "processing", "transcribing", "cached"}:
+            job["status"] = "running"
+        elif event_status in {"completed", "partial"}:
+            job["status"] = event_status
+
+
+def _finish_narration_job(job_id: str, future) -> None:
+    try:
+        result = future.result()
+        summary = result.get("transcription_summary", {}) if isinstance(result, dict) else {}
+        failed = int(summary.get("failed", 0))
+        state = "partial" if failed else "completed"
+        payload = {
+            "transcript_file": result.get("transcript_file", "") if isinstance(result, dict) else "",
+            "transcript_text_file": result.get("transcript_text_file", "") if isinstance(result, dict) else "",
+            "transcription_summary": summary,
+        }
+        error = ""
+    except BaseException as exc:
+        state = "cancelled" if isinstance(exc, (InterruptedError,)) or "cancel" in str(exc).casefold() else "failed"
+        payload, error = {}, str(exc)
+    with _NARRATION_JOBS_LOCK:
+        job = _NARRATION_JOBS.get(job_id)
+        if job is not None:
+            job.update(status=state, result=payload, error=error, finished_utc=datetime.now(timezone.utc).isoformat())
+
+
+@mcp.tool()
+def hyperfame_narration_sections_status(project_folder: str) -> dict:
+    """Read sectioned narration/transcription status without changing project files."""
+    try:
+        root, manifest_path = _resolve_narration_project(project_folder)
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        sections = manifest.get("sections", [])
+        if not isinstance(sections, list):
+            raise ValueError("Narration manifest has an invalid sections list.")
+        rows = []
+        counts = {"total": len(sections), "completed": 0, "failed": 0, "missing": 0, "cancelled": 0}
+        for row in sections:
+            transcription = row.get("transcription", {}) if isinstance(row, dict) else {}
+            status = str(transcription.get("status", "missing"))
+            if status not in counts:
+                status = "missing"
+            counts[status] += 1
+            rows.append({
+                "section_id": row.get("section_id", ""),
+                "audio_file": row.get("audio_file", ""),
+                "transcript_file": row.get("transcript_file", ""),
+                "transcription_status": status,
+                "clip_after": row.get("clip_after"),
+                "gap_after_ms": row.get("gap_after_ms", 0),
+                "error": transcription.get("error", ""),
+            })
+        return {
+            "success": True,
+            "project": root.name,
+            "manifest": str(manifest_path.relative_to(root)).replace("\\", "/"),
+            "audio_status": manifest.get("status", "unknown"),
+            "transcription_summary": manifest.get("transcription_summary", counts),
+            "counts": counts,
+            "sections": rows,
+            "combined_transcript": manifest.get("combined_transcript", ""),
+        }
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@mcp.tool()
+def hyperfame_narration_retry_failed_transcripts(
+    project_folder: str,
+    model: str = "",
+    language: str = "en",
+) -> dict:
+    """Start background Groq transcription for missing/failed sections only; valid transcripts and audio are reused."""
+    try:
+        root, manifest_path = _resolve_narration_project(project_folder)
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        sections = manifest.get("sections", [])
+        if not isinstance(sections, list) or not sections:
+            raise ValueError("Narration manifest contains no sections.")
+        from ..services.secure_settings import load_groq_key
+        from ..engines.groq_transcriber import DEFAULT_GROQ_MODEL
+        from ..services.pipeline import start_section_transcript_recovery_background
+
+        api_key = load_groq_key()
+        if not api_key:
+            raise ValueError("Groq API key is not configured in HyperFame Settings.")
+        selected_model = str(model or DEFAULT_GROQ_MODEL).strip()
+        selected_language = str(language or "en").strip()
+        if not selected_model or len(selected_model) > 120:
+            raise ValueError("Provide a valid Groq transcription model.")
+        if not selected_language or len(selected_language) > 20:
+            raise ValueError("Provide a valid language code.")
+
+        job_id = uuid4().hex
+        with _NARRATION_JOBS_LOCK:
+            _NARRATION_JOBS[job_id] = {
+                "job_id": job_id,
+                "project": root.name,
+                "project_folder": str(root),
+                "status": "queued",
+                "events": [],
+                "result": {},
+                "error": "",
+                "created_utc": datetime.now(timezone.utc).isoformat(),
+                "finished_utc": "",
+                "handle": None,
+            }
+        handle = start_section_transcript_recovery_background(
+            root,
+            api_key=api_key,
+            transcription_model=selected_model,
+            language=selected_language,
+            progress=lambda event, ident=job_id: _record_narration_progress(ident, event),
+        )
+        with _NARRATION_JOBS_LOCK:
+            _NARRATION_JOBS[job_id]["handle"] = handle
+        handle.future.add_done_callback(lambda future, ident=job_id: _finish_narration_job(ident, future))
+        _audit("hyperfame_narration_retry_failed_transcripts", {"project": root.name, "job_id": job_id})
+        return {
+            "success": True,
+            "job_id": job_id,
+            "status": "queued",
+            "message": "Transcript recovery started in the background. Poll hyperfame_narration_transcription_job_status for progress.",
+        }
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@mcp.tool()
+def hyperfame_narration_transcription_job_status(job_id: str) -> dict:
+    """Read status and recent progress events for a background narration transcription job."""
+    with _NARRATION_JOBS_LOCK:
+        job = _NARRATION_JOBS.get(str(job_id))
+        if job is None:
+            return {"success": False, "error": "Unknown narration transcription job ID."}
+        return {
+            "success": True,
+            "job_id": job["job_id"],
+            "project": job["project"],
+            "status": job["status"],
+            "events": list(job["events"]),
+            "result": dict(job["result"]),
+            "error": job["error"],
+            "created_utc": job["created_utc"],
+            "finished_utc": job["finished_utc"],
+        }
+
+
+@mcp.tool()
+def hyperfame_narration_cancel_transcription_job(job_id: str) -> dict:
+    """Request cancellation of a running narration transcript recovery job."""
+    with _NARRATION_JOBS_LOCK:
+        job = _NARRATION_JOBS.get(str(job_id))
+        if job is None:
+            return {"success": False, "error": "Unknown narration transcription job ID."}
+        handle = job.get("handle")
+        if handle is None:
+            return {"success": False, "error": "Narration job has not started yet."}
+        if job["status"] in {"completed", "partial", "failed", "cancelled"}:
+            return {"success": False, "error": f"Job is already {job['status']}."}
+        job["status"] = "cancelling"
+        handle.cancel()
+    _audit("hyperfame_narration_cancel_transcription_job", {"job_id": str(job_id)})
+    return {"success": True, "job_id": str(job_id), "status": "cancelling"}
+
 
 
 def main() -> None:
