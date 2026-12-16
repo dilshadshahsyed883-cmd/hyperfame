@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
+import hashlib
+import json
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal, Qt, QSignalBlocker
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
     QPlainTextEdit, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
@@ -22,7 +25,7 @@ from hyperfame.core.timeline_ops import add_clip, add_track, remove_clip
 
 from .catalog import scan_library, merge_catalogs, keyword_for_asset
 from .concat_bridge import import_concat_document, export_concat_document
-from .engine import build_timeline
+from .engine import build_timeline, validate_production_readiness
 from .models import CBuilderPreferences
 from .manifest import load_project_manifest
 from .narration import (
@@ -66,6 +69,13 @@ class CBuilderHost(QWidget):
         self._scan_generation = 0
         self._scan_pending = False
         self.preferences = CBuilderPreferences()
+        self.preview_plan: list[dict] | None = None
+        self.preview_timeline: TimelineDocument | None = None
+        self.preview_project: dict | None = None
+        self.preview_signature: str | None = None
+        self.preview_base_timeline: str | None = None
+        self.preview_intro_duration = 0.0
+        self.preview_preferences: CBuilderPreferences | None = None
 
         layout = QVBoxLayout(self)
         heading = QLabel("C Builder")
@@ -310,6 +320,18 @@ class CBuilderHost(QWidget):
         page = QWidget()
         layout = QVBoxLayout(page)
         form = QFormLayout()
+
+        self.project_name = QLineEdit()
+        self.project_name.setPlaceholderText("Project name")
+        form.addRow("Project name / metadata", self.project_name)
+        self.output_folder = QLineEdit("exports")
+        output_browse = QPushButton("Browse…")
+        output_browse.clicked.connect(self._browse_output_folder)
+        output_row = QHBoxLayout()
+        output_row.addWidget(self.output_folder, 1)
+        output_row.addWidget(output_browse)
+        form.addRow("Render output folder", output_row)
+
         self.video_percent = QDoubleSpinBox()
         self.video_percent.setRange(0, 100)
         self.video_percent.setDecimals(1)
@@ -325,18 +347,53 @@ class CBuilderHost(QWidget):
         mix_row.addWidget(self.video_percent)
         mix_row.addWidget(QLabel("Image"))
         mix_row.addWidget(self.image_percent)
-        form.addRow("Visual allocation", mix_row)
+        form.addRow("Overall visual allocation", mix_row)
+
+        self.opening_video_percent = QDoubleSpinBox()
+        self.opening_video_percent.setRange(0, 100)
+        self.opening_video_percent.setDecimals(1)
+        self.opening_video_percent.setValue(65)
+        self.ending_video_percent = QDoubleSpinBox()
+        self.ending_video_percent.setRange(0, 100)
+        self.ending_video_percent.setDecimals(1)
+        self.ending_video_percent.setValue(5)
+        distribution_row = QHBoxLayout()
+        distribution_row.addWidget(QLabel("Opening"))
+        distribution_row.addWidget(self.opening_video_percent)
+        distribution_row.addWidget(QLabel("Ending"))
+        distribution_row.addWidget(self.ending_video_percent)
+        form.addRow("Video distribution preference (%)", distribution_row)
+
         self.scene_seconds = QDoubleSpinBox()
         self.scene_seconds.setRange(0.25, 300)
         self.scene_seconds.setValue(4.0)
         form.addRow("Fallback scene duration (seconds)", self.scene_seconds)
+
+        self.intro_mode = QComboBox()
+        self.intro_mode.addItem("Disabled", "disabled")
+        self.intro_mode.addItem("Automatic", "automatic")
+        self.intro_mode.setCurrentIndex(1)
+        form.addRow("Intro mode", self.intro_mode)
         self.intro_combo = QComboBox()
         self.intro_combo.addItem("No intro", "")
         form.addRow("Opening video", self.intro_combo)
         self.intro_duration = QDoubleSpinBox()
         self.intro_duration.setRange(0, 3600)
         self.intro_duration.setValue(0)
-        form.addRow("Intro duration (seconds)", self.intro_duration)
+        form.addRow("Intro target / total duration (seconds; 0 = source duration)", self.intro_duration)
+        self.intro_min_seconds = QDoubleSpinBox()
+        self.intro_min_seconds.setRange(0.1, 3600)
+        self.intro_min_seconds.setValue(2.0)
+        self.intro_max_seconds = QDoubleSpinBox()
+        self.intro_max_seconds.setRange(0.1, 3600)
+        self.intro_max_seconds.setValue(3600.0)
+        intro_range = QHBoxLayout()
+        intro_range.addWidget(QLabel("Minimum"))
+        intro_range.addWidget(self.intro_min_seconds)
+        intro_range.addWidget(QLabel("Maximum"))
+        intro_range.addWidget(self.intro_max_seconds)
+        form.addRow("Intro duration range (seconds)", intro_range)
+
         self.intro_narration_combo = QComboBox()
         self.intro_narration_combo.addItem("No intro narration", "")
         form.addRow("Intro narration audio", self.intro_narration_combo)
@@ -348,16 +405,86 @@ class CBuilderHost(QWidget):
         self.intro_music_volume.setSingleStep(0.05)
         self.intro_music_volume.setValue(0.15)
         form.addRow("Intro music volume", self.intro_music_volume)
+
+        self.image_min_seconds = QDoubleSpinBox()
+        self.image_min_seconds.setRange(0.1, 3600)
+        self.image_min_seconds.setValue(3.0)
+        self.image_max_seconds = QDoubleSpinBox()
+        self.image_max_seconds.setRange(0.1, 3600)
+        self.image_max_seconds.setValue(5.0)
+        image_range = QHBoxLayout()
+        image_range.addWidget(QLabel("Minimum"))
+        image_range.addWidget(self.image_min_seconds)
+        image_range.addWidget(QLabel("Maximum"))
+        image_range.addWidget(self.image_max_seconds)
+        form.addRow("Image duration range (seconds)", image_range)
+
+        self.video_min_seconds = QDoubleSpinBox()
+        self.video_min_seconds.setRange(0.1, 3600)
+        self.video_min_seconds.setValue(2.5)
+        self.video_max_seconds = QDoubleSpinBox()
+        self.video_max_seconds.setRange(0.1, 3600)
+        self.video_max_seconds.setValue(4.0)
+        video_range = QHBoxLayout()
+        video_range.addWidget(QLabel("Minimum"))
+        video_range.addWidget(self.video_min_seconds)
+        video_range.addWidget(QLabel("Maximum"))
+        video_range.addWidget(self.video_max_seconds)
+        form.addRow("Video duration range (seconds)", video_range)
+
+        self.max_consecutive_video = QSpinBox()
+        self.max_consecutive_video.setRange(0, 10000)
+        self.max_consecutive_video.setValue(3)
+        self.max_consecutive_image = QSpinBox()
+        self.max_consecutive_image.setRange(0, 10000)
+        self.max_consecutive_image.setValue(0)
+        self.repeat_limit = QSpinBox()
+        self.repeat_limit.setRange(0, 10000)
+        self.repeat_limit.setValue(3)
+        self.random_seed = QSpinBox()
+        self.random_seed.setRange(0, 2147483647)
+        self.random_seed.setValue(1)
+        sequence_row = QHBoxLayout()
+        sequence_row.addWidget(QLabel("Video run"))
+        sequence_row.addWidget(self.max_consecutive_video)
+        sequence_row.addWidget(QLabel("Image run"))
+        sequence_row.addWidget(self.max_consecutive_image)
+        sequence_row.addWidget(QLabel("Repeat limit"))
+        sequence_row.addWidget(self.repeat_limit)
+        form.addRow("Sequence limits (0 = unlimited)", sequence_row)
+        form.addRow("Random seed", self.random_seed)
+
         self.captions_enabled = QCheckBox("Create caption clips from transcript text")
         self.captions_enabled.setChecked(True)
         form.addRow("Captions", self.captions_enabled)
         layout.addLayout(form)
-        generate = QPushButton("Generate / Refresh Scene Composition")
-        generate.clicked.connect(self._generate_timeline)
-        layout.addWidget(generate)
-        self.plan_status = QLabel("The local planner matches transcript keywords to media filenames. It is deterministic, not an AI editorial model.")
+
+        actions = QHBoxLayout()
+        preview = QPushButton("Preview Plan")
+        preview.clicked.connect(self._preview_plan)
+        self.preview_intro_button = QPushButton("Preview Intro")
+        self.preview_intro_button.setEnabled(False)
+        self.preview_intro_button.clicked.connect(self._preview_intro)
+        self.preview_video_button = QPushButton("Preview Video")
+        self.preview_video_button.setEnabled(False)
+        self.preview_video_button.clicked.connect(self._preview_video)
+        reroll = QPushButton("Reroll")
+        reroll.clicked.connect(self._reroll_plan)
+        self.apply_plan_button = QPushButton("Apply to Native Timeline")
+        self.apply_plan_button.setEnabled(False)
+        self.apply_plan_button.clicked.connect(self._apply_preview)
+        for button in (preview, self.preview_intro_button, self.preview_video_button, reroll, self.apply_plan_button):
+            actions.addWidget(button)
+        layout.addLayout(actions)
+
+        self.plan_status = QLabel(
+            "Preview first. The native project and timeline remain unchanged until you apply the plan."
+        )
         self.plan_status.setWordWrap(True)
+        self.readiness_status = QLabel("Production readiness has not been checked.")
+        self.readiness_status.setWordWrap(True)
         layout.addWidget(self.plan_status)
+        layout.addWidget(self.readiness_status)
         layout.addStretch(1)
         return page
 
@@ -439,6 +566,10 @@ class CBuilderHost(QWidget):
         self.music_volume.setRange(0, 1)
         self.music_volume.setSingleStep(0.05)
         self.music_volume.setValue(0.15)
+        self.music_supporting_volume = QDoubleSpinBox()
+        self.music_supporting_volume.setRange(0, 1)
+        self.music_supporting_volume.setSingleStep(0.05)
+        self.music_supporting_volume.setValue(0.05)
         form.addRow("Font family", self.font_family)
         form.addRow("Font size", self.font_size)
         form.addRow("Text color (#RRGGBB)", self.caption_color)
@@ -451,6 +582,7 @@ class CBuilderHost(QWidget):
         form.addRow("Music source", self.music_combo)
         form.addRow("Music", self.music_enabled)
         form.addRow("Music volume", self.music_volume)
+        form.addRow("Music volume during supporting clips", self.music_supporting_volume)
         layout.addLayout(form)
         apply_button = QPushButton("Apply Style to C Builder Clips")
         apply_button.clicked.connect(self._apply_style)
