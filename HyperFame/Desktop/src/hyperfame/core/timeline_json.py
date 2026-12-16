@@ -392,6 +392,10 @@ def normalize_timeline_payload(payload: Any, project: dict[str, Any]) -> dict[st
 
     requirements = normalize_requirements(requirements_source)
     approvals = normalize_approvals(approvals_source)
+    source_project_id = payload.get("project_id")
+    active_project_id = project.get("project_id")
+    if source_project_id and active_project_id and source_project_id != active_project_id:
+        approvals = dict(DEFAULT_APPROVALS)
     normalized = {
         "schema": SCHEMA,
         "version": VERSION,
@@ -467,6 +471,9 @@ def save_planner_state(
     updated = deepcopy(project)
     normalized_requirements = normalize_requirements(requirements)
     normalized_approvals = normalize_approvals(approvals)
+    previous_state = planner_state(project)
+    if normalized_requirements != previous_state["requirements"]:
+        normalized_approvals = dict(DEFAULT_APPROVALS)
     state = updated.setdefault("metadata", {}).setdefault("timeline_planner", {})
     state["schema_version"] = VERSION
     state["requirements"] = normalized_requirements
@@ -504,6 +511,11 @@ def validate_project_timeline(project: dict[str, Any]) -> dict[str, Any]:
         asset = assets.get(clip.asset_id)
         if asset is None:
             continue
+        if asset.get("media_type") != clip.kind:
+            errors.append(
+                f"Media type mismatch for {asset.get('filename') or clip.asset_id}: "
+                f"timeline expects {clip.kind}, inventory reports {asset.get('media_type')}."
+            )
         path = asset.get("path")
         if path and not Path(str(path)).expanduser().is_file():
             errors.append(f"Media file is unavailable: {asset.get('filename') or clip.asset_id}")
