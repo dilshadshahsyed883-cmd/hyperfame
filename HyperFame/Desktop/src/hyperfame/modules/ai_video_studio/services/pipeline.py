@@ -645,6 +645,34 @@ def start_saved_project_media_pipeline_background(project_folder, **kwargs) -> B
     return start_media_pipeline_background(project, links, **kwargs)
 
 
+def start_section_transcript_recovery_background(
+    project_folder,
+    api_key=None,
+    transcription_model=DEFAULT_GROQ_MODEL,
+    language="en",
+    progress=None,
+) -> BackgroundPipelineHandle:
+    """Retry only missing/failed section transcripts on a background worker.
+
+    Valid section transcript JSON and all generated audio are preserved.
+    """
+    cancel_event = threading.Event()
+
+    def recover():
+        from .section_narration import transcribe_sectioned_narration
+        return transcribe_sectioned_narration(
+            project_folder,
+            api_key=(api_key or load_groq_key()),
+            model=transcription_model,
+            language=language,
+            progress=progress,
+            cancel_event=cancel_event,
+        )
+
+    future = _STAGE_EXECUTOR.submit(recover)
+    return BackgroundPipelineHandle(future=future, cancel_event=cancel_event)
+
+
 
 def run_video_render_stage(project_folder, output_file=None, burn_subtitles=False, progress=None, cancel_event=None):
     """Render the completed production assets into a final MP4 export."""
