@@ -246,10 +246,33 @@ def validate_production_readiness(
             errors.append("The selected narration audio is missing from the scanned library.")
     elif not has_narration_sections:
         warnings.append("No narration audio is selected; the plan will use transcript timing only.")
-    if preferences.intro_mode == "automatic" and preferences.intro_asset_id:
-        intro = next((a for a in asset_list if a.asset_id == preferences.intro_asset_id), None)
-        if intro is None or intro.media_type != "video":
+    if preferences.intro_mode == "automatic":
+        intro = next(
+            (a for a in asset_list if a.asset_id == preferences.intro_asset_id),
+            None,
+        ) if preferences.intro_asset_id else None
+        if preferences.intro_asset_id and (intro is None or intro.media_type != "video"):
             errors.append("The selected intro must be an available video asset.")
+        intro_narration = next(
+            (a for a in asset_list if a.asset_id == preferences.intro_narration_asset_id),
+            None,
+        ) if preferences.intro_narration_asset_id else None
+        if preferences.intro_narration_asset_id and (
+            intro_narration is None or intro_narration.media_type != "audio"
+        ):
+            errors.append("The selected intro narration must be an available audio asset.")
+        elif intro_narration and (intro_narration.duration is None or intro_narration.duration <= 0):
+            errors.append("Intro narration duration is unavailable; install FFprobe or choose another file.")
+        intro_music = next(
+            (a for a in asset_list if a.asset_id == preferences.intro_music_asset_id),
+            None,
+        ) if preferences.intro_music_asset_id else None
+        if preferences.intro_music_asset_id and (
+            intro_music is None or intro_music.media_type != "audio"
+        ):
+            errors.append("The selected intro music must be an available audio asset.")
+        elif intro_music and (intro_music.duration is None or intro_music.duration <= 0):
+            errors.append("Intro music duration is unavailable; install FFprobe or choose another file.")
     if preferences.music_enabled:
         music = next((a for a in asset_list if a.asset_id == preferences.music_asset_id), None)
         if music is None or music.media_type != "audio":
