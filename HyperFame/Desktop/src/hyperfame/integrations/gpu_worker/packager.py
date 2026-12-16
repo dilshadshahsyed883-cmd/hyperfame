@@ -239,7 +239,7 @@ def _apply_transition_sfx_projection(
     existing_media_ids = {
         item.get("id") for item in root_media if isinstance(item, dict)
     }
-    if existing_media_ids.intersection(used_media_ids):
+    if existing_media_ids.intersection(media_ids):
         raise BundleError("Transition SFX media ID collides with authored project.")
     result["media"] = root_media + valid_media
     return result, True
