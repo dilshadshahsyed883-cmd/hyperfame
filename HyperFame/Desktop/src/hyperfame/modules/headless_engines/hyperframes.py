@@ -12,7 +12,7 @@ from typing import Any
 
 from hyperfame.integrations.hyperframes.adapter import HyperFramesAdapter
 from .context import project_context, revision_for, resolve_path
-from hyperfame.integrations.hyperframes.project_sync import WORKSPACE_DIRECTORY, sync_project
+from hyperfame.integrations.hyperframes.project_sync import WORKSPACE_DIRECTORY, is_current_sync, sync_project
 from hyperfame.integrations.hyperframes.render_config import HyperFramesRenderConfig
 from .jobs import JobManager
 
@@ -157,7 +157,7 @@ def prepare_sources(path: str, expected_revision: str, source_clip_ids: list[str
     if snapshot["revision"] != expected_revision:
         raise RuntimeError("Project revision changed; reread hyperframes_context before preparing sources.")
     workspace = _workspace(root, services)
-    if not (workspace / "index.html").is_file():
+    if not is_current_sync(workspace, project):
         synchronize(path, services=services)
     workspace.mkdir(parents=True, exist_ok=True)
     assets_dir = workspace / "assets"
@@ -237,7 +237,7 @@ def catalog(services: Any, query: str | None = None, item_type: str | None = Non
 def add(path: str, name: str, services: Any, no_clipboard: bool = True) -> dict[str, Any]:
     root, _project_doc = _project(path, services)
     workspace = _workspace(root, services)
-    if not (workspace / "index.html").is_file():
+    if not is_current_sync(workspace, _project_doc):
         synchronize(path, services=services)
     adapter = _adapter(services)
     args = ["add", name, "--dir", str(workspace), "--json"]
@@ -264,7 +264,7 @@ def compose(path: str, composition_id: str, source_html: str, *, css: str = "",
             replace_existing: bool = False, services: Any = None) -> dict[str, Any]:
     root, _project_doc = _project(path, services)
     workspace = _workspace(root, services)
-    if not (workspace / "index.html").is_file():
+    if not is_current_sync(workspace, _project_doc):
         synchronize(path, services=services)
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", composition_id):
         raise ValueError("compositionId may contain only letters, numbers, underscores and hyphens.")
@@ -371,7 +371,7 @@ def check(path: str, services: Any, *, at: list[float] | None = None,
           strict: bool = False, snapshots: bool = False) -> dict[str, Any]:
     root, _project_doc = _project(path, services)
     workspace = _workspace(root, services)
-    if not (workspace / "index.html").is_file():
+    if not is_current_sync(workspace, _project_doc):
         synchronize(path, services=services)
     adapter = _adapter(services)
     args = ["check", str(workspace), "--json"]
@@ -389,7 +389,7 @@ def check(path: str, services: Any, *, at: list[float] | None = None,
 def media_operation(path: str, services: Any, operation: str, args: dict[str, Any]) -> dict[str, Any]:
     root, _project_doc = _project(path, services)
     workspace = _workspace(root, services)
-    if not (workspace / "index.html").is_file():
+    if not is_current_sync(workspace, _project_doc):
         synchronize(path, services=services)
     adapter = _adapter(services)
     if operation == "audio":
@@ -490,7 +490,7 @@ def render(path: str, output: str, services: Any, jobs: JobManager,
            options: dict[str, Any]) -> dict[str, Any]:
     root, project_doc = _project(path, services)
     workspace = _workspace(root, services)
-    if not (workspace / "index.html").is_file():
+    if not is_current_sync(workspace, project_doc):
         synchronize(path, services=services)
     output_path = resolve_path(output, services, allow_missing=True)
     if output_path.exists():
@@ -568,7 +568,7 @@ def preview_start(path: str, services: Any, *, open_browser: bool = False,
                   port: int | None = None) -> dict[str, Any]:
     root, _project_doc = _project(path, services)
     workspace = _workspace(root, services)
-    if not (workspace / "index.html").is_file():
+    if not is_current_sync(workspace, _project_doc):
         synchronize(path, services=services)
     adapter = _adapter(services)
     args = ["preview", "--background", "--json", "--open" if open_browser else "--no-open"]
