@@ -18,20 +18,20 @@ import sys
 import tempfile
 import time
 
-DOMAIN = "hyperfame.example"
-AUDITED_HASH = "d0371b9ec8296a2e57dafafc2b7dda8268d70d23c0b657f5f46ea35e2c1819e5"
+DOMAIN = "hyperfame.scenebuilder.online"
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 AVAILABLE = Path("/etc/nginx/sites-available/hyperfame-web.conf")
 ENABLED = Path("/etc/nginx/sites-enabled/hyperfame-web.conf")
 META = Path("/etc/hyperfame-web/nginx-existing-adoption.json")
 BACKUP_DIR = Path("/var/backups/hyperfame-web/nginx")
 ROOT = Path("/srv/hyperfame-web")
-ORIGIN = "https://hyperfame.example"
+ORIGIN = "https://hyperfame.scenebuilder.online"
 LOOPBACK = "http://127.0.0.1:18873"
 PROXY = Path(__file__).with_name("nginx-proxy-location.conf")
 
 
 def fail(code: str) -> None:
-    raise RuntimeError("CONCAT_NGINX_BLOCKED=" + code)
+    raise RuntimeError("HYPERFAME_NGINX_BLOCKED=" + code)
 
 
 def digest(content: bytes) -> str:
@@ -115,7 +115,7 @@ def transform_existing_site(original: str, proxy_location: str) -> str:
     return original[:absolute_start] + replacement + original[absolute_end:]
 
 
-def assert_known_site() -> bytes:
+def assert_known_site(expected_sha256: str | None = None) -> bytes:
     if not ENABLED.is_symlink() or ENABLED.resolve() != AVAILABLE:
         fail("UNKNOWN_ENABLED_SITE_LINK")
     if AVAILABLE.is_symlink() or not AVAILABLE.is_file():
@@ -123,7 +123,11 @@ def assert_known_site() -> bytes:
     info = AVAILABLE.stat()
     if info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o644 or info.st_nlink != 1:
         fail("UNEXPECTED_SITE_OWNERSHIP_PERMISSIONS")
-    return AVAILABLE.read_bytes()
+    content = AVAILABLE.read_bytes()
+    if expected_sha256 is not None:
+        if not SHA256_RE.fullmatch(expected_sha256) or digest(content) != expected_sha256:
+            fail("AUDITED_SITE_FINGERPRINT_DRIFT")
+    return content
 
 
 def private_root() -> None:
@@ -134,7 +138,7 @@ def private_root() -> None:
     BACKUP_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     if (BACKUP_DIR.is_symlink() or BACKUP_DIR.stat().st_uid != 0 or
         stat.S_IMODE(BACKUP_DIR.stat().st_mode) != 0o700):
-        fail("CONCAT_NGINX_BACKUP_PATH_UNSAFE")
+        fail("HYPERFAME_NGINX_BACKUP_PATH_UNSAFE")
 
 
 def _code(path: str, public: bool) -> str:
@@ -227,14 +231,14 @@ def secure_original_backup(backup: Path, original: bytes) -> None:
         os.fsync(handle.fileno())
 
 
-def activate(sha: str) -> None:
+def activate(sha: str, expected_site_sha256: str) -> None:
+    if not SHA256_RE.fullmatch(expected_site_sha256):
+        fail("INVALID_AUDITED_SITE_SHA256")
     if META.exists() or META.is_symlink():
         fail("EXISTING_ADOPTION_RECORD_REQUIRES_ROLLBACK_OR_REVIEW")
     assert_nginx()
     assert_stage(sha)
-    old = assert_known_site()
-    if digest(old) != AUDITED_HASH:
-        fail("AUDITED_SITE_FINGERPRINT_DRIFT")
+    old = assert_known_site(expected_site_sha256)
     private_root()
     proxy = PROXY.read_text()
     next_file = transform_existing_site(old.decode("utf-8"), proxy).encode()
@@ -242,11 +246,11 @@ def activate(sha: str) -> None:
     if previous_scene == "000" or not previous_scene:
         fail("SCENE_BASELINE_NOT_REACHABLE")
 
-    backup = BACKUP_DIR / ("original-" + AUDITED_HASH + ".conf")
+    backup = BACKUP_DIR / ("original-" + expected_site_sha256 + ".conf")
     # Failed HTTPS smoke tests retain this original private backup.
     # Retry is allowed only when its permissions and bytes match exactly.
     secure_original_backup(backup, old)
-    meta = {"sha": sha, "old_sha256": AUDITED_HASH, "new_sha256": digest(next_file),
+    meta = {"sha": sha, "old_sha256": expected_site_sha256, "new_sha256": digest(next_file),
             "backup": str(backup), "state": "pending"}
     fd = os.open(META, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as handle:
@@ -273,12 +277,12 @@ def activate(sha: str) -> None:
                 reload_nginx()
                 META.unlink()
             except Exception:
-                print("CONCAT_NGINX_RECOVERY=MANUAL_REVIEW_REQUIRED", file=sys.stderr)
+                print("HYPERFAME_NGINX_RECOVERY=MANUAL_REVIEW_REQUIRED", file=sys.stderr)
         else:
             META.unlink()
         raise
-    print("CONCAT_EXISTING_HTTPS_ROUTE=ADOPTED")
-    print("CONCAT_PUBLIC_HEALTH=VERIFIED")
+    print("HYPERFAME_EXISTING_HTTPS_ROUTE=ADOPTED")
+    print("HYPERFAME_PUBLIC_HEALTH=VERIFIED")
     print("SCENE_HTTPS_STATUS=UNCHANGED")
     print("BACKUP=" + str(backup))
 
@@ -289,15 +293,16 @@ def rollback(sha: str) -> None:
     if not META.is_file() or META.is_symlink():
         fail("NO_ADOPTION_RECORD")
     meta = json.loads(META.read_text())
-    if meta.get("sha") != sha or meta.get("old_sha256") != AUDITED_HASH:
+    old_sha256 = meta.get("old_sha256", "")
+    if meta.get("sha") != sha or not SHA256_RE.fullmatch(old_sha256):
         fail("ADOPTION_RECORD_MISMATCH")
     backup = Path(meta.get("backup", ""))
-    if backup != BACKUP_DIR / ("original-" + AUDITED_HASH + ".conf"):
+    if backup != BACKUP_DIR / ("original-" + old_sha256 + ".conf"):
         fail("UNKNOWN_BACKUP_PATH")
     if not backup.is_file() or backup.is_symlink():
         fail("BACKUP_MISSING_OR_LINKED")
     original = backup.read_bytes()
-    if digest(original) != AUDITED_HASH:
+    if digest(original) != old_sha256:
         fail("BACKUP_CHECKSUM_FAILURE")
     current = assert_known_site()
     if digest(current) != meta.get("new_sha256"):
@@ -313,7 +318,7 @@ def rollback(sha: str) -> None:
         reload_nginx()
         raise
     META.unlink()
-    print("CONCAT_NGINX_ROLLBACK=PASS")
+    print("HYPERFAME_NGINX_ROLLBACK=PASS")
     print("STATIC_SITE_RESTORED=YES")
     print("OTHER_VPS_SITES=UNCHANGED")
 
@@ -322,19 +327,21 @@ def main(argv: list[str]) -> int:
     if len(argv) == 1 and argv[0] == "audit":
         original = assert_known_site()
         print("SITE_SHA256=" + digest(original))
-        print("EXPECTED_STATIC_PLACEHOLDER=" + str(digest(original) == AUDITED_HASH))
+        names = re.findall(r"(?m)^\\s*server_name\\s+([^;]+);", original.decode("utf-8"))
+        print("SITE_SERVER_NAMES=" + ";".join(names))
+        print("EXPECTED_SERVER_NAME=" + DOMAIN)
+        print("DOMAIN_MATCH=" + str(bool(names) and all(name.strip() == DOMAIN for name in names)))
         print("MANAGED_ADOPTION=" + str(META.exists()))
         print("CHANGES=NONE")
         return 0
     if os.geteuid() != 0:
         fail("ROOT_REQUIRED")
-    if len(argv) != 2:
-        fail("USAGE_audit_OR_activate_SHA_OR_rollback_SHA")
-    command, sha = argv
-    if command == "activate":
-        activate(sha)
-    elif command == "rollback":
-        rollback(sha)
+    if argv and argv[0] == "activate" and len(argv) == 3:
+        activate(argv[1], argv[2])
+    elif argv and argv[0] == "rollback" and len(argv) == 2:
+        rollback(argv[1])
+    else:
+        fail("USAGE_audit_OR_activate_SHA_AUDITED_SITE_SHA256_OR_rollback_SHA")
     else:
         fail("UNKNOWN_OPERATION")
     return 0
