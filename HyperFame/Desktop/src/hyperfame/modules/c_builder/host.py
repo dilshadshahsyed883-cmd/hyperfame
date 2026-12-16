@@ -1677,6 +1677,7 @@ class CBuilderHost(QWidget):
                     self.preview_project,
                     start_seconds=start,
                     end_seconds=end,
+                    force_native=True,
                 )
                 dialog = QDialog(self)
                 dialog.setWindowTitle(title)
