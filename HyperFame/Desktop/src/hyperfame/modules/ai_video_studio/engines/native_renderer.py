@@ -390,10 +390,11 @@ def render_native_project(
 
         input_no = input_index[clip.clip_id]
         source_in = max(0.0, float(clip.source_in))
-        source_duration = float(clip.duration) * float(clip.playback_rate)
+        effective_rate = max(0.1, min(8.0, float(clip.playback_rate)))
+        source_duration = float(clip.duration) * effective_rate
         chain = (
             f"[{input_no}:v]trim=start={source_in:.8f}:duration={source_duration:.8f},"
-            f"setpts=(PTS-STARTPTS)/{clip.playback_rate:.8f}+{start:.8f}/TB,"
+            f"setpts=(PTS-STARTPTS)/{effective_rate:.8f}+{start:.8f}/TB,"
         )
         fit = str(props.get("fit_mode") or props.get("fitMode") or "cover").lower()
         ratio = f"({width}/{height})"
@@ -406,7 +407,7 @@ def render_native_project(
             base_w = f"if(gte(iw/ih,{ratio}),{height}*iw/ih,{width})"
             base_h = f"if(gte(iw/ih,{ratio}),{height},{width}*ih/iw)"
         chain += (
-            f"scale=w='{base_w}*max(0.05,{sx})':h='{base_h}*max(0.05,{sy})':eval=frame,"
+            f"scale=w='{base_w}*min(8,max(0.05,{sx}))':h='{base_h}*min(8,max(0.05,{sy}))':eval=frame,"
             f"rotate=angle='{rotation}*PI/180':ow=rotw(iw):oh=roth(ih):c=none:eval=frame,"
             "format=rgba,"
             f"geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*max(0,min(1,{_ff_expr(alpha_opacity)}))"
@@ -437,10 +438,12 @@ def render_native_project(
         frames = _frames(props, float(clip.duration), float(clip.start))
         local = f"(t-{float(clip.start):.8f})"
         volume = _ff_expr(_key_expression(frames, "volume", local, float(clip.volume)))
-        source_duration = float(clip.duration) * float(clip.playback_rate)
+        effective_rate = max(0.1, min(8.0, float(clip.playback_rate)))
+        source_duration = float(clip.duration) * effective_rate
+        volume = f"max(0,min(1,{volume}))"
         graph.append(
             f"[{input_no}:a]atrim=start={float(clip.source_in):.8f}:duration={source_duration:.8f},"
-            f"asetpts=(PTS-STARTPTS)/{float(clip.playback_rate):.8f}+{float(clip.start):.8f}/TB,"
+            f"asetpts=(PTS-STARTPTS)/{effective_rate:.8f}+{float(clip.start):.8f}/TB,"
             f"volume='{volume}':eval=frame[a{audio_index}]"
         )
         audio_labels.append(f"[a{audio_index}]")
