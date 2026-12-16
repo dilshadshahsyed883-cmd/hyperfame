@@ -24,9 +24,9 @@ class ClipChip(QPushButton):
         self.setMinimumHeight(38)
         self.setToolTip("Drag this clip to another track")
         self.setStyleSheet(
-            f"QPushButton {{ background: {color}; border: 1px solid #7770b8; "
-            "border-radius: 6px; color: #f4f1ff; text-align: left; padding: 7px 9px; }"
-            "QPushButton:hover { border-color: #c0b2ff; }"
+            f"QPushButton {{ background: {color}; border: 1px solid #bfdbfe; "
+            "border-radius: 6px; color: #1f2937; text-align: left; padding: 7px 9px; }"
+            "QPushButton:hover { border-color: #2f6fda; }"
         )
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
@@ -59,7 +59,7 @@ class TrackLane(QFrame):
         self.setAcceptDrops(True)
         self.setMinimumHeight(49)
         self.setStyleSheet(
-            "QFrame { background: #0d121e; border: 1px dashed #343c54; border-radius: 7px; }"
+            "QFrame { background: #f8fafc; border: 1px dashed #d1d5db; border-radius: 7px; }"
         )
         self.lane_layout = QHBoxLayout(self)
         self.lane_layout.setContentsMargins(8, 5, 8, 5)
@@ -87,12 +87,12 @@ class SharedWorkspace(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.clip_records = {
-            "clip-01": {"name": "Mountain aerial", "duration": "00:18", "track": "Video 1", "color": "#37336b"},
-            "clip-02": {"name": "City night", "duration": "00:12", "track": "Video 1", "color": "#35445f"},
-            "clip-03": {"name": "Ocean drone", "duration": "00:24", "track": "Video 2", "color": "#285064"},
-            "clip-04": {"name": "Narration take", "duration": "01:42", "track": "Narration", "color": "#31564e"},
-            "clip-05": {"name": "Ambient score", "duration": "02:00", "track": "Music", "color": "#57415f"},
-            "clip-06": {"name": "Opening title", "duration": "00:06", "track": "Titles", "color": "#68502e"},
+            "clip-01": {"name": "Mountain aerial", "duration": "00:18", "track": "Video 1", "color": "#dbeafe"},
+            "clip-02": {"name": "City night", "duration": "00:12", "track": "Video 1", "color": "#e0f2fe"},
+            "clip-03": {"name": "Ocean drone", "duration": "00:24", "track": "Video 2", "color": "#dbeafe"},
+            "clip-04": {"name": "Narration take", "duration": "01:42", "track": "Narration", "color": "#dcfce7"},
+            "clip-05": {"name": "Ambient score", "duration": "02:00", "track": "Music", "color": "#f3e8ff"},
+            "clip-06": {"name": "Opening title", "duration": "00:06", "track": "Titles", "color": "#fef3c7"},
         }
         self.track_names = ["Video 1", "Video 2", "Narration", "Music", "Titles"]
         self.selected_asset = "mountain_aerial_04.mp4"
@@ -180,7 +180,7 @@ class SharedWorkspace(QWidget):
 
         controls = QHBoxLayout()
         self.timecode = QLabel("00:00:12:08")
-        self.timecode.setStyleSheet("font-family: Consolas; font-weight: 700; color: #c7baff;")
+        self.timecode.setStyleSheet("font-family: Consolas; font-weight: 700; color: #bfdbfe;")
         controls.addWidget(self.timecode)
         controls.addStretch(1)
         previous = ActionButton("◀|", "ghost")
@@ -214,7 +214,7 @@ class SharedWorkspace(QWidget):
     def _open_fullscreen_preview(self) -> None:
         dialog = QDialog(self)
         dialog.setWindowTitle("HyperFame · Fullscreen Preview")
-        dialog.setStyleSheet("QDialog { background: #080b14; }")
+        dialog.setStyleSheet("QDialog { background: #ffffff; }")
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(24, 24, 24, 24)
         canvas = QFrame()
@@ -244,7 +244,7 @@ class SharedWorkspace(QWidget):
         panel.setMinimumWidth(205)
         panel.layout_box.addWidget(SectionHeading("Properties", "Selected clip"))
         self.selected_label = QLabel("Mountain aerial")
-        self.selected_label.setStyleSheet("font-weight: 700; color: #c7baff;")
+        self.selected_label.setStyleSheet("font-weight: 700; color: #bfdbfe;")
         panel.layout_box.addWidget(self.selected_label)
         panel.layout_box.addWidget(muted("Transform"))
         for name, value, low, high, step in [
@@ -330,7 +330,7 @@ class SharedWorkspace(QWidget):
             row.setSpacing(8)
             label = QLabel(track_name)
             label.setFixedWidth(88)
-            label.setStyleSheet("font-size: 8pt; font-weight: 650; color: #9ba4ba;")
+            label.setStyleSheet("font-size: 8pt; font-weight: 650; color: #6b7280;")
             lane = TrackLane(track_name)
             lane.clip_dropped.connect(self._move_clip_to_track)
             self.track_lanes[track_name] = lane
@@ -368,7 +368,7 @@ class SharedWorkspace(QWidget):
             "name": self.selected_asset.rsplit(".", 1)[0][:18],
             "duration": "00:14",
             "track": track,
-            "color": "#3c4a70" if kind == "Video" else "#31564e" if kind == "Audio" else "#5a3d65",
+            "color": "#dbeafe" if kind == "Video" else "#dcfce7" if kind == "Audio" else "#fce7f3",
         }
         self._rebuild_tracks()
         self._status(f"Added {self.selected_asset} to {track} · local preview only")
