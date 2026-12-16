@@ -192,7 +192,7 @@ def split_clip(
 def remove_clip(
     timeline: TimelineDocument, clip_id: str, *, ripple: bool = False
 ) -> TimelineClip:
-    """Remove a clip, optionally closing the gap on its original track."""
+    """Remove a clip, optionally ripple-closing the gap across all tracks."""
     clip = find_clip(timeline, clip_id)
     removed = deepcopy(clip)
     timeline.clips.remove(clip)
