@@ -30,6 +30,8 @@ from .service import (
     add_text_preset_to_project,
     apply_color_grading_recipe,
     clear_color_grading,
+    apply_filter_look_layer,
+    clear_filter_look_layers,
     import_user_sound_to_mine,
     list_mine_sounds,
     remove_mine_sound,
@@ -315,9 +317,8 @@ class CreativeAssetsPanel(QWidget):
         self.grade_clear_button.clicked.connect(self._clear_grade)
         layout.addLayout(self._button_row(self.grade_apply_button, self.grade_clear_button))
         self.color_look_summary = QLabel(
-            "The 21 source filter looks are a separate library from the four combined presets. "
-            "The pinned GPU contract treats these as layer treatments; they are not silently "
-            "converted into per-clip Adjust values."
+            "The 21 source filter looks are native Concat layer effects. Add a full-duration "
+            "layer to the timeline; this remains separate from per-clip Adjust + LUT recipes."
         )
         self.color_look_summary.setWordWrap(True)
         self.color_look_summary.setObjectName("Muted")
@@ -330,7 +331,22 @@ class CreativeAssetsPanel(QWidget):
         self.color_look_details.setObjectName("Muted")
         self.color_look_list.currentItemChanged.connect(self._show_color_look_details)
         look_layout.addWidget(self.color_look_list, 1)
-        look_layout.addWidget(self.color_look_details, 2)
+        look_controls = QVBoxLayout()
+        look_controls.addWidget(self.color_look_details, 1)
+        self.color_look_opacity = QDoubleSpinBox()
+        self.color_look_opacity.setRange(0.0, 1.0)
+        self.color_look_opacity.setDecimals(2)
+        self.color_look_opacity.setSingleStep(0.05)
+        self.color_look_opacity.setValue(1.0)
+        look_controls.addWidget(QLabel("Layer opacity"))
+        look_controls.addWidget(self.color_look_opacity)
+        self.color_look_apply_button = QPushButton("Add Filter Look Layer")
+        self.color_look_clear_button = QPushButton("Clear Filter Look Layers")
+        self.color_look_apply_button.clicked.connect(self._add_filter_look_layer)
+        self.color_look_clear_button.clicked.connect(self._clear_filter_look_layers)
+        look_controls.addWidget(self.color_look_apply_button)
+        look_controls.addWidget(self.color_look_clear_button)
+        look_layout.addLayout(look_controls, 2)
         layout.addWidget(look_group)
         layout.addStretch(1)
         return page
@@ -952,6 +968,28 @@ class CreativeAssetsPanel(QWidget):
         try:
             cleared = clear_color_grading(self.project_context)
             self._show_success(f"Cleared preset-owned grading from {len(cleared)} clips.")
+        except Exception as exc:
+            self._show_error(str(exc))
+
+    def _add_filter_look_layer(self):
+        look_id = self._selected_item_data(self.color_look_list)
+        if not look_id:
+            self._show_error("Select one of the 21 source filter looks first.")
+            return
+        try:
+            clip_id = apply_filter_look_layer(
+                self.project_context,
+                look_id,
+                opacity=self.color_look_opacity.value(),
+            )
+            self._show_success(f"Added full-duration filter look layer ({clip_id[:8]}).")
+        except Exception as exc:
+            self._show_error(str(exc))
+
+    def _clear_filter_look_layers(self):
+        try:
+            removed = clear_filter_look_layers(self.project_context)
+            self._show_success(f"Removed {len(removed)} Creative Assets filter look layer(s).")
         except Exception as exc:
             self._show_error(str(exc))
 
