@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from hyperfame.core.timeline import TimelineDocument, TimelineError
-from hyperfame.modules.creative_assets.catalog import AssetSourceUnavailable, build_catalogue
+from hyperfame.modules.creative_assets.catalog import AssetSourceUnavailable, build_catalogue, resolve_gpu_font_family
 from hyperfame.modules.creative_assets.transition_sfx import attach_render_projection
 
 
@@ -153,7 +153,7 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
                 (item for item in timeline.tracks if item.track_id == clip.track_id), None
             ).kind != "text":
                 raise GPUCompatibilityError(f"Text clip {clip.clip_id} must be on a text track.")
-            native_text = properties.get("text") or (native_original.get("text") if isinstance(native_original, dict) else None)
+            native_text = deepcopy(properties.get("text") or (native_original.get("text") if isinstance(native_original, dict) else None))
             if isinstance(native_text, str):
                 native_text = {"content": native_text, "fontFamily": "Hanken Grotesk", "fontSize": 0.05}
             if not isinstance(native_text, dict) or not isinstance(native_text.get("content"), str):
@@ -162,14 +162,15 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
             if not isinstance(font_family, str) or not font_family.strip():
                 raise GPUCompatibilityError(f"Text clip {clip.clip_id} has an invalid font family.")
             try:
-                supported_fonts = {item["family"] for item in build_catalogue()["fonts"]}
+                resolved_family = resolve_gpu_font_family(font_family)
             except AssetSourceUnavailable as exc:
                 raise GPUCompatibilityError(str(exc)) from exc
-            if font_family not in supported_fonts:
+            if resolved_family is None:
                 raise GPUCompatibilityError(
                     f"Font '{font_family}' on text clip {clip.clip_id} is not in the pinned GPU font set. "
                     "Install a supported bundled font or choose a portable family; silent substitution is disabled."
                 )
+            native_text["fontFamily"] = resolved_family
             try:
                 font_size = float(native_text.get("fontSize", 0.05))
                 font_weight = float(native_text.get("fontWeight", 600))
@@ -267,7 +268,19 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
     if caption_settings is not None:
         if not isinstance(caption_settings, dict) or caption_settings.get("version") != 1:
             raise GPUCompatibilityError("Invalid native caption preset settings.")
-        manifest["captionPreset"] = deepcopy(caption_settings)
+        caption_settings = deepcopy(caption_settings)
+        saved_style = caption_settings.get("style", {})
+        if isinstance(saved_style, dict) and saved_style.get("fontFamily"):
+            try:
+                resolved_family = resolve_gpu_font_family(saved_style["fontFamily"])
+            except AssetSourceUnavailable as exc:
+                raise GPUCompatibilityError(str(exc)) from exc
+            if resolved_family is None:
+                raise GPUCompatibilityError(
+                    f"Caption preset font '{saved_style['fontFamily']}' is not portable to the GPU worker."
+                )
+            saved_style["fontFamily"] = resolved_family
+        manifest["captionPreset"] = caption_settings
     if caption_request is not None:
         if not isinstance(caption_request, dict) or caption_request.get("version") != 1:
             raise GPUCompatibilityError("Invalid GPU caption request.")
@@ -284,14 +297,21 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
         preset_ids = {item["id"] for item in catalogue["caption_presets"]}
         if caption_request.get("preset") not in preset_ids:
             raise GPUCompatibilityError("GPU caption request uses an unsupported caption preset ID.")
-        style = caption_request.get("style")
+        style = deepcopy(caption_request.get("style"))
         if not isinstance(style, dict):
             raise GPUCompatibilityError("GPU caption request is missing its renderer style.")
         font_family = style.get("fontFamily", "Hanken Grotesk")
-        if font_family not in {item["family"] for item in catalogue["fonts"]}:
+        try:
+            resolved_family = resolve_gpu_font_family(font_family)
+        except AssetSourceUnavailable as exc:
+            raise GPUCompatibilityError(str(exc)) from exc
+        if resolved_family is None:
             raise GPUCompatibilityError(
                 f"GPU caption font '{font_family}' is not in the pinned font set; custom-font substitution is disabled."
             )
+        style["fontFamily"] = resolved_family
+        caption_request = deepcopy(caption_request)
+        caption_request["style"] = style
         if caption_settings is None:
             raise GPUCompatibilityError("GPU caption request requires saved captionPreset settings.")
         if caption_settings.get("presetId") != caption_request.get("preset"):
