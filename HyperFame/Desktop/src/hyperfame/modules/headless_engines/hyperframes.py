@@ -270,6 +270,8 @@ def compose(path: str, composition_id: str, source_html: str, *, css: str = "",
         raise ValueError("compositionId may contain only letters, numbers, underscores and hyphens.")
     if not isinstance(source_html, str) or "<template" not in source_html.lower():
         raise ValueError("Composition HTML must contain a template element.")
+    if "</template>" not in source_html.lower():
+        raise ValueError("Composition HTML template must have a closing </template> tag.")
     if not re.search(r'<div[^>]+id=["\']root["\'][^>]*data-composition-id=["\']' + re.escape(composition_id) + r'["\']', source_html, re.I):
         raise ValueError("The template must wrap div#root whose data-composition-id matches compositionId.")
     if start < 0 or (duration is not None and duration <= 0):
@@ -295,14 +297,21 @@ def compose(path: str, composition_id: str, source_html: str, *, css: str = "",
             raise FileExistsError("Refusing to overwrite composition files: " + ", ".join(occupied))
     if "</body>" not in index.lower():
         raise ValueError("HyperFrames index.html has no closing body tag; refusing an unsafe mount.")
+    # HyperFrames mounts only <template> contents for nested compositions.
+    # Keep linked CSS and JS inside that template so styles are scoped and JS
+    # executes in the composition's deterministic asset order.
     if css:
-        if "</head>" not in source_html.lower():
-            raise ValueError("Composition HTML needs a closing head tag to attach its CSS file.")
-        source_html = re.sub(r"</head\s*>", f'<link rel="stylesheet" href="./{composition_id}.css"></head>', source_html, count=1, flags=re.I)
+        source_html = re.sub(
+            r"</template\s*>",
+            f'<link rel="stylesheet" href="./{composition_id}.css"></template>',
+            source_html, count=1, flags=re.I,
+        )
     if javascript:
-        if "</body>" not in source_html.lower():
-            raise ValueError("Composition HTML needs a closing body tag to attach its JavaScript file.")
-        source_html = re.sub(r"</body\s*>", f'<script src="./{composition_id}.js" defer></script></body>', source_html, count=1, flags=re.I)
+        source_html = re.sub(
+            r"</template\s*>",
+            f'<script src="./{composition_id}.js"></script></template>',
+            source_html, count=1, flags=re.I,
+        )
     if css:
         _atomic_write(folder / f"{composition_id}.css", css, replace=replace_existing)
     if javascript:
