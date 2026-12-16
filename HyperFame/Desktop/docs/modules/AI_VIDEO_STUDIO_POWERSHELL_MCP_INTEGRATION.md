@@ -36,6 +36,11 @@ Preserve original production functionality during the refactor. Avoid rewriting 
 - Project creation, saving, queueing, queue progress and cancellation.
 - Project Scanner and Ratio Studio image preparation.
 - Edge TTS narration generation and voice selection.
+- Sectioned Edge TTS background generation: script markers split narration into independently synthesized MP3 sections, with bounded parallel generation and configurable speed/pitch/volume/gap settings.
+- Clip-insertion markers use the format `[[CLIP_INSERT:S1C2;GAP_MS=1000]]`; the marker closes the preceding narration section and records the supporting clip ID and requested gap.
+- FFmpeg joins original section MP3 streams with separately generated silence assets using audio stream copy; the combined output remains `Narration/narration.mp3` for existing renderer compatibility.
+- Groq Whisper transcribes sections sequentially, preserves per-section word/segment timestamps, retries transient API/network failures, and builds a combined project-relative transcript with measured section offsets.
+- Narration manifests and per-section transcript files are written atomically; the existing Production Queue receives section-level progress and cancellation through the original background pipeline.
 - Groq Whisper transcription with timestamped transcript output.
 - Media JSON generation and the original NFL clip extraction engine, including parallel workers, retry handling and media caching.
 - Randomized image/video assembly and FFmpeg MP4 rendering.
