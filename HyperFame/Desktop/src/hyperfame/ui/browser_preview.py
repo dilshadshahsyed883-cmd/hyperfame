@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import copy
+import shutil
+import uuid
+from pathlib import Path
+
 from PySide6.QtCore import QTimer, QUrl, Qt
 from PySide6.QtWidgets import (
-    QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout, QWidget
+    QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSlider,
+    QVBoxLayout, QWidget
 )
 
+from hyperfame.core.media_library import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, MediaAsset
 from hyperfame.preview.server import PreviewServer
 
 try:
@@ -62,6 +69,9 @@ class BrowserPreviewPanel(QWidget):
         self.hyperframes_workspace = hyperframes_workspace
         self.server = PreviewServer()
         self._duration = 0.0
+        self._current_time = 0.0
+        self._resume_time = 0.0
+        self._current_clip: dict | None = None
         self._view = None
         self._page = None
         self._active_mode = "unavailable"
@@ -82,6 +92,23 @@ class BrowserPreviewPanel(QWidget):
         self.refresh_button.clicked.connect(self.refresh_preview)
         header.addWidget(self.refresh_button)
         layout.addLayout(header)
+
+        # One playhead-driven clip strip: the active visual clip is selected
+        # automatically by the preview, so no separate clip browser is needed.
+        clip_bar = QHBoxLayout()
+        clip_bar.setSpacing(10)
+        self.clip_title = QLabel("No clip at playhead")
+        self.clip_title.setStyleSheet("font-weight: 700;")
+        self.clip_media = QLabel("Move the playhead over a visual clip")
+        self.clip_media.setObjectName("Muted")
+        self.clip_media.setMinimumWidth(120)
+        self.replace_media_button = QPushButton("Replace Media")
+        self.replace_media_button.setEnabled(False)
+        self.replace_media_button.clicked.connect(self.replace_current_clip_media)
+        clip_bar.addWidget(self.clip_title)
+        clip_bar.addWidget(self.clip_media, 1)
+        clip_bar.addWidget(self.replace_media_button)
+        layout.addLayout(clip_bar)
 
         if WEBENGINE_AVAILABLE:
             self._view = QWebEngineView(self)
@@ -154,6 +181,9 @@ class BrowserPreviewPanel(QWidget):
                 )
             self.status.setText("No project selected")
             self._duration = 0.0
+            self._current_time = 0.0
+            self._resume_time = 0.0
+            self._set_selected_clip(None)
             self.seek_slider.setValue(0)
             self.time_label.setText("00:00 / 00:00")
             self._set_native_controls_enabled(False)
@@ -164,10 +194,111 @@ class BrowserPreviewPanel(QWidget):
         self.play_button.setEnabled(enabled)
         self.seek_slider.setEnabled(enabled)
         self.time_label.setText("00:00 / 00:00" if enabled else "Use the player controls in HyperFrames Studio")
+        if not enabled:
+            self.replace_media_button.setEnabled(False)
+
+    def _set_selected_clip(self, clip: dict | None) -> None:
+        self._current_clip = clip if isinstance(clip, dict) else None
+        if not self._current_clip:
+            self.clip_title.setText("No clip at playhead")
+            self.clip_media.setText("Move the playhead over a visual clip")
+            self.replace_media_button.setEnabled(False)
+            return
+        number = self._current_clip.get("number")
+        label = str(self._current_clip.get("label") or "Clip")
+        self.clip_title.setText(f"Clip {int(number):02d}" if isinstance(number, (int, float)) else label)
+        self.clip_media.setText(str(self._current_clip.get("assetName") or "Media"))
+        self.replace_media_button.setEnabled(
+            self._active_mode == "native"
+            and self.project_context.is_open
+            and self._current_clip.get("kind") in {"video", "image"}
+        )
+
+    def replace_current_clip_media(self) -> None:
+        """Replace only the visual asset referenced by the clip under the preview playhead."""
+        selected = self._current_clip
+        if not selected or not self.project_context.is_open or self.project_context.root is None:
+            return
+        if self._active_mode != "native":
+            QMessageBox.information(
+                self, "Replace Media",
+                "Clip replacement is available in HyperFame's native preview. Disable the optional HyperFrames preview to use it.",
+            )
+            return
+
+        source_name, _ = QFileDialog.getOpenFileName(
+            self,
+            "Replace current clip media",
+            "",
+            "Visual media (*.mp4 *.mov *.mkv *.webm *.avi *.m4v *.wmv *.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff *.gif)",
+        )
+        if not source_name:
+            return
+        source = Path(source_name).expanduser().resolve()
+        extension = source.suffix.lower()
+        if extension in VIDEO_EXTENSIONS:
+            media_type = "video"
+        elif extension in IMAGE_EXTENSIONS:
+            media_type = "image"
+        else:
+            QMessageBox.warning(self, "Replace Media", "Choose a supported image or video file.")
+            return
+
+        document = copy.deepcopy(self.project_context.document)
+        timeline = document.get("timeline", {})
+        clips = timeline.get("clips", []) if isinstance(timeline, dict) else []
+        target_clip = next(
+            (clip for clip in clips if isinstance(clip, dict) and clip.get("clip_id") == selected.get("id")),
+            None,
+        )
+        if target_clip is None:
+            QMessageBox.warning(self, "Replace Media", "The selected clip no longer exists. Refresh the preview and try again.")
+            return
+
+        project_root = Path(self.project_context.root)
+        media_folder = project_root / "media"
+        try:
+            if not source.is_file() or source.is_symlink():
+                raise OSError("The selected media file is not a regular file.")
+            media_folder.mkdir(parents=True, exist_ok=True)
+            asset_id = str(uuid.uuid4())
+            safe_name = f"{asset_id[:8]}_{source.name}"
+            destination = media_folder / safe_name
+            shutil.copy2(source, destination)
+            relative_path = destination.relative_to(project_root).as_posix()
+            asset = MediaAsset(
+                asset_id=asset_id,
+                path=str(destination),
+                relative_path=relative_path,
+                filename=source.name,
+                media_type=media_type,
+                extension=extension,
+                size_bytes=destination.stat().st_size,
+                has_audio=False,
+                has_video=(media_type == "video"),
+            )
+            document.setdefault("assets", []).append(asset.to_dict())
+            target_clip["asset_id"] = asset_id
+            target_clip["kind"] = media_type
+            self._resume_time = self._current_time
+            self.project_context.replace_document_undoable(
+                document,
+                label="Replace Clip Media",
+            )
+            self.status.setText(f"Replaced media for Clip {int(selected.get('number') or 0):02d}.")
+        except Exception as exc:
+            try:
+                if "destination" in locals():
+                    destination.unlink(missing_ok=True)
+            except OSError:
+                pass
+            QMessageBox.warning(self, "Replace Media", f"Could not replace clip media: {exc}")
 
     def refresh_preview(self) -> None:
         if self._view is None:
             return
+        if self._active_mode == "native":
+            self._resume_time = self._current_time
         if not self.project_context.is_open:
             self.status.setText("No project selected")
             return
@@ -247,10 +378,11 @@ class BrowserPreviewPanel(QWidget):
             self.status.setText("Official HyperFrames Studio · ready")
             return
         self.status.setText("Preview ready")
+        resume_at = max(0.0, self._resume_time)
+        self._resume_time = 0.0
         self._run_js(
-            "(() => { const s = window.hyperfamePreview?.state?.(); "
-            "if (s) return s.duration; const v=document.querySelector('video'); "
-            "return v && Number.isFinite(v.duration) ? v.duration : 0; })()",
+            "(() => { const p=window.hyperfamePreview; if(!p)return 0; "
+            f"p.seek({resume_at}); return p.state().duration; }})()",
             self._set_duration,
         )
 
@@ -291,7 +423,7 @@ class BrowserPreviewPanel(QWidget):
         self._run_js(
             "(() => { const p=window.hyperfamePreview; if(p)return p.state(); "
             "const v=document.querySelector('video'); return v?{current:v.currentTime||0,"
-            "duration:Number.isFinite(v.duration)?v.duration:0,playing:!v.paused}:null; })()",
+            "duration:Number.isFinite(v.duration)?v.duration:0,playing:!v.paused,selectedClip:null}:null; })()",
             self._update_playback,
         )
 
@@ -304,6 +436,8 @@ class BrowserPreviewPanel(QWidget):
         except (TypeError, ValueError):
             return
         self._duration = duration
+        self._current_time = current
+        self._set_selected_clip(state.get("selectedClip"))
         self.seek_slider.blockSignals(True)
         self.seek_slider.setValue(round(current / duration * 1000) if duration else 0)
         self.seek_slider.blockSignals(False)
