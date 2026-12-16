@@ -77,13 +77,20 @@ class ToolRegistry:
             _ = time.monotonic() - started
 
 
+def _finite_number(value: int | float) -> bool:
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def _schema_type_matches(expected: str, value: Any) -> bool:
     if expected == "string":
         return isinstance(value, str)
     if expected == "integer":
         return isinstance(value, int) and not isinstance(value, bool)
     if expected == "number":
-        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and _finite_number(value)
     if expected == "boolean":
         return isinstance(value, bool)
     if expected == "object":
@@ -99,6 +106,8 @@ def _validate_schema_value(schema: dict[str, Any], value: Any, path: str) -> Non
     """Validate the JSON Schema subset used by the native MCP catalog recursively."""
     if not isinstance(schema, dict):
         raise HeadlessMCPError("invalid_schema", f"{path}: schema definition must be an object.")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise HeadlessMCPError("invalid_arguments", f"{path} must be a finite number.")
 
     expected = schema.get("type")
     expected_types = expected if isinstance(expected, list) else [expected]
@@ -116,7 +125,7 @@ def _validate_schema_value(schema: dict[str, Any], value: Any, path: str) -> Non
             raise HeadlessMCPError("invalid_arguments", f"{path} has an invalid format.")
 
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        if not math.isfinite(float(value)):
+        if not _finite_number(value):
             raise HeadlessMCPError("invalid_arguments", f"{path} must be a finite number.")
         if "minimum" in schema and value < schema["minimum"]:
             raise HeadlessMCPError("invalid_arguments", f"{path} is below its minimum.")
@@ -133,7 +142,8 @@ def _validate_schema_value(schema: dict[str, Any], value: Any, path: str) -> Non
         raise HeadlessMCPError("invalid_arguments", f"{path} is not an allowed value.")
 
     object_schema = (
-        expected == "object"
+        isinstance(value, dict)
+        or expected == "object"
         or "properties" in schema
         or "required" in schema
         or "additionalProperties" in schema
@@ -157,8 +167,10 @@ def _validate_schema_value(schema: dict[str, Any], value: Any, path: str) -> Non
                 raise HeadlessMCPError("invalid_arguments", f"{path}: unsupported argument '{key}'.")
             elif isinstance(additional, dict):
                 _validate_schema_value(additional, child, child_path)
+            else:
+                _validate_schema_value({}, child, child_path)
 
-    array_schema = expected == "array" or "items" in schema
+    array_schema = isinstance(value, list) or expected == "array" or "items" in schema
     if array_schema:
         if not isinstance(value, list):
             raise HeadlessMCPError("invalid_arguments", f"{path} must be an array.")
@@ -167,9 +179,12 @@ def _validate_schema_value(schema: dict[str, Any], value: Any, path: str) -> Non
         if "maxItems" in schema and len(value) > schema["maxItems"]:
             raise HeadlessMCPError("invalid_arguments", f"{path} has too many items.")
         item_schema = schema.get("items")
-        if isinstance(item_schema, dict):
-            for index, item in enumerate(value):
-                _validate_schema_value(item_schema, item, f"{path}[{index}]")
+        for index, item in enumerate(value):
+            _validate_schema_value(
+                item_schema if isinstance(item_schema, dict) else {},
+                item,
+                f"{path}[{index}]",
+            )
 
 
 def validate_arguments(schema: dict[str, Any], args: dict[str, Any], tool_name: str = "tool") -> None:
