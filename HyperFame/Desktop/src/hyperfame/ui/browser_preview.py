@@ -263,7 +263,7 @@ class BrowserPreviewPanel(QWidget):
             QMessageBox.warning(self, "Open in Chrome", "Google Chrome could not be launched.")
             return False
         self._chrome_opened_for_session = True
-        self.status.setText("Official HyperFrames Studio · opened in Chrome")
+        self.status.setText("Native preview · HyperFrames Studio opened in Chrome")
         return True
 
     @staticmethod
@@ -502,38 +502,15 @@ class BrowserPreviewPanel(QWidget):
             QMessageBox.warning(self, "Replace Media", f"Could not replace clip media: {exc}")
 
     def refresh_preview(self) -> None:
+        """Keep HyperFame's native composition preview in-app."""
         if self._view is None:
             return
-        if self._active_mode == "native":
+        if self._active_mode in {"native", "rendered-output"}:
             self._resume_time = self._current_time
         if not self.project_context.is_open:
             self.status.setText("No project selected")
             return
-
-        can_use_hyperframes = bool(
-            self.hyperframes_workspace is not None
-            and self.hyperframes_workspace.can_preview()
-        )
-        if can_use_hyperframes:
-            self._fallback_message = ""
-            self.server.stop()
-            self._active_mode = "hyperframes"
-            self._set_native_controls_enabled(False)
-            self._set_selected_clip(None)
-            self.status.setText("Starting official HyperFrames preview…")
-            self._page.set_allowed_url(None)
-            self._view.setHtml(
-                "<html><body style='background:#f7f7f8;color:#202123;font:16px Segoe UI;padding:32px'>"
-                "<h2>Starting official HyperFrames Studio</h2><p>Waiting for the local preview server…</p></body></html>"
-            )
-            if not self.hyperframes_workspace.start_embedded_preview():
-                self._load_native_preview()
-            return
-
-        if self.hyperframes_workspace is not None:
-            if self.hyperframes_workspace.feature.enabled():
-                self._fallback_message = "HyperFrames sync is stale or unavailable; showing native preview until you synchronize again."
-            self.hyperframes_workspace.stop_embedded_preview()
+        self._update_open_chrome_enabled()
         self._load_native_preview()
 
     def _load_native_preview(self) -> None:
@@ -561,43 +538,32 @@ class BrowserPreviewPanel(QWidget):
             )
 
     def _on_hyperframes_preview_ready(self, url: str) -> None:
+        """Open the official HyperFrames Studio URL externally, never inside the native preview."""
+        if not self._open_chrome_when_ready:
+            return
         if not self.project_context.is_open:
+            self._open_chrome_when_ready = False
             return
         if (
             self.hyperframes_workspace is None
             or self.hyperframes_workspace.current_project_root != self.project_context.root
             or not self.hyperframes_workspace.can_preview()
         ):
+            self._open_chrome_when_ready = False
             return
         parsed = QUrl(url)
         if parsed.scheme() != "http" or parsed.host() != "127.0.0.1" or parsed.port() <= 0:
             self._open_chrome_when_ready = False
-            self._on_hyperframes_preview_error("HyperFrames returned an unsafe preview URL.")
+            QMessageBox.warning(self, "Open in Chrome", "HyperFrames returned an unsafe local preview URL.")
             return
-        self.server.stop()
-        self._active_mode = "hyperframes"
-        self._set_native_controls_enabled(False)
-        chrome_opened = False
-        if self._open_chrome_when_ready:
-            self._open_chrome_when_ready = False
-            chrome_opened = self._launch_chrome(url)
-        if self._view is not None and self._page is not None:
-            self._page.set_allowed_url(url)
-            self._view.load(parsed)
-            suffix = " · Chrome also open" if chrome_opened else ""
-            self.status.setText(f"Official HyperFrames Studio · starting{suffix}")
-        elif chrome_opened:
-            self.status.setText("Official HyperFrames Studio · opened in Chrome")
+        self._open_chrome_when_ready = False
+        self._launch_chrome(url)
 
     def _on_hyperframes_preview_error(self, message: str) -> None:
-        if self._open_chrome_when_ready:
-            self._open_chrome_when_ready = False
-            QMessageBox.warning(self, "HyperFrames Preview", message)
-        if self._active_mode != "hyperframes" or not self.project_context.is_open:
+        if not self._open_chrome_when_ready:
             return
-        self._fallback_message = f"HyperFrames preview unavailable: {message}"
-        self.hyperframes_workspace.stop_embedded_preview()
-        self._load_native_preview()
+        self._open_chrome_when_ready = False
+        QMessageBox.warning(self, "HyperFrames Preview", message)
 
     def _on_load_finished(self, ok: bool) -> None:
         if not ok:
