@@ -243,12 +243,23 @@ class CreativeAssetsPanel(QWidget):
         self.grade_clear_button.clicked.connect(self._clear_grade)
         layout.addLayout(self._button_row(self.grade_apply_button, self.grade_clear_button))
         self.color_look_summary = QLabel(
-            "The 21 source filter-look definitions are inventoried separately. "
-            "They are not silently converted into native Adjust values."
+            "The 21 source filter looks are a separate library from the four combined presets. "
+            "The pinned GPU contract treats these as layer treatments; they are not silently "
+            "converted into per-clip Adjust values."
         )
         self.color_look_summary.setWordWrap(True)
         self.color_look_summary.setObjectName("Muted")
         layout.addWidget(self.color_look_summary)
+        look_group = QGroupBox("Source Filter Looks — 21")
+        look_layout = QHBoxLayout(look_group)
+        self.color_look_list = QListWidget()
+        self.color_look_details = QLabel("Select a source look to inspect its exact values.")
+        self.color_look_details.setWordWrap(True)
+        self.color_look_details.setObjectName("Muted")
+        self.color_look_list.currentItemChanged.connect(self._show_color_look_details)
+        look_layout.addWidget(self.color_look_list, 1)
+        look_layout.addWidget(self.color_look_details, 2)
+        layout.addWidget(look_group)
         layout.addStretch(1)
         return page
 
@@ -326,6 +337,12 @@ class CreativeAssetsPanel(QWidget):
         for lut in self.catalogue["cinematic_luts"]:
             self.grade_lut.addItem(lut["name"], lut["id"])
 
+        self.color_look_list.clear()
+        for look in self.catalogue["color_looks"]:
+            item = QListWidgetItem(f'{look["name"]}  •  {look["id"]}')
+            item.setData(Qt.ItemDataRole.UserRole, look["id"])
+            self.color_look_list.addItem(item)
+
         self.overlay_list.clear()
         for overlay in self.catalogue["overlays"]:
             item = QListWidgetItem(
@@ -336,6 +353,19 @@ class CreativeAssetsPanel(QWidget):
             self.overlay_list.addItem(item)
         self._refresh_custom_caption_presets()
         self._refresh_caption_sources()
+
+    def _show_color_look_details(self, current, _previous=None):
+        if current is None or self.catalogue is None:
+            return
+        look_id = current.data(Qt.ItemDataRole.UserRole)
+        look = next((item for item in self.catalogue["color_looks"] if item.get("id") == look_id), None)
+        if look is None:
+            return
+        fields = ("brightness", "contrast", "saturation", "temperature", "exposure", "sharpen")
+        lines = [str(look.get("name", look_id)), str(look_id), ""]
+        lines.extend(f"{name}: {look.get(name)}" for name in fields if name in look)
+        lines.extend(["", "Source-defined filter-look recipe. Kept separate from the native per-clip Adjust + LUT chain."])
+        self.color_look_details.setText("\n".join(lines))
 
     def _refresh_custom_caption_presets(self):
         self.custom_caption_list.clear()
