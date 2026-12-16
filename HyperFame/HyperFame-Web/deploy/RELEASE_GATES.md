@@ -1,7 +1,9 @@
 # HyperFame Web: canonical main, standalone admin and manual VPS release gates
 
 The old Scene SSO release requirement is permanently replaced by independent
-single-admin authentication. **`main` is the sole source of truth. HyperFame Web
+single-admin authentication. The confirmed public origin is
+`https://hyperfame.scenebuilder.online/`; DNS A configuration was supplied by
+the operator, but live HTTPS routing and application health still require VPS verification. **`main` is the sole source of truth. HyperFame Web
 never deploys through GitHub Actions.** The `manual-integration-release.sh`
 filename is historical; its remote branch verification must target `main`.
 
@@ -11,8 +13,8 @@ filename is historical; its remote branch verification must target `main`.
    successful Web essential and admin security CI. All work must be merged by
    PR into `main` before release. The terminal operator verifies both Web CI
    results for the approved SHA; the guard verifies that SHA is on main's
-   first-parent history and that its entire `hyperfame-web/` tree and root
-   `hyperfame-web-*.yml` workflows match the fetched current main. GPU/EXE-only
+   first-parent history and that its entire `HyperFame/HyperFame-Web/` tree and
+   `HyperFame/.github/workflows/hyperfame-web-*.yml` workflows match the fetched current main. GPU/EXE-only
    changes and their build status do not invalidate Web approval. Changed Web
    inputs require fresh Web CI. Never deploy a feature branch, unreviewed
    commit or moving branch label.
@@ -32,13 +34,13 @@ filename is historical; its remote branch verification must target `main`.
    duplicate prevention and dashboard. This does **not** imply a live Salad
    GPU render or YouTube OAuth publishing was performed.
 6. Run existing route/queue/dashboard tests, complete CI, wheel build and
-   `bash -n deploy/guarded-release.sh`; ensure `.github/workflows/hyperfame-web-deploy.yml` at monorepo root has no SSH,
+   `bash -n deploy/guarded-release.sh`; ensure `HyperFame/.github/workflows/hyperfame-web-deploy.yml` has no SSH,
    auto-deploy, or push-triggered production deployment.
 
 ## VPS terminal deployment, only after source acceptance (Step 4)
 
 1. Read-only DNS/TLS/port/service/Nginx audit for
-   `hyperfame.example` and port `18873`, preserve
+   `hyperfame.scenebuilder.online` and port `18873`, preserve
    `app.scenebuilder.online`.
 2. From the VPS terminal run `deploy/manual-integration-release.sh <exact-verified-main-SHA> stage` from that same pinned GitHub SHA. The one-shot script verifies the branch and clone identity, takes private Concat-only state and helper backups, installs its root-owned new `deploy/guarded-release.sh`, invokes private admin bootstrap if necessary, and performs preflight + loopback staging. Do not reuse the earlier Scene-SSO-only helper.
 3. Provision the independent private HyperFame admin environment **once**,
@@ -82,8 +84,8 @@ location were confirmed; certificate hostname and next-seven-day expiry
 checks passed. See `docs/NGINX_ROUTING_AUDIT_20261119.md`.
 
 After successful exact-main-SHA loopback staging, use the exact release's
-`deploy/nginx-adopt-existing.py audit`, then the separately authorized
-`activate <same-40-hex-SHA>`. This adopts **only the existing HTTPS
+`deploy/nginx-adopt-existing.py audit`, record its exact `SITE_SHA256`, then
+use the separately authorized `activate <same-40-hex-SHA> <audited-site-sha256>`. This adopts **only the existing HTTPS
 location /**, with a byte-for-byte private backup, filename/owner/hash
 preflight, Nginx syntax + reload, app JSON and 401/login checks, Scene-site
 response comparison, and automatic restore-on-failure. Explicit rollback
