@@ -55,6 +55,20 @@ def _native_preview_html(
         )
 
     tracks = {item.track_id: item for item in timeline.tracks}
+    asset_by_id = {
+        str(asset.get("asset_id")): asset
+        for asset in document.get("assets", [])
+        if isinstance(asset, dict) and asset.get("asset_id")
+    }
+    visual_clips = sorted(
+        (clip for clip in timeline.clips if clip.kind in {"video", "image"}),
+        key=lambda item: (
+            item.start,
+            tracks.get(item.track_id).order if item.track_id in tracks else 0,
+            item.clip_id,
+        ),
+    )
+    clip_numbers = {clip.clip_id: index + 1 for index, clip in enumerate(visual_clips)}
     creative_metadata = document.get("metadata", {}).get("creative_assets", {})
     fallback_stack = creative_metadata.get("font_fallback_stack", []) if isinstance(creative_metadata, dict) else []
     if not isinstance(fallback_stack, list):
@@ -85,8 +99,12 @@ def _native_preview_html(
             except Exception:
                 pass
         text_value = text_style.get("content", "") if text_style else native_text
+        asset_info = asset_by_id.get(clip.asset_id, {})
         scenes.append({
             "id": clip.clip_id,
+            "asset_id": clip.asset_id,
+            "asset_name": str(asset_info.get("filename") or asset_info.get("name") or clip.label or "Media"),
+            "clip_number": clip_numbers.get(clip.clip_id),
             "kind": clip.kind,
             "start": float(clip.start),
             "duration": float(clip.duration),
@@ -283,9 +301,20 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
  }
  if(data.missing&&data.missing.length)document.getElementById('status').textContent='Missing media: '+data.missing.join(', ');
  if(data.colorGradePending)document.getElementById('status').textContent='Native preview does not emulate the stored Adjust/LUT stages yet. The Remote GPU Worker applies the native effect chain during final rendering.';
+ let selectedClip=null;
  function update(t){
    current=Math.max(0,Math.min(duration,t));seek.value=rangeDuration?String(Math.round((current-rangeStart)/rangeDuration*1000)):'0';
    clock.textContent=fmt(current)+' / '+fmt(duration);
+   const activeVisual=media.filter(item=>{
+     const s=item.scene;
+     return (s.kind==='video'||s.kind==='image')&&s.visible&&current>=s.start&&current<s.start+s.duration;
+   }).sort((a,b)=>(a.scene.order-b.scene.order)||(a.scene.start-b.scene.start));
+   const selected=activeVisual.length?activeVisual[activeVisual.length-1].scene:null;
+   selectedClip=selected?{
+     id:selected.id, assetId:selected.asset_id, number:selected.clip_number,
+     label:selected.label||('Clip '+String(selected.clip_number||'')),
+     assetName:selected.asset_name||selected.label||'Media', kind:selected.kind
+   }:null;
    for(const item of media){
      const s=item.scene,e=item.el,active=s.visible&&current>=s.start&&current<s.start+s.duration;
      const localTime=Math.max(0,current-s.start);
@@ -336,7 +365,7 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
  function setPlaying(value){playing=!!value&&rangeDuration>0;if(playing){last=0;playButton.textContent='Pause';update(current);raf=requestAnimationFrame(frame);}else{cancelAnimationFrame(raf);last=0;playButton.textContent='Play';update(current);}}
  playButton.addEventListener('click',()=>setPlaying(!playing));
  seek.addEventListener('input',()=>{setPlaying(false);update(rangeStart+rangeDuration*(Number(seek.value)/1000));});
- window.hyperfamePreview={play:()=>setPlaying(true),pause:()=>setPlaying(false),seek:t=>{setPlaying(false);update(rangeStart+(Number(t)||0));},state:()=>({current,duration,start:rangeStart,end:rangeEnd,playing})};
+ window.hyperfamePreview={play:()=>setPlaying(true),pause:()=>setPlaying(false),seek:t=>{setPlaying(false);update(rangeStart+(Number(t)||0));},state:()=>({current,duration,start:rangeStart,end:rangeEnd,playing,selectedClip})};
  update(rangeStart);
 })();
 </script></body></html>"""
