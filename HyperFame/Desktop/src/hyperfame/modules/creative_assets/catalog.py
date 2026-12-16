@@ -159,9 +159,9 @@ def _font_catalogue(root: Path) -> tuple[list[dict[str, Any]], dict[str, str], s
     font_root = root / "upstream/src/crates/concat-text/fonts"
     rows = []
     for family, weights in faces.items():
-        variants = dict(weights)
-        variants.update(italics.get(family, {}))
-        files = sorted(set(variants.values()))
+        regular_variants = dict(weights)
+        italic_variants = dict(italics.get(family, {}))
+        files = sorted(set(regular_variants.values()) | set(italic_variants.values()))
         for filename in files:
             face_path = font_root / filename
             if face_path.is_symlink() or not face_path.is_file():
@@ -180,8 +180,11 @@ def _font_catalogue(root: Path) -> tuple[list[dict[str, Any]], dict[str, str], s
                 {
                     "file": filename,
                     "path": f"upstream/src/crates/concat-text/fonts/{filename}",
-                    "weight": next((int(w) for w, name in variants.items() if name == filename), 400),
-                    "italic": filename in set(italics.get(family, {}).values()),
+                    "weight": next(
+                        (int(w) for w, name in regular_variants.items() if name == filename),
+                        next((int(w) for w, name in italic_variants.items() if name == filename), 400),
+                    ),
+                    "italic": filename in set(italic_variants.values()),
                 }
                 for filename in files
             ],
