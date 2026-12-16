@@ -7,13 +7,13 @@ import hashlib
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Signal, Qt, QSignalBlocker, QUrl
+from PySide6.QtCore import QThread, Signal, Qt, QSignalBlocker, QUrl, QSize
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
-    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
-    QPlainTextEdit, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
+    QMainWindow, QMessageBox, QPushButton, QPlainTextEdit, QSpinBox, QTabWidget,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from hyperfame.core.keyframes import KEYFRAME_PROPERTIES, INTERPOLATIONS, normalize_keyframes
@@ -25,6 +25,11 @@ import hyperfame.ui.browser_preview as browser_preview_module
 from hyperfame.core.timeline import TimelineClip, TimelineDocument
 from hyperfame.core.transcript import TranscriptCue
 from hyperfame.core.timeline_ops import add_clip, add_track, remove_clip
+from hyperfame.core.timeline_json import (
+    APPROVAL_LABELS, apply_timeline_payload, build_timeline_payload,
+    create_empty_timeline_payload, load_timeline_json, planner_state,
+    save_planner_state, validate_project_timeline, write_timeline_json,
+)
 
 from .catalog import scan_library, merge_catalogs, keyword_for_asset
 from .media_preview import create_media_preview
@@ -119,7 +124,7 @@ class CBuilderHost(QWidget):
         self.tabs.addTab(self._narration_tab(), "Narration & Script")
         self.tabs.addTab(self._planning_tab(), "Scene Planning")
         self.timeline_tab = self._scene_tab()
-        self.tabs.addTab(self.timeline_tab, "Scenes")
+        self.tabs.addTab(self.timeline_tab, "Timeline Planner")
         self.tabs.addTab(self._style_tab(), "Typography & Composition")
         self.tabs.addTab(self._motion_tab(), "Motion & Keyframes")
         layout.addWidget(self.tabs, 1)
@@ -211,6 +216,7 @@ class CBuilderHost(QWidget):
             self.cue_table.setRowCount(0)
             self.section_table.setRowCount(0)
             self.timeline_table.setRowCount(0)
+            self.scene_cards.clear()
             self.keyframe_table.setRowCount(0)
             self.keyframe_status.setText("No scene selected.")
             return
@@ -218,6 +224,7 @@ class CBuilderHost(QWidget):
         self.project_status.setText(f"{self.project.get('title', self.project_root.name)}\n{self.project_root}")
         self._set_default_folders(self.project_root)
         self._restore_preferences()
+        self._restore_planner_controls()
         self._scan_media()
         self._refresh_timeline()
 
@@ -233,6 +240,7 @@ class CBuilderHost(QWidget):
         saved_preferences = CBuilderPreferences.from_dict(state.get("preferences", {}))
         self.output_folder.setText(str(state.get("output_folder") or saved_preferences.output_folder or "exports"))
         self.project_status.setText(f"{document.get('title', self.project_root.name)}\\n{self.project_root}")
+        self._restore_planner_controls()
         self._refresh_timeline()
     def _save_active_project(self) -> None:
         if not self.project or not self.project_root:
@@ -672,16 +680,48 @@ class CBuilderHost(QWidget):
     def _scene_tab(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        self.timeline_status = QLabel("Generate a scene composition to begin.")
+
+        json_actions = QHBoxLayout()
+        import_json = QPushButton("Import Timeline JSON")
+        import_json.clicked.connect(self._import_timeline_json)
+        new_json = QPushButton("Create New Timeline")
+        new_json.clicked.connect(self._create_timeline_json)
+        export_json = QPushButton("Export Timeline JSON")
+        export_json.clicked.connect(self._export_timeline_json)
+        validate = QPushButton("Validate Requirements")
+        validate.clicked.connect(self._validate_timeline_requirements)
+        for button in (import_json, new_json, export_json, validate):
+            json_actions.addWidget(button)
+        json_actions.addStretch(1)
+        layout.addLayout(json_actions)
+
+        self.timeline_json_status = QLabel(
+            "Timeline JSON is the source of truth for scene order, timing and media references."
+        )
+        self.timeline_json_status.setWordWrap(True)
+        layout.addWidget(self.timeline_json_status)
+        self.timeline_status = QLabel("Create or import a timeline JSON to begin.")
         layout.addWidget(self.timeline_status)
-        self.timeline_table = QTableWidget(0, 5)
+
+        self.scene_cards = QListWidget()
+        self.scene_cards.setViewMode(QListView.ViewMode.IconMode)
+        self.scene_cards.setFlow(QListView.Flow.LeftToRight)
+        self.scene_cards.setWrapping(True)
+        self.scene_cards.setResizeMode(QListView.ResizeMode.Adjust)
+        self.scene_cards.setMovement(QListView.Movement.Static)
+        self.scene_cards.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.scene_cards.setSpacing(10)
+        self.scene_cards.setGridSize(QSize(250, 108))
+        self.scene_cards.currentRowChanged.connect(self._select_scene_card_row)
+        layout.addWidget(self.scene_cards, 1)
+
+        # Keep the native table as a hidden selection/model bridge for existing edit actions.
+        self.timeline_table = QTableWidget(0, 5, page)
         self.timeline_table.setHorizontalHeaderLabels(["Scene", "Media", "Type", "Duration", "Label"])
-        self.timeline_table.horizontalHeader().setStretchLastSection(True)
-        self.timeline_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        layout.addWidget(self.timeline_table, 1)
         self.timeline_table.itemSelectionChanged.connect(self._load_clip_inspector)
-        # Track identity remains internal for render interoperability; it is not exposed as lanes.
-        self.clip_track = QComboBox()
+        self.timeline_table.hide()
+
+        self.clip_track = QComboBox(page)
         self.clip_track.hide()
         inspector = QFormLayout()
         self.clip_duration = QDoubleSpinBox()
@@ -708,16 +748,241 @@ class CBuilderHost(QWidget):
         inspector.addRow("Audio gain", self.clip_volume)
         inspector.addRow("Opacity", self.clip_opacity)
         layout.addLayout(inspector)
+
+        edit_actions = QHBoxLayout()
         apply_clip = QPushButton("Apply Scene Properties")
         apply_clip.clicked.connect(self._apply_clip_properties)
-        layout.addWidget(apply_clip)
-        actions = QHBoxLayout()
-        for label, callback in (("Move Scene Up", self._move_scene_up), ("Move Scene Down", self._move_scene_down), ("Remove Scene", self._remove_clip), ("Save Project", self._save_project)):
+        edit_actions.addWidget(apply_clip)
+        for label, callback in (
+            ("Move Up", self._move_scene_up),
+            ("Move Down", self._move_scene_down),
+            ("Remove", self._remove_clip),
+            ("Save", self._save_project),
+        ):
             button = QPushButton(label)
             button.clicked.connect(callback)
-            actions.addWidget(button)
-        layout.addLayout(actions)
+            edit_actions.addWidget(button)
+        edit_actions.addStretch(1)
+        layout.addLayout(edit_actions)
+
+        requirements_panel = QFrame()
+        requirements_panel.setObjectName("PanelSubtle")
+        requirements_layout = QVBoxLayout(requirements_panel)
+        requirements_layout.setContentsMargins(10, 8, 10, 8)
+        requirements_layout.setSpacing(6)
+        requirements_layout.addWidget(QLabel("Automatic requirements"))
+        requirement_row = QHBoxLayout()
+        self.require_visual_media = QCheckBox("Require visual scenes")
+        self.require_visual_media.setChecked(True)
+        self.require_narration = QCheckBox("Require narration")
+        self.minimum_duration = QDoubleSpinBox()
+        self.minimum_duration.setRange(0, 86400)
+        self.minimum_duration.setDecimals(2)
+        self.minimum_duration.setSuffix(" s min (0 = off)")
+        self.maximum_duration = QDoubleSpinBox()
+        self.maximum_duration.setRange(0, 86400)
+        self.maximum_duration.setDecimals(2)
+        self.maximum_duration.setSuffix(" s max (0 = off)")
+        self.duration_tolerance = QDoubleSpinBox()
+        self.duration_tolerance.setRange(0, 60)
+        self.duration_tolerance.setDecimals(2)
+        self.duration_tolerance.setValue(0.5)
+        self.duration_tolerance.setSuffix(" s tolerance")
+        for widget in (
+            self.require_visual_media, self.require_narration,
+            self.minimum_duration, self.maximum_duration, self.duration_tolerance,
+        ):
+            requirement_row.addWidget(widget)
+        requirements_layout.addLayout(requirement_row)
+
+        requirements_layout.addWidget(QLabel("Manual approvals"))
+        approval_row = QHBoxLayout()
+        self.approval_checkboxes = {
+            "story_flow": QCheckBox("Story flow"),
+            "visual_relevance": QCheckBox("Visual relevance"),
+            "narration_captions": QCheckBox("Narration & captions"),
+            "final_review": QCheckBox("Final review"),
+        }
+        for checkbox in self.approval_checkboxes.values():
+            approval_row.addWidget(checkbox)
+        approval_row.addStretch(1)
+        requirements_layout.addLayout(approval_row)
+        self.requirements_status = QLabel("Automatic checks and manual approvals have not been completed.")
+        self.requirements_status.setWordWrap(True)
+        requirements_layout.addWidget(self.requirements_status)
+        layout.addWidget(requirements_panel)
+
+        for checkbox in (self.require_visual_media, self.require_narration, *self.approval_checkboxes.values()):
+            checkbox.stateChanged.connect(self._persist_planner_controls)
+        for control in (self.minimum_duration, self.maximum_duration, self.duration_tolerance):
+            control.editingFinished.connect(self._persist_planner_controls)
         return page
+
+    def _select_scene_card_row(self, row: int) -> None:
+        if row < 0:
+            return
+        item = self.scene_cards.item(row)
+        clip_id = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if not clip_id:
+            return
+        for table_row in range(self.timeline_table.rowCount()):
+            cell = self.timeline_table.item(table_row, 0)
+            if cell and cell.data(Qt.ItemDataRole.UserRole) == clip_id:
+                self.timeline_table.selectRow(table_row)
+                return
+
+    def _restore_planner_controls(self) -> None:
+        if not self.project or not hasattr(self, "approval_checkboxes"):
+            return
+        try:
+            state = planner_state(self.project)
+        except (TypeError, ValueError):
+            return
+        requirements = state["requirements"]
+        blockers = [
+            QSignalBlocker(self.require_visual_media),
+            QSignalBlocker(self.require_narration),
+            QSignalBlocker(self.minimum_duration),
+            QSignalBlocker(self.maximum_duration),
+            QSignalBlocker(self.duration_tolerance),
+        ]
+        self.require_visual_media.setChecked(requirements["require_visual_media"])
+        self.require_narration.setChecked(requirements["require_narration"])
+        self.minimum_duration.setValue(requirements["minimum_duration_seconds"])
+        self.maximum_duration.setValue(requirements["maximum_duration_seconds"])
+        self.duration_tolerance.setValue(requirements["duration_tolerance_seconds"])
+        for key, checkbox in self.approval_checkboxes.items():
+            blockers.append(QSignalBlocker(checkbox))
+            checkbox.setChecked(state["manual_approvals"].get(key, False))
+        del blockers
+        if state["approvals_stale"]:
+            self.requirements_status.setText(
+                "Project content changed. Previous manual approvals have been reset; review again."
+            )
+
+    def _persist_planner_controls(self, *_args) -> None:
+        if not self.project or not self.project_root or not hasattr(self, "approval_checkboxes"):
+            return
+        try:
+            requirements = {
+                "require_visual_media": self.require_visual_media.isChecked(),
+                "require_narration": self.require_narration.isChecked(),
+                "minimum_duration_seconds": self.minimum_duration.value(),
+                "maximum_duration_seconds": self.maximum_duration.value(),
+                "duration_tolerance_seconds": self.duration_tolerance.value(),
+            }
+            approvals = {
+                key: checkbox.isChecked()
+                for key, checkbox in self.approval_checkboxes.items()
+            }
+            self.project = save_planner_state(self.project, requirements, approvals)
+            self._save_active_project()
+        except (OSError, TypeError, ValueError) as exc:
+            self.requirements_status.setText(f"Unable to save planner requirements: {exc}")
+
+    def _validate_timeline_requirements(self) -> None:
+        if not self.project or not self.project_root:
+            QMessageBox.information(self, "Timeline Planner", "Open a HyperFame project first.")
+            return
+        self._persist_planner_controls()
+        result = validate_project_timeline(self.project)
+        lines = []
+        if result["errors"]:
+            lines.extend("ERROR: " + item for item in result["errors"])
+        if result["warnings"]:
+            lines.extend("WARNING: " + item for item in result["warnings"])
+        if result["manual_pending"]:
+            lines.append("MANUAL REVIEW REQUIRED: " + ", ".join(result["manual_pending"]))
+        if not lines:
+            lines.append("All automatic requirements passed and all manual approvals are complete.")
+        summary = (
+            f"{result['scene_count']} visual scenes · {result['timeline_clip_count']} total clips · "
+            f"{result['duration']:.2f}s"
+        )
+        self.requirements_status.setText(
+            ("READY · " if result["ready"] else "NOT READY · ") + summary + "\n" + "\n".join(lines)
+        )
+        if result["ready"]:
+            QMessageBox.information(self, "Timeline Requirements", summary + "\nAll checks passed.")
+        else:
+            QMessageBox.warning(self, "Timeline Requirements", summary + "\n" + "\n".join(lines))
+
+    def _create_timeline_json(self) -> None:
+        if not self.project or not self.project_root:
+            QMessageBox.information(self, "Timeline Planner", "Open a HyperFame project first.")
+            return
+        try:
+            current = TimelineDocument.from_dict(self.project.get("timeline", {}))
+            if current.clips:
+                answer = QMessageBox.question(
+                    self, "Create New Timeline",
+                    "This replaces the current timeline with a new empty JSON timeline. Media inventory and project settings are preserved. Continue?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if answer != QMessageBox.StandardButton.Yes:
+                    return
+            payload = create_empty_timeline_payload(self.project)
+            self.project = apply_timeline_payload(self.project, payload)
+            self._save_active_project()
+            self._restore_planner_controls()
+            self._refresh_timeline()
+            self.timeline_json_status.setText("New empty timeline created in the active project. Export JSON whenever you need a separate file.")
+        except (OSError, TypeError, ValueError) as exc:
+            QMessageBox.warning(self, "Create Timeline", str(exc))
+
+    def _import_timeline_json(self) -> None:
+        if not self.project or not self.project_root:
+            QMessageBox.information(self, "Timeline Planner", "Open a HyperFame project first.")
+            return
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Import HyperFame Timeline JSON", str(self.project_root),
+            "HyperFame Timeline JSON (*.json)"
+        )
+        if not filename:
+            return
+        try:
+            payload = load_timeline_json(filename, self.project)
+            current = TimelineDocument.from_dict(self.project.get("timeline", {}))
+            if current.clips:
+                answer = QMessageBox.question(
+                    self, "Replace Current Timeline",
+                    "Importing replaces the active timeline and planner requirements. The media inventory and source files are not changed. Continue?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if answer != QMessageBox.StandardButton.Yes:
+                    return
+            self.project = apply_timeline_payload(self.project, payload)
+            self._save_active_project()
+            self._restore_planner_controls()
+            self._refresh_timeline()
+            self.timeline_json_status.setText(
+                f"Imported {len(TimelineDocument.from_dict(self.project['timeline']).clips)} timeline clips from {Path(filename).name}."
+            )
+        except (OSError, TypeError, ValueError) as exc:
+            QMessageBox.warning(self, "Import Timeline JSON", str(exc))
+
+    def _export_timeline_json(self) -> None:
+        if not self.project or not self.project_root:
+            QMessageBox.information(self, "Timeline Planner", "Open a HyperFame project first.")
+            return
+        try:
+            payload = build_timeline_payload(self.project)
+            suggested = self.project_root / "timeline.json"
+            filename, _ = QFileDialog.getSaveFileName(
+                self, "Export HyperFame Timeline JSON", str(suggested),
+                "HyperFame Timeline JSON (*.json)"
+            )
+            if not filename:
+                return
+            path = write_timeline_json(filename, payload)
+            self.timeline_json_status.setText(
+                f"Exported {len(payload['timeline']['clips'])} timeline clips to {path.name}."
+            )
+        except (OSError, TypeError, ValueError) as exc:
+            QMessageBox.warning(self, "Export Timeline JSON", str(exc))
+
     def _browse_project(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Choose C Builder project folder")
         if folder:
@@ -2058,6 +2323,7 @@ class CBuilderHost(QWidget):
     def _refresh_timeline(self) -> None:
         if not self.project:
             self.keyframe_table.setRowCount(0)
+            self.scene_cards.clear()
             return
         selected_id = self._selected_clip_id()
         timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
@@ -2065,11 +2331,17 @@ class CBuilderHost(QWidget):
             item.get("asset_id"): item.get("filename") or item.get("path") or item.get("asset_id")
             for item in self.project.get("assets", []) if isinstance(item, dict)
         }
-        ordered = sorted(timeline.clips, key=lambda item: (item.start, item.track_id))
+        ordered = sorted(timeline.clips, key=lambda item: (item.start, item.track_id, item.clip_id))
         self.timeline_table.setRowCount(len(ordered))
         selected_row = -1
         for row, clip in enumerate(ordered):
-            values = [str(row + 1), str(asset_names.get(clip.asset_id, clip.asset_id)), clip.kind, f"{clip.duration:.2f}s", clip.label]
+            values = [
+                str(row + 1),
+                str(asset_names.get(clip.asset_id, clip.asset_id)),
+                clip.kind,
+                f"{clip.duration:.2f}s",
+                clip.label or str((clip.properties or {}).get("role", "")),
+            ]
             for column, value in enumerate(values):
                 cell = QTableWidgetItem(str(value))
                 if column == 0:
@@ -2077,15 +2349,62 @@ class CBuilderHost(QWidget):
                 self.timeline_table.setItem(row, column, cell)
             if selected_id and clip.clip_id == selected_id:
                 selected_row = row
+
+        card_blocker = QSignalBlocker(self.scene_cards)
+        self.scene_cards.clear()
+        selected_card = -1
+        visual_index = 0
+        for clip in ordered:
+            if clip.kind not in {"video", "image"}:
+                continue
+            visual_index += 1
+            asset_name = str(asset_names.get(clip.asset_id, clip.asset_id))
+            title = str((clip.properties or {}).get("scene_title") or clip.label or asset_name)
+            item = QListWidgetItem()
+            item.setData(Qt.ItemDataRole.UserRole, clip.clip_id)
+            item.setSizeHint(QSize(240, 98))
+            self.scene_cards.addItem(item)
+            card = QFrame(self.scene_cards)
+            card.setObjectName("SceneCard")
+            card.setStyleSheet(
+                "QFrame#SceneCard { background: #ffffff; border: 1px solid #d7dce3; border-radius: 9px; }"
+                "QLabel#SceneTitle { color: #202123; font-weight: 700; }"
+                "QLabel#SceneMeta { color: #6b7280; font-size: 9pt; }"
+            )
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(10, 8, 10, 8)
+            card_layout.setSpacing(4)
+            title_label = QLabel(f"{visual_index:02d} · {title}")
+            title_label.setObjectName("SceneTitle")
+            title_label.setWordWrap(True)
+            media_label = QLabel(asset_name)
+            media_label.setObjectName("SceneMeta")
+            media_label.setWordWrap(True)
+            timing_label = QLabel(
+                f"{clip.start:.2f}s → {clip.end:.2f}s  ·  {clip.duration:.2f}s  ·  {clip.kind.title()}"
+            )
+            timing_label.setObjectName("SceneMeta")
+            card_layout.addWidget(title_label)
+            card_layout.addWidget(media_label)
+            card_layout.addWidget(timing_label)
+            self.scene_cards.setItemWidget(item, card)
+            if selected_id and clip.clip_id == selected_id:
+                selected_card = self.scene_cards.count() - 1
+
         self.clip_track.clear()
         for track in timeline.tracks:
             self.clip_track.addItem(track.name, track.track_id)
         self.timeline_status.setText(
-            f"{len(timeline.clips)} scenes · {timeline.duration:.2f}s composition"
+            f"{visual_index} visual scenes · {len(timeline.clips)} total clips · {timeline.duration:.2f}s composition"
         )
+        self.scene_cards.setCurrentRow(selected_card)
+        del card_blocker
         if selected_row >= 0:
             self.timeline_table.selectRow(selected_row)
+        else:
+            self.timeline_table.clearSelection()
         self._load_clip_inspector()
+
     def _load_clip_inspector(self) -> None:
         if not self.project:
             self._refresh_keyframes(None)
