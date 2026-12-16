@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
     QMainWindow, QMessageBox, QPushButton, QPlainTextEdit, QSpinBox, QTabWidget,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QInputDialog,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QInputDialog, QScrollArea,
 )
 
 from hyperfame.core.keyframes import KEYFRAME_PROPERTIES, INTERPOLATIONS, normalize_keyframes
@@ -289,7 +289,39 @@ class CBuilderHost(QWidget):
         key_actions.addWidget(self.keyframe_status, 1)
         editor_layout.addLayout(key_actions)
         editor_layout.addWidget(self.keyframe_table, 1)
-        layout.addWidget(editor_panel, 3)
+
+        style_panel = QFrame(editor_panel)
+        style_panel.setObjectName("PanelSubtle")
+        style_layout = QVBoxLayout(style_panel)
+        style_layout.setContentsMargins(8, 8, 8, 8)
+        style_layout.addWidget(QLabel("TYPOGRAPHY & COMPOSITION"))
+        style_form = QFormLayout()
+        for title, widget in (
+            ("Font family", self.font_family),
+            ("Font size", self.font_size),
+            ("Text color", self.caption_color),
+            ("Text outline", self.caption_outline),
+            ("Caption position", self.caption_position),
+            ("Media fit", self.fit_mode),
+            ("Canvas background", self.background_color),
+            ("Transition", self.transition),
+            ("Visual opacity", self.opacity),
+            ("Music source", self.music_combo),
+            ("Enable music", self.music_enabled),
+            ("Music volume", self.music_volume),
+            ("Music under supporting clips", self.music_supporting_volume),
+        ):
+            style_form.addRow(title, widget)
+        style_layout.addLayout(style_form)
+        apply_style = QPushButton("Apply Typography & Composition")
+        apply_style.clicked.connect(self._apply_style)
+        style_layout.addWidget(apply_style)
+        editor_layout.addWidget(style_panel)
+
+        editor_scroll = QScrollArea(page)
+        editor_scroll.setWidgetResizable(True)
+        editor_scroll.setWidget(editor_panel)
+        layout.addWidget(editor_scroll, 3)
 
         self._refresh_json_workspace_status()
         return page
