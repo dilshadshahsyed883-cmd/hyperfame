@@ -1868,8 +1868,10 @@ class CBuilderHost(QWidget):
                     })
                     clip.opacity = preferences.opacity
             self.project["timeline"] = timeline.to_dict()
+            self.project["title"] = self.project_name.text().strip() or self.project.get("title", "Untitled Project")
             state = self.project.setdefault("metadata", {}).setdefault("c_builder", {})
             state["preferences"] = preferences.to_dict()
+            state["output_folder"] = preferences.output_folder.strip() or "exports"
             self._save_active_project()
             self.preferences = preferences
             self._refresh_timeline()
