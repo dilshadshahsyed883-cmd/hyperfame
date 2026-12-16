@@ -17,6 +17,7 @@ from hyperfame.core.timeline import TimelineClip, TimelineDocument, TimelineTrac
 from hyperfame.modules.creative_assets import captions
 from hyperfame.modules.creative_assets.catalog import (
     AssetSourceUnavailable,
+    build_asset_manifest,
     build_catalogue,
     resolve_gpu_font_family,
 )
@@ -76,6 +77,9 @@ class CreativeAssetTests(unittest.TestCase):
         self.assertEqual(len(catalogue["color_looks"]), 21)
         self.assertEqual(len(catalogue["cinematic_luts"]), 10)
         self.assertEqual(len(catalogue["overlays"]), 56)
+        manifest = build_asset_manifest()
+        self.assertTrue(manifest["records"])
+        self.assertTrue(all(len(item["sha256"]) == 64 for item in manifest["records"]))
         self.assertEqual(
             [item["name"] for item in catalogue["color_grading_presets"]],
             ["Cinematic", "Sports Vibrant", "Dark Documentary", "Natural HD"],
