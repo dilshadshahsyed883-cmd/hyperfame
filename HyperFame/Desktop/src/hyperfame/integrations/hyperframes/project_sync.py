@@ -110,6 +110,10 @@ def _nested_composition_uses_gsap(path: Path, workspace: Path) -> bool:
         # Inspect only local files contained in this workspace. Never fetch or
         # execute remote URLs while preparing a project.
         if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", raw_src) or raw_src.startswith(("/", "//", "data:")):
+            # A remote JavaScript bundle cannot be inspected offline; load GSAP
+            # before it as a safe dependency in case that bundle uses it.
+            if re.search(r"\\.m?js(?:[?#]|$)", raw_src, re.I):
+                return True
             continue
         local_path = (path.parent / raw_src.split("?", 1)[0].split("#", 1)[0]).resolve()
         try:
