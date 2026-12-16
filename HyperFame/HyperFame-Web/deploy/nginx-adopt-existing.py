@@ -26,7 +26,7 @@ META = Path("/etc/hyperfame-web/nginx-existing-adoption.json")
 BACKUP_DIR = Path("/var/backups/hyperfame-web/nginx")
 ROOT = Path("/srv/hyperfame-web")
 ORIGIN = "https://hyperfame.scenebuilder.online"
-LOOPBACK = "http://127.0.0.1:18873"
+LOOPBACK = "http://127.0.0.1:18878"
 PROXY = Path(__file__).with_name("nginx-proxy-location.conf")
 
 
@@ -105,7 +105,7 @@ def transform_existing_site(original: str, proxy_location: str) -> str:
         fail("NESTED_ROOT_LOCATION_REQUIRES_REVIEW")
     if not re.search(r"(?m)^\s*try_files\s", old_location):
         fail("EXPECTED_AUDITED_STATIC_PLACEHOLDER")
-    if not re.search(r"(?m)^\s*proxy_pass\s+http://127\.0\.0\.1:18873;", proxy_location):
+    if not re.search(r"(?m)^\s*proxy_pass\s+http://127\.0\.0\.1:18878;", proxy_location):
         fail("INVALID_CONCAT_PROXY_LOCATION")
     if len(_blocks(proxy_location, r"location\s+/")) != 1:
         fail("INVALID_PROXY_BLOCK_COUNT")

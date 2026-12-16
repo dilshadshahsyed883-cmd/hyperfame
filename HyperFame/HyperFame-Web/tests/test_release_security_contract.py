@@ -93,6 +93,8 @@ class LocalAdminManualReleaseTests(unittest.TestCase):
             "hyperfame-web-deploy preflight",
             'hyperfame-web-deploy deploy "$SHA"',
             "DEPLOY_COMPLETED=1",
+            "HELPER_PREEXISTED=0",
+            "First-time HyperFame helper removed after failed bootstrap.",
             "trap cleanup EXIT",
             "PUBLIC_NGINX_CUTOVER=NOT_PERFORMED",
             "/auth/login",

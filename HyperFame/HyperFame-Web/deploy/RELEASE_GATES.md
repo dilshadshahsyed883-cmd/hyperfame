@@ -40,7 +40,7 @@ filename is historical; its remote branch verification must target `main`.
 ## VPS terminal deployment, only after source acceptance (Step 4)
 
 1. Read-only DNS/TLS/port/service/Nginx audit for
-   `hyperfame.scenebuilder.online` and port `18873`, preserve
+   `hyperfame.scenebuilder.online` and port `18878`, preserve
    `app.scenebuilder.online`.
 2. From the VPS terminal run `deploy/manual-integration-release.sh <exact-verified-main-SHA> stage` from that same pinned GitHub SHA. The one-shot script verifies the branch and clone identity, takes private Concat-only state and helper backups, installs its root-owned new `deploy/guarded-release.sh`, invokes private admin bootstrap if necessary, and performs preflight + loopback staging. Do not reuse the earlier Scene-SSO-only helper.
 3. Provision the independent private HyperFame admin environment **once**,
@@ -50,7 +50,7 @@ filename is historical; its remote branch verification must target `main`.
 4. Run `/usr/local/sbin/hyperfame-web-deploy preflight <main-SHA>` first.
    It must fail closed on missing or conflicting private identity/security.
 5. Build exact-SHA archive from the approved Web commit on `main` and invoke the existing
-   Concat-only helper in `deploy` mode. Install on `127.0.0.1:18873`,
+   Concat-only helper in `deploy` mode. Install on `127.0.0.1:18878`,
    verify `/healthz`, and confirm anonymous `/dashboard` and
    `/api/v1/session` are denied. On health failure helper restores the
    previous HyperFame service only. Persistent owner/queue data is not reset.
@@ -75,28 +75,24 @@ apply to the superseded SSO design, not to this standalone admin branch.
 The one-shot script intentionally **does not** alter public HTTPS/Nginx ingress; public activation still requires read-only host verification, backed-up Concat-only Nginx changes and real browser/GPU/Drive acceptance. No existing VPS1 service may be restarted as part of HyperFame staging.
 
 
-## Existing live HyperFame HTTPS placeholder (verified 2026-11-19)
+## Current VPS routing discovery (2026-12-16)
 
-As of the historical 2026-11-19 audit, the VPS had two HyperFame HTTP/HTTPS server blocks in a
-root-owned enabled site. At that date the file was a static placeholder
-(SHA256 `d0371b9ec8296a2e57dafafc2b7dda8268d70d23c0b657f5f46ea35e2c1819e5`).
-Its HTTPS `/healthz` returned `200` **without** the HyperFame service JSON.
-The 2026-11-19 live check found the HyperFame systemd unit inactive, no selected
-release and no port `18873` listener. Nginx config, DNS and SSL file
-location were confirmed; certificate hostname and next-seven-day expiry
-checks passed. See `docs/NGINX_ROUTING_AUDIT_20261119.md`.
+The operator's current read-only VPS audit found **no** HyperFame Nginx
+virtual host and **no** HyperFame Let's Encrypt certificate. DNS resolves
+`hyperfame.scenebuilder.online` to the VPS. The existing
+`concat-web.service` owns loopback port `18873`; HyperFame MUST use its
+dedicated loopback port `18878`. The older 2026-11-19 placeholder-site
+notes are stale and are not evidence of current VPS state.
 
-After successful exact-main-SHA loopback staging, use the exact release's
-`deploy/nginx-adopt-existing.py audit`, record its exact `SITE_SHA256`, then
-use the separately authorized `activate <same-40-hex-SHA> <audited-site-sha256>`. This adopts **only the existing HTTPS
-location /**, with a byte-for-byte private backup, filename/owner/hash
-preflight, Nginx syntax + reload, app JSON and 401/login checks, Scene-site
-response comparison, and automatic restore-on-failure. Explicit rollback
-is `nginx-adopt-existing.py rollback <same-SHA>`.
-
-**Do not run `deploy/nginx-cutover.sh activate`** on this host; that utility
-is intentionally for creating a site when no HyperFame vhost exists. Do not
-replace ACME challenge routes or alter existing Scene Nginx blocks.
+After exact-main-SHA loopback staging and separate certificate issuance,
+run `deploy/nginx-cutover.sh audit`, then the explicitly authorized
+`deploy/nginx-cutover.sh activate <same-40-hex-SHA> <fullchain.pem> <privkey.pem>`.
+This creates only the new `hyperfame-web.conf` site and refuses to overwrite
+an existing route. It validates certificate hostname/key, Nginx syntax,
+HTTPS health, login/anonymous denial and unchanged Scene site status; on
+failure it removes only the new HyperFame site. Do not use
+`deploy/nginx-adopt-existing.py` on this VPS because there is no existing
+HyperFame site to adopt. Do not alter existing Scene Nginx blocks.
 
 ## CI-gated runtime reuse
 The manual terminal wrapper now verifies successful main push or manually dispatched runs of both Web CI workflows for the approved SHA before installing the helper. The existing first-parent and unchanged Web-tree/workflow checks still permit later GPU/desktop-only commits. No VPS full regression suite; shared immutable dependencies are keyed by declared build/runtime requirements and host interpreter identity. Each release retains its own venv and installed application. Keep every shared runtime referenced by a retained release. Host import/pip checks, SQLite backup, local-admin and service rollback gates are retained. No EXE/GPU build or deployment is part of these Web changes.

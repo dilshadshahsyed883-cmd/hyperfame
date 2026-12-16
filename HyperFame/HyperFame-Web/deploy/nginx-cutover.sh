@@ -12,7 +12,7 @@ SHA="${2:-}"
 CERT="${3:-}"
 KEY="${4:-}"
 HOST="hyperfame.scenebuilder.online"
-APP="http://127.0.0.1:18873"
+APP="http://127.0.0.1:18878"
 AVAILABLE="/etc/nginx/sites-available/hyperfame-web.conf"
 ENABLED="/etc/nginx/sites-enabled/hyperfame-web.conf"
 MARKER="/etc/hyperfame-web/nginx-site-managed"
@@ -68,7 +68,7 @@ validate_certificate() {
 
 case "$MODE" in
 audit)
-  echo "=== READ-ONLY CONCAT NGINX AUDIT ==="
+  echo "=== READ-ONLY HYPERFAME NGINX AUDIT ==="
   if nginx_valid; then echo "NGINX_SYNTAX=PASS"; else echo "NGINX_SYNTAX=FAIL"; fi
   if nginx -T 2>/dev/null |
      grep -E '^[[:space:]]*include[[:space:]]+/etc/nginx/sites-enabled/\*;' >/dev/null; then
@@ -77,7 +77,7 @@ audit)
     echo "SITES_ENABLED_INCLUDE=NOT_CONFIRMED"
   fi
   if nginx -T 2>/dev/null |
-     grep -E '^[[:space:]]*server_name[[:space:]]+hyperfame\.example([[:space:];]|$)' >/dev/null; then
+     grep -E '^[[:space:]]*server_name[[:space:]]+hyperfame\.scenebuilder\.online([[:space:];]|$)' >/dev/null; then
     echo "HYPERFAME_SERVER_NAME=CONFIGURED"
   else
     echo "HYPERFAME_SERVER_NAME=NOT_CONFIGURED"
@@ -110,8 +110,8 @@ activate)
     grep -E '^[[:space:]]*include[[:space:]]+/etc/nginx/sites-enabled/\*;' >/dev/null ||
       fail "NGINX_DOES_NOT_INCLUDE_SITES_ENABLED"
   if nginx -T 2>/dev/null |
-     grep -E '^[[:space:]]*server_name[[:space:]]+hyperfame\.example([[:space:];]|$)' >/dev/null; then
-      fail "EXISTING_CONCAT_SERVER_NAME_CONFLICT"
+     grep -E '^[[:space:]]*server_name[[:space:]]+hyperfame\.scenebuilder\.online([[:space:];]|$)' >/dev/null; then
+      fail "EXISTING_HYPERFAME_SERVER_NAME_CONFLICT"
   fi
   readiness
   validate_certificate
