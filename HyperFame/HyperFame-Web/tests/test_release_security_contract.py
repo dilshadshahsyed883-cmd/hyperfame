@@ -86,7 +86,7 @@ class LocalAdminManualReleaseTests(unittest.TestCase):
             'verify_web_release "$WORK/source" "$SHA" "$REMOTE"',
             'checkout --quiet --detach "$SHA"',
             '[[ "$approved_tree" == "$main_tree" ]]',
-            ' :(glob)HyperFame/.github/workflows/hyperfame-web-*.yml',
+            ':(glob)HyperFame/.github/workflows/hyperfame-web-*.yml',
             'git -C "$WORK/source" rev-parse HEAD',
             "HYPERFAME_SQLITE_BACKUP=PASS",
             "deploy/init-local-admin.py",
@@ -177,7 +177,7 @@ class ExactMainCIGateTests(unittest.TestCase):
         verifier=importlib.util.module_from_spec(spec)
         spec.loader.exec_module(verifier)
         sha="a"*40
-        repository="dilshadshahsyed-cmd/hyperfame"
+        repository="dilshadshahsyed883-cmd/hyperfame"
         for workflow in ["hyperfame-web-foundation-ci.yml","hyperfame-web-admin-security-ci.yml"]:
             run={"head_sha":sha,"head_branch":"main","event":"push","status":"completed",
                  "conclusion":"success","path":"HyperFame/.github/workflows/"+workflow,
