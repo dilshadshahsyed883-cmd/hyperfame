@@ -311,6 +311,7 @@ class PreviewServer:
         *,
         start_seconds: float = 0.0,
         end_seconds: float | None = None,
+        force_native: bool = False,
     ) -> str:
         self.stop()
         root = Path(project_root).expanduser().resolve(strict=True)
@@ -332,7 +333,7 @@ class PreviewServer:
         timeline = document.get("timeline", {})
         has_scenes = bool(timeline.get("clips")) if isinstance(timeline, dict) else False
         rendered_output = None
-        if not has_scenes:
+        if not has_scenes and not force_native:
             for candidate in (
                 root / "Exports" / ".preview_pending.mp4",
                 root / "Exports" / "final_video.mp4",
