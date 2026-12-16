@@ -116,7 +116,7 @@ def python_package_root(core_dir: str | Path) -> Path:
     """Resolve the src directory that contains the importable hyperfame package."""
     start = Path(core_dir).expanduser().resolve()
     for candidate in (start, *start.parents):
-        if (candidate / "hyperfame" / "__init__.py").is_file():
+        if (candidate / "hyperfame" / "modules").is_dir():
             return candidate
     raise FileNotFoundError(f"Could not locate the HyperFame src package above: {start}")
 
