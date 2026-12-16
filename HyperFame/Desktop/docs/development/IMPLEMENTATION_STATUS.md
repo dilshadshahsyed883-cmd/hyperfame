@@ -201,3 +201,5 @@ This branch update records implementation and automated checks, not production r
 - The canonical timeline remains the active project's JSON timeline object; the standalone JSON file is an import/export representation, not a parallel editing database.
 - Visual cards currently represent visual clips; audio, captions and overlays remain in the same native timeline JSON and are edited through their existing project tools.
 - This is a source-code update. No Windows GUI acceptance, package build, executable packaging or production-render verification is claimed in this update.
+
+- The Timeline Planner is the default landing view inside Studio. The C Builder media scan now persists the complete scanned asset inventory in the active project so timeline JSON can resolve stable asset IDs before media is placed on scenes.
