@@ -62,7 +62,7 @@ A future PowerShell installer (for example, `install.ps1`) should:
 8. Run a lightweight import/startup preflight and report success or the exact failure.
 9. Never require administrator privileges for a per-user installation.
 
-The default install should not download every optional upstream repository unnecessarily. Initialize the Scene Builder source submodule at `Source\Scene-Builder` only when GPU ZIP preparation is selected. Initialize the official HyperFrames submodule at `HyperFame\Desktop\vendor\HyperFrames` only when that optional engine is selected. Neither optional component is required for the base desktop launch.
+The default install should not download optional upstream repositories unnecessarily. HyperFame's GPU ZIP exporter uses its native packager and does not require or initialize the Scene Builder source submodule. Initialize the official HyperFrames submodule at `HyperFame\\Desktop\\vendor\\HyperFrames` only when that optional engine is selected. Neither optional component is required for the base desktop launch.
 
 On the first GPU ZIP export, the desktop exporter automatically checks for the pinned Scene Builder source and runs `git submodule update --init -- Source/Scene-Builder` from the HyperFame checkout when it is missing. Users should not need to run this command manually. The exporter verifies the original packager files before continuing and reports a clear setup, network, or Git error only if automatic initialization cannot complete.
 
