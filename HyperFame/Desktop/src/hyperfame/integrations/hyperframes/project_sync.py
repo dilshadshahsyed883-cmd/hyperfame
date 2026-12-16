@@ -17,7 +17,7 @@ from hyperfame.core.project import save_project
 from hyperfame.core.timeline import TimelineDocument
 
 PINNED_UPSTREAM_REVISION = "3a8ff7f672d9ccc7424709f274f2520235af7ee9"
-SYNC_SCHEMA_VERSION = 2
+SYNC_SCHEMA_VERSION = 3
 WORKSPACE_DIRECTORY = Path(".hyperfame") / "hyperframes"
 
 
@@ -47,16 +47,31 @@ def _project_fingerprint(project: dict[str, Any]) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 def is_current_sync(workspace: str | Path, project_document: dict[str, Any]) -> bool:
-    """Return true only when the generated official workspace matches this native project."""
-    manifest_path = Path(workspace).expanduser().resolve() / "hyperfame-sync.json"
+    """Return true only when project data, composition and every media byte are current."""
+    workspace_root = Path(workspace).expanduser().resolve()
+    manifest_path = workspace_root / "hyperfame-sync.json"
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        if not isinstance(manifest, dict):
+            return False
+        composition = str(manifest.get("composition") or "")
+        composition_path = Path(composition)
+        if composition_path.is_absolute():
+            return False
+        (workspace_root / composition_path).resolve().relative_to(workspace_root)
+        if not (workspace_root / composition_path).is_file():
+            return False
+        assets = manifest.get("assets", [])
+        if not isinstance(assets, list):
+            return False
+        return (
+            manifest.get("schema_version") == SYNC_SCHEMA_VERSION
+            and manifest.get("native_project_sha256") == _project_fingerprint(project_document)
+            and all(isinstance(item, dict) and _manifest_asset_is_current(workspace_root, item)
+                    for item in assets)
+        )
+    except (OSError, ValueError, TypeError):
         return False
-    return (
-        manifest.get("schema_version") == SYNC_SCHEMA_VERSION
-        and manifest.get("native_project_sha256") == _project_fingerprint(project_document)
-    )
 
 def _safe_filename(value: str) -> str:
     name = re.sub(r"[^A-Za-z0-9._-]+", "_", value).strip("._")
@@ -90,26 +105,63 @@ def _asset_source(asset: dict[str, Any], project_root: Path) -> Path:
     )
 
 
-def _copy_asset(asset: dict[str, Any], project_root: Path, assets_dir: Path) -> tuple[str, bool]:
+def _file_sha256(path: Path) -> str:
+    """Hash a file in bounded chunks so media verification does not load it into memory."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _manifest_asset_is_current(workspace: Path, item: dict[str, Any]) -> bool:
+    """Verify both the original source and staged render copy against the saved digest."""
+    try:
+        expected = str(item["sha256"])
+        if len(expected) != 64:
+            return False
+        source = Path(str(item["source"])).expanduser()
+        relative = Path(str(item["render_path"]))
+        if relative.is_absolute():
+            return False
+        workspace_root = workspace.resolve()
+        staged = (workspace_root / relative).resolve()
+        staged.relative_to(workspace_root)
+        return (
+            source.is_file()
+            and staged.is_file()
+            and _file_sha256(source) == expected
+            and _file_sha256(staged) == expected
+        )
+    except (KeyError, OSError, TypeError, ValueError):
+        return False
+
+
+def _copy_asset(asset: dict[str, Any], project_root: Path, assets_dir: Path) -> tuple[str, bool, str]:
     source = _asset_source(asset, project_root)
     asset_id = str(asset.get("asset_id") or "")
     identity = asset_id[:12] if asset_id else hashlib.sha1(str(source).encode()).hexdigest()[:12]
     target_name = f"{identity}-{_safe_filename(source.name)}"
     target = assets_dir / target_name
+    source_digest = _file_sha256(source)
     copied = False
-    if not target.is_file() or (
-        target.stat().st_size != source.stat().st_size
-        or target.stat().st_mtime_ns != source.stat().st_mtime_ns
-    ):
+    if not target.is_file() or _file_sha256(target) != source_digest:
         temporary = target.with_name(target.name + ".copying")
         try:
             shutil.copy2(source, temporary)
+            if _file_sha256(temporary) != source_digest:
+                raise HyperFramesSyncError(
+                    f"Media source changed while it was being staged: {source}. Retry synchronization."
+                )
             os.replace(temporary, target)
             copied = True
         except OSError as exc:
             temporary.unlink(missing_ok=True)
             raise HyperFramesSyncError(f"Unable to stage media asset {source}: {exc}") from exc
-    return f"assets/{target_name}", copied
+        except HyperFramesSyncError:
+            temporary.unlink(missing_ok=True)
+            raise
+    return f"assets/{target_name}", copied, source_digest
 
 
 def _clip_motion_rows(clip: Any) -> dict[str, list[dict[str, Any]]]:
@@ -218,14 +270,17 @@ def _motion_timing(rows: dict[str, list[dict[str, Any]]], at: float) -> str:
 
 
 def _clip_motion_css(clip: Any) -> tuple[str, str]:
-    """Compile native clip keyframes to deterministic HyperFrames CSS animations."""
+    """Compile each native transform property to its own interpolated CSS animation.
+
+    CSS timing functions apply to a whole animated property, not independently
+    to components of a combined transform(). Registered custom properties keep
+    scale, position and rotation easing independent when their keyframes differ.
+    """
     if clip.kind not in {"image", "video"}:
         return "", ""
     rows = _clip_motion_rows(clip)
-    transform_rows = {
-        key: rows[key] for key in ("scale_x", "scale_y", "position_x", "position_y", "rotation")
-        if rows.get(key)
-    }
+    transform_keys = ("scale_x", "scale_y", "position_x", "position_y", "rotation")
+    transform_rows = {key: rows[key] for key in transform_keys if rows.get(key)}
     opacity_rows = rows.get("opacity", [])
     if not transform_rows and not opacity_rows:
         return "", ""
@@ -245,52 +300,88 @@ def _clip_motion_css(clip: Any) -> tuple[str, str]:
         "rotation": float(properties.get("rotation", transform.get("rotation", native.get("rotation", 0.0)))),
     }
     identity = hashlib.sha1(str(clip.clip_id).encode("utf-8")).hexdigest()[:12]
-    animation_names = []
-    animation_durations = []
-    animation_timings = []
-    animation_fills = []
-    animation_iterations = []
-    css = []
+    css: list[str] = []
+    animation_names: list[str] = []
+    animation_durations: list[str] = []
+    animation_timings: list[str] = []
+    animation_fills: list[str] = []
+    animation_iterations: list[str] = []
+    inline_parts: list[str] = []
 
     if transform_rows:
-        name = f"hf-motion-{identity}-transform"
-        times = sorted({row["at"] for values in transform_rows.values() for row in values})
-        if len(times) == 1:
-            times.append(1.0)
-        declarations = []
-        for at in times:
-            value = {
-                key: _motion_value(transform_rows.get(key, []), at, base[key])
-                for key in base
-            }
-            transform_value = (
-                f"translate({value['position_x'] * 100:.6f}%,{value['position_y'] * 100:.6f}%) "
-                f"scale({max(0.05, min(8.0, value['scale_x'])):.6f},{max(0.05, min(8.0, value['scale_y'])):.6f}) "
-                f"rotate({value['rotation']:.6f}deg)"
+        custom_names = {
+            "scale_x": f"--hf-{identity}-scale-x",
+            "scale_y": f"--hf-{identity}-scale-y",
+            "position_x": f"--hf-{identity}-position-x",
+            "position_y": f"--hf-{identity}-position-y",
+            "rotation": f"--hf-{identity}-rotation",
+        }
+        syntax = {
+            "scale_x": ("<number>", f"{base['scale_x']:.6f}"),
+            "scale_y": ("<number>", f"{base['scale_y']:.6f}"),
+            "position_x": ("<percentage>", f"{base['position_x'] * 100:.6f}%"),
+            "position_y": ("<percentage>", f"{base['position_y'] * 100:.6f}%"),
+            "rotation": ("<angle>", f"{base['rotation']:.6f}deg"),
+        }
+        for key, custom_name in custom_names.items():
+            css_syntax, initial = syntax[key]
+            css.append(
+                f'@property {custom_name}{{syntax:"{css_syntax}";inherits:false;initial-value:{initial};}}'
             )
-            timing = _motion_timing(transform_rows, at)
-            declarations.append(
-                f"{at * 100:.6f}%{{transform:{transform_value};animation-timing-function:{timing};}}"
-            )
-        css.append(f"@keyframes {name}{{{''.join(declarations)}}}")
-        animation_names.append(name)
-        animation_durations.append(f"{float(clip.duration):.6f}s")
-        animation_timings.append("linear")
-        animation_fills.append("both")
-        animation_iterations.append("1")
+            inline_parts.append(f"{custom_name}:{initial};")
+            if key not in transform_rows:
+                continue
+            values = transform_rows[key]
+            name = f"hf-motion-{identity}-{key.replace('_', '-')}"
+            declarations = []
+            for index, row in enumerate(values):
+                at = float(row["at"])
+                value = float(row["value"])
+                if key in {"position_x", "position_y"}:
+                    rendered = f"{value * 100:.6f}%"
+                elif key == "rotation":
+                    rendered = f"{value:.6f}deg"
+                else:
+                    rendered = f"{value:.6f}"
+                timing = _motion_timing({key: values}, at)
+                declarations.append(
+                    f"{at * 100:.6f}%{{{custom_name}:{rendered};animation-timing-function:{timing};}}"
+                )
+            if len(values) == 1:
+                row = values[0]
+                at = float(row["at"])
+                value = float(row["value"])
+                rendered = (f"{value * 100:.6f}%" if key in {"position_x", "position_y"}
+                            else f"{value:.6f}deg" if key == "rotation" else f"{value:.6f}")
+                declarations.append(f"100%{{{custom_name}:{rendered};}}")
+            css.append(f"@keyframes {name}{{{''.join(declarations)}}}")
+            animation_names.append(name)
+            animation_durations.append(f"{float(clip.duration):.6f}s")
+            animation_timings.append("linear")
+            animation_fills.append("both")
+            animation_iterations.append("1")
+
+        inline_parts.append(
+            "transform:translate("
+            f"var({custom_names['position_x']}),var({custom_names['position_y']})) "
+            f"scale(var({custom_names['scale_x']}),var({custom_names['scale_y']})) "
+            f"rotate(var({custom_names['rotation']}));"
+        )
 
     if opacity_rows:
         name = f"hf-motion-{identity}-opacity"
-        times = sorted({row["at"] for row in opacity_rows})
-        if len(times) == 1:
-            times.append(1.0)
         declarations = []
-        for at in times:
-            value = _motion_value(opacity_rows, at, float(clip.opacity))
+        for row in opacity_rows:
+            at = float(row["at"])
+            value = max(0.0, min(1.0, float(row["value"])))
             timing = _motion_timing({"opacity": opacity_rows}, at)
             declarations.append(
-                f"{at * 100:.6f}%{{opacity:{max(0.0, min(1.0, value)):.6f};"
-                f"animation-timing-function:{timing};}}"
+                f"{at * 100:.6f}%{{opacity:{value:.6f};animation-timing-function:{timing};}}"
+            )
+        if len(opacity_rows) == 1:
+            row = opacity_rows[0]
+            declarations.append(
+                f"100%{{opacity:{max(0.0, min(1.0, float(row['value']))):.6f};}}"
             )
         css.append(f"@keyframes {name}{{{''.join(declarations)}}}")
         animation_names.append(name)
@@ -299,15 +390,14 @@ def _clip_motion_css(clip: Any) -> tuple[str, str]:
         animation_fills.append("both")
         animation_iterations.append("1")
 
-    inline = (
-        f"animation-name:{','.join(animation_names)};"
-        f"animation-duration:{','.join(animation_durations)};"
-        f"animation-timing-function:{','.join(animation_timings)};"
-        f"animation-fill-mode:{','.join(animation_fills)};"
-        f"animation-iteration-count:{','.join(animation_iterations)};"
-    )
-    return "".join(css), inline
-
+    inline_parts.extend([
+        f"animation-name:{','.join(animation_names)};",
+        f"animation-duration:{','.join(animation_durations)};",
+        f"animation-timing-function:{','.join(animation_timings)};",
+        f"animation-fill-mode:{','.join(animation_fills)};",
+        f"animation-iteration-count:{','.join(animation_iterations)};",
+    ])
+    return "".join(css), "".join(inline_parts)
 
 def _clip_markup(clip: Any, track_index: int, track: Any, asset_map: dict[str, dict[str, Any]],
                  copied_paths: dict[str, str], motion_style: str = "") -> str:
@@ -458,7 +548,7 @@ def sync_project(project_root: str | Path, project_document: dict[str, Any]) -> 
         asset = asset_map.get(asset_id)
         if asset is None:
             raise HyperFramesSyncError(f"Timeline references unknown media asset: {asset_id}")
-        relative_path, copied = _copy_asset(asset, root, assets_dir)
+        relative_path, copied, asset_sha256 = _copy_asset(asset, root, assets_dir)
         copied_paths[asset_id] = relative_path
         copied_count += int(copied)
         source = _asset_source(asset, root)
@@ -468,6 +558,7 @@ def sync_project(project_root: str | Path, project_document: dict[str, Any]) -> 
             "render_path": relative_path,
             "size_bytes": source.stat().st_size,
             "modified_ns": source.stat().st_mtime_ns,
+            "sha256": asset_sha256,
         })
 
     composition = _composition_html(project_document, timeline, asset_map, copied_paths)
