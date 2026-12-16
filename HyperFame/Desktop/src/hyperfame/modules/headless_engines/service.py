@@ -69,6 +69,35 @@ def _runtime(services: Any) -> _Runtime:
     return state
 
 
+
+def shutdown_runtime(services: Any, *, wait_seconds: float = 8.0) -> dict[str, Any]:
+    """Stop only preview sessions and jobs created by this MCP server instance."""
+    runtime = _get(services, "_headless_engines_runtime")
+    if runtime is None:
+        return {"success": True, "stoppedJobs": 0, "stoppedPreviews": 0, "pendingJobs": []}
+
+    stopped_previews = 0
+    logger = _get(services, "logger")
+    for project_path in list(runtime.preview_sessions):
+        try:
+            hyperframes.preview_stop(project_path, services)
+            stopped_previews += 1
+        except Exception:
+            if logger is not None:
+                logger.exception("Failed to stop MCP-owned HyperFrames preview for %s.", project_path)
+        finally:
+            runtime.preview_sessions.pop(project_path, None)
+
+    jobs_result = runtime.jobs.shutdown(wait_seconds=wait_seconds)
+    if logger is not None:
+        logger.info(
+            "Headless MCP shutdown: stopped_previews=%d stopped_jobs=%d pending_jobs=%d",
+            stopped_previews,
+            jobs_result.get("stoppedJobs", 0),
+            len(jobs_result.get("pendingJobs", [])),
+        )
+    return {**jobs_result, "stoppedPreviews": stopped_previews}
+
 def _project(path: str, services: Any = None):
     root, project, _revision = project_context(path, services)
     return root, project

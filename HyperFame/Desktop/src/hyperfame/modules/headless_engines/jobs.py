@@ -244,6 +244,62 @@ class JobManager:
             except OSError:
                 pass
 
+
+    def shutdown(self, *, wait_seconds: float = 8.0) -> dict[str, Any]:
+        """Stop only jobs owned by this manager before its host process exits.
+
+        Callable jobs receive their cancellation event. Subprocess jobs have
+        their owned process tree stopped, then all workers are joined within a
+        single bounded shutdown window.
+        """
+        import time
+
+        timeout = max(0.1, float(wait_seconds))
+        deadline = time.monotonic() + timeout
+        with self._lock:
+            jobs = list(self._jobs.values())
+
+        active_states = {"queued", "running", "cancelling"}
+        active = []
+        for job in jobs:
+            with job.lock:
+                is_active = job.state in active_states
+                if is_active:
+                    job.cancel_event.set()
+            if not is_active:
+                continue
+            active.append(job)
+            process = job.process
+            if process is not None and process.poll() is None:
+                self._stop_tree(process)
+
+        for job in active:
+            worker = job.thread
+            if worker is not None and worker is not threading.current_thread():
+                worker.join(timeout=max(0.0, deadline - time.monotonic()))
+            worker_alive = worker is not None and worker.is_alive()
+            process_alive = job.process is not None and job.process.poll() is None
+            if not worker_alive and not process_alive:
+                with job.lock:
+                    if job.state in active_states:
+                        job.state = "cancelled"
+                        job.finished_at = job.finished_at or _now()
+            elif job.state in active_states:
+                with job.lock:
+                    job.state = "cancelling"
+
+        pending = [
+            job.job_id for job in active
+            if (job.thread is not None and job.thread.is_alive())
+            or (job.process is not None and job.process.poll() is None)
+        ]
+        return {
+            "success": not pending,
+            "stoppedJobs": len(active) - len(pending),
+            "pendingJobs": pending,
+            "ownedJobs": len(jobs),
+        }
+
     def cancel(self, job_id: str, *, wait_seconds: float = 10.0) -> dict[str, Any]:
         job = self.get(job_id)
         if job is None:

@@ -72,3 +72,10 @@ Run Agent 1 acceptance tests:
     python -m unittest discover -s tests/headless_mcp -v
 
 See [Headless MCP Integration Contract](docs/modules/HEADLESS_MCP_INTEGRATION_CONTRACT.md) for the service interfaces, tool catalogue, security rules and module boundaries.
+
+## Runtime reliability
+
+- The desktop application enforces one running Studio instance per user with a stale-lock-aware Qt lock. A second launch reports that the existing instance is already running instead of opening a competing workspace.
+- Desktop diagnostics are written to `%APPDATA%/HyperFame/logs/studio.log` on Windows (the platform configuration directory elsewhere). The log rotates at 2 MiB and retains five backups.
+- Unhandled main-thread and background-thread exceptions are captured in the same log.
+- When the Headless MCP stdio connection closes, HyperFame requests cancellation of its active jobs, stops only subprocess trees started by that server, and closes only preview sessions owned by it. Unrelated user processes are never adopted or terminated.

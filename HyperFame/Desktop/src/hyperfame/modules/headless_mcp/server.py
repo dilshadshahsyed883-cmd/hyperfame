@@ -12,6 +12,7 @@ from .services import HeadlessMCPError, build_services
 from .tools import ToolRegistry, register_tools
 from hyperfame.modules.headless_engines.register import register_tools as register_headless_engine_tools
 from hyperfame.modules.headless_production import register_tools as register_production_tools
+from hyperfame.modules.headless_engines.service import shutdown_runtime
 
 
 def create_registry() -> tuple[ToolRegistry, Any]:
@@ -103,19 +104,25 @@ async def run_stdio() -> None:
     server, services = create_server()
     logger = logging.getLogger("hyperfame.headless_mcp")
     logger.info("Starting HyperFame Headless MCP with %d registered tools", len(services.capabilities))
-    async with stdio_server() as (read_stream, write_stream):
-        await server.run(
-            read_stream,
-            write_stream,
-            InitializationOptions(
-                server_name="hyperfame-headless",
-                server_version="1.0.0",
-                capabilities=server.get_capabilities(
-                    notification_options=NotificationOptions(),
-                    experimental_capabilities={},
+    try:
+        async with stdio_server() as (read_stream, write_stream):
+            await server.run(
+                read_stream,
+                write_stream,
+                InitializationOptions(
+                    server_name="hyperfame-headless",
+                    server_version="1.0.0",
+                    capabilities=server.get_capabilities(
+                        notification_options=NotificationOptions(),
+                        experimental_capabilities={},
+                    ),
                 ),
-            ),
-        )
+            )
+    finally:
+        # MCP clients may disconnect while render, narration or preview work is
+        # active. Shut down only the jobs and preview sessions owned by this
+        # server process; never adopt or terminate unrelated user processes.
+        shutdown_runtime(services)
 
 
 def main() -> None:
