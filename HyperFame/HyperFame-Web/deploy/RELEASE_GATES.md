@@ -86,11 +86,14 @@ notes are stale and are not evidence of current VPS state.
 
 After exact-main-SHA loopback staging and separate certificate issuance,
 run `deploy/nginx-cutover.sh audit`, then the explicitly authorized
-`deploy/nginx-cutover.sh activate <same-40-hex-SHA> <fullchain.pem> <privkey.pem>`.
-This creates only the new `hyperfame-web.conf` site and refuses to overwrite
-an existing route. It validates certificate hostname/key, Nginx syntax,
-HTTPS health, login/anonymous denial and unchanged Scene site status; on
-failure it removes only the new HyperFame site. Do not use
+`deploy/nginx-cutover.sh activate <same-40-hex-SHA> <fullchain.pem> <privkey.pem>`
+for first installation. For an already-managed site, deploy the new exact
+main SHA and run `deploy/nginx-cutover.sh refresh <new-main-SHA> <fullchain.pem> <privkey.pem>`.
+Refresh verifies the existing marker and configuration digest, atomically
+replaces only the managed HyperFame virtual host, checks HTTPS/login/anonymous
+denial and the same-origin uploader frame policy, and restores the previous
+HyperFame config and marker if validation fails. Do not manually edit the
+managed site or marker. Do not use
 `deploy/nginx-adopt-existing.py` on this VPS because there is no existing
 HyperFame site to adopt. Do not alter existing Scene Nginx blocks.
 
