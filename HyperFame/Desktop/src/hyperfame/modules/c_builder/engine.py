@@ -309,9 +309,12 @@ def build_timeline(
     narration_track = _track(timeline, "C Builder — Narration", "audio")
     caption_track = _track(timeline, "C Builder — Captions", "text")
 
-    intro_asset = by_id.get(preferences.intro_asset_id) if preferences.intro_asset_id else None
-    intro_narration = by_id.get(preferences.intro_narration_asset_id) if preferences.intro_narration_asset_id else None
-    intro_music = by_id.get(preferences.intro_music_asset_id) if preferences.intro_music_asset_id else None
+    intro_enabled = preferences.intro_mode == "automatic"
+    intro_asset = by_id.get(preferences.intro_asset_id) if intro_enabled else None
+    intro_narration = by_id.get(preferences.intro_narration_asset_id) if intro_enabled else None
+    intro_music = by_id.get(preferences.intro_music_asset_id) if intro_enabled else None
+    if intro_asset and intro_asset.media_type != "video":
+        raise ValueError("Intro media must be a video file.")
     if intro_narration and intro_narration.media_type != "audio":
         raise ValueError("Intro narration must be an audio file.")
     if intro_music and intro_music.media_type != "audio":
@@ -320,20 +323,27 @@ def build_timeline(
         raise ValueError("Intro narration duration is unavailable; install FFprobe or choose another file.")
     if intro_music and (intro_music.duration is None or intro_music.duration <= 0):
         raise ValueError("Intro music duration is unavailable; install FFprobe or choose another file.")
-    requested_intro_video_duration = preferences.intro_duration
-    if intro_asset and requested_intro_video_duration <= 0:
-        requested_intro_video_duration = intro_asset.duration or 0.0
-    intro_duration = max(
-        requested_intro_video_duration if intro_asset else 0.0,
-        intro_narration.duration if intro_narration else 0.0,
-    )
-    if intro_duration <= 0 and intro_music:
-        intro_duration = intro_music.duration or 0.0
-    if intro_asset and intro_asset.media_type == "video" and intro_duration > 0:
-        intro_video_duration = min(
-            intro_duration,
-            intro_asset.duration if intro_asset.duration and intro_asset.duration > 0 else intro_duration,
+
+    intro_video_duration = 0.0
+    if intro_asset:
+        natural_duration = intro_asset.duration or preferences.intro_duration or preferences.intro_min_seconds
+        requested_duration = preferences.intro_duration or natural_duration
+        requested_duration = max(
+            preferences.intro_min_seconds,
+            min(preferences.intro_max_seconds, requested_duration),
         )
+        intro_video_duration = min(
+            requested_duration,
+            intro_asset.duration if intro_asset.duration and intro_asset.duration > 0 else requested_duration,
+        )
+    if intro_narration and intro_video_duration and intro_narration.duration > intro_video_duration + 0.001:
+        raise ValueError("Intro narration must fit within the selected intro video duration.")
+    intro_duration = max(
+        intro_video_duration,
+        intro_narration.duration if intro_narration else 0.0,
+        intro_music.duration if intro_music else 0.0,
+    )
+    if intro_asset and intro_video_duration > 0:
         add_clip(timeline, TimelineClip(
             asset_id=intro_asset.asset_id, track_id=visual_track.track_id,
             start=0.0, duration=intro_video_duration, kind="video",
@@ -366,20 +376,30 @@ def build_timeline(
     ]
     if keyword_rules is not None and not active_groups:
         raise ValueError("Enable at least one keyword group with a weight above zero.")
+    narration_duration = max(
+        max((cue.end for cue in cues), default=0.0),
+        max((
+            float(section.get("offset_seconds", 0.0))
+            + float(section.get("duration_seconds", 0.0))
+            for section in section_rows
+        ), default=0.0),
+    )
     plan = _weighted_visual_plan(
         cues, candidates,
         video_percent=video_percent,
         image_percent=image_percent,
-        keyword_rules=keyword_rules or {},
+        keyword_rules=keyword_rules,
         section_context=section_rows,
+        total_duration=narration_duration,
+        preferences=preferences,
     )
     for item in plan:
         asset = by_id.get(item.asset_id or "")
         if asset is None:
             continue
         duration = item.duration
-        if asset.media_type == "video" and asset.duration and asset.duration > 0:
-            duration = min(duration, asset.duration)
+        if asset.media_type == "video" and asset.duration and asset.duration + 0.001 < duration:
+            continue
         if duration <= 0:
             continue
         add_clip(timeline, TimelineClip(
