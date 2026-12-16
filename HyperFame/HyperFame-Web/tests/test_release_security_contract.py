@@ -77,18 +77,18 @@ class LocalAdminManualReleaseTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         for marker in (
-            "REPO='https://github.com/dilshadshahsyed883-cmd/scenebuilder.git'",
-            '-C "$WORK/source/hyperfame-web"',
-            '$WORK/source/hyperfame-web/deploy/guarded-release.sh',
+            "REPO='https://github.com/dilshadshahsyed883-cmd/hyperfame.git'",
+            '-C "$WORK/source/HyperFame/HyperFame-Web"',
+            '$WORK/source/HyperFame/HyperFame-Web/deploy/guarded-release.sh',
             "BRANCH='main'", 
-            "CONCAT_MAIN_PREFLIGHT=PASS",
+            "HYPERFAME_MAIN_PREFLIGHT=PASS",
             'refs/remotes/origin/$BRANCH',
             'verify_web_release "$WORK/source" "$SHA" "$REMOTE"',
             'checkout --quiet --detach "$SHA"',
             '[[ "$approved_tree" == "$main_tree" ]]',
-            ':(glob).github/workflows/hyperfame-web-*.yml',
+            ' :(glob)HyperFame/.github/workflows/hyperfame-web-*.yml',
             'git -C "$WORK/source" rev-parse HEAD',
-            "CONCAT_SQLITE_BACKUP=PASS",
+            "HYPERFAME_SQLITE_BACKUP=PASS",
             "deploy/init-local-admin.py",
             "hyperfame-web-deploy preflight",
             'hyperfame-web-deploy deploy "$SHA"',
@@ -135,15 +135,15 @@ class LocalAdminManualReleaseTests(unittest.TestCase):
             git("init", "-b", "main")
             git("config", "user.name", "Release tests")
             git("config", "user.email", "release@example.invalid")
-            commit("hyperfame-web/app.py", "original")
-            approved = commit(".github/workflows/hyperfame-web-foundation-ci.yml", "original")
+            commit("HyperFame/HyperFame-Web/app.py", "original")
+            approved = commit("HyperFame/.github/workflows/hyperfame-web-foundation-ci.yml", "original")
             self.assertEqual(verify(approved, approved).returncode, 0)
             gpu = commit("cloud_render/worker.py", "gpu only")
             exe = commit("upstream/editor.rs", "desktop only")
             for tip in (gpu, exe):
                 result = verify(approved, tip)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("CONCAT_WEB_SOURCE_VERIFIED=PASS", result.stdout)
+                self.assertIn("HYPERFAME_WEB_SOURCE_VERIFIED=PASS", result.stdout)
 
             git("checkout", "-b", "feature")
             feature = commit("unrelated.txt", "feature")
@@ -154,13 +154,13 @@ class LocalAdminManualReleaseTests(unittest.TestCase):
             self.assertEqual(verify(approved, merged).returncode, 0)
             self.assertNotEqual(verify("0" * 40, merged).returncode, 0)
 
-            workflow = commit(".github/workflows/hyperfame-web-foundation-ci.yml", "changed")
+            workflow = commit("HyperFame/.github/workflows/hyperfame-web-foundation-ci.yml", "changed")
             result = verify(approved, workflow)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Web workflow changed", result.stderr)
             self.assertEqual(verify(workflow, workflow).returncode, 0)
 
-            changed = commit("hyperfame-web/app.py", "changed")
+            changed = commit("HyperFame/HyperFame-Web/app.py", "changed")
             result = verify(workflow, changed)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Web source changed", result.stderr)
@@ -177,10 +177,10 @@ class ExactMainCIGateTests(unittest.TestCase):
         verifier=importlib.util.module_from_spec(spec)
         spec.loader.exec_module(verifier)
         sha="a"*40
-        repository="dilshadshahsyed883-cmd/scenebuilder"
+        repository="dilshadshahsyed-cmd/hyperfame"
         for workflow in ["hyperfame-web-foundation-ci.yml","hyperfame-web-admin-security-ci.yml"]:
             run={"head_sha":sha,"head_branch":"main","event":"push","status":"completed",
-                 "conclusion":"success","path":".github/workflows/"+workflow,
+                 "conclusion":"success","path":"HyperFame/.github/workflows/"+workflow,
                  "repository":{"full_name":repository},"head_repository":{"full_name":repository}}
             def verify(payload):
                 return verifier.verified(payload,sha,workflow)
