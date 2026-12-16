@@ -55,12 +55,12 @@ The local STDIO server is launched by a connected MCP host after Codex registrat
 Place these controls in the HyperFame Settings area only:
 
 - Enable/disable automation integration.
-- Manual MCP server and tunnel Start/Stop.
-- Current server/connection status.
-- Tool capability and permission controls.
-- Codex registration and connection diagnostics.
-- Secure API-key/credential configuration.
-- Audit logs and troubleshooting.
+- ChatGPT tunnel connection: tunnel-client.exe path, OpenAI tunnel ID, Runtime API key, Connect and Disconnect.
+- Tunnel path and ID are persisted in HyperFame settings until changed.
+- ChatGPT tunnel credentials are stored in Windows Credential Manager under the existing Concat ChatGPT tunnel credential, so a previously saved profile can be reused.
+- A saved Runtime API key is reused only when its stored tunnel ID matches the current ID; entering a new key replaces the saved credential.
+- Advanced MCP server controls, manual Start/Stop, current status and connection diagnostics.
+- Tool capability and permission controls, Codex registration, audit logs and troubleshooting.
 
 The MCP service must not be presented as a creative tool or rendering option.
 
@@ -74,8 +74,9 @@ Rendering remains in the unified Studio export flow. The existing AI Video Studi
 
 ## Security
 
-- Groq and Runtime API keys continue to use the original Windows DPAPI-backed storage locations.
-- Plaintext API keys are not written to settings JSON or MCP audit logs.
+- Groq and the legacy PowerShell MCP runtime API key continue to use Windows DPAPI-backed storage.
+- The ChatGPT tunnel profile and Runtime API key use the existing persistent Windows Credential Manager credential shared with Concat.
+- Tunnel path and ID are saved in HyperFame settings; the Runtime API key is never written to settings JSON or MCP audit logs.
 - MCP audit records retain operational metadata; PowerShell command bodies and browser URL query strings are omitted.
 - Existing file-modification confirmation and bounded-workflow safeguards are retained.
 - MCP server and tunnel are manual-start only.
