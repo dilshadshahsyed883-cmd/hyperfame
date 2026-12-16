@@ -798,6 +798,10 @@ def apply_custom_caption_preset(context, preset_id: str, clip_ids: list[str]) ->
         current = properties.get("text", {})
         if not isinstance(current, dict):
             raise CreativeAssetError(f"Text clip {clip.clip_id} has invalid style data.")
+        if preset["style"].get("karaoke") and not current.get("karaokeWords"):
+            raise CreativeAssetError(
+                f"Text clip {clip.clip_id} has no word timestamps required by this karaoke preset."
+            )
         next_style = deepcopy(preset["style"])
         next_style["fontFamily"] = resolved_family
         next_style["content"] = current.get("content", clip.label)
