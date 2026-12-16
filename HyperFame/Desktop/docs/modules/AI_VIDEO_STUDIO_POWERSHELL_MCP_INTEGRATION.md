@@ -41,7 +41,6 @@ Preserve original production functionality during the refactor. Avoid rewriting 
 - FFmpeg joins original section MP3 streams with separately generated silence assets using audio stream copy; the combined output remains `Narration/narration.mp3` for existing renderer compatibility.
 - Groq Whisper transcribes sections sequentially, preserves per-section word/segment timestamps, retries transient API/network failures, and builds a combined project-relative transcript with measured section offsets.
 - Narration manifests and per-section transcript files are written atomically; the existing Production Queue receives section-level progress and cancellation through the original background pipeline.
-- Groq Whisper transcription with timestamped transcript output.
 - Media JSON generation and the original NFL clip extraction engine, including parallel workers, retry handling and media caching.
 - Randomized image/video assembly and FFmpeg MP4 rendering.
 - Preview-before-export and CapCut draft-folder generation.
