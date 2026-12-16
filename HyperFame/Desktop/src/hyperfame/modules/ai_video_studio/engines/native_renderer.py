@@ -280,11 +280,14 @@ def render_native_project(
         start, end = float(clip.start), float(clip.end)
         frames = _frames(props)
         local = f"(t-{start:.8f})"
+        transform = props.get("transform", {})
+        if not isinstance(transform, dict):
+            transform = {}
         sx = _ff_expr(_key_expression(frames, "scale_x", local, _number(props.get("scaleX", props.get("scale", 1.0)), 1.0)))
         sy = _ff_expr(_key_expression(frames, "scale_y", local, _number(props.get("scaleY", props.get("scale", 1.0)), 1.0)))
-        px = _ff_expr(_key_expression(frames, "position_x", local, _number(props.get("offsetX", props.get("transform", {}).get("x", 0.0)))))
-        py = _ff_expr(_key_expression(frames, "position_y", local, _number(props.get("offsetY", props.get("transform", {}).get("y", 0.0)))))
-        rotation = _ff_expr(_key_expression(frames, "rotation", local, _number(props.get("rotation", props.get("transform", {}).get("rotation", 0.0)))))
+        px = _ff_expr(_key_expression(frames, "position_x", local, _number(props.get("offsetX", transform.get("x", 0.0)))))
+        py = _ff_expr(_key_expression(frames, "position_y", local, _number(props.get("offsetY", transform.get("y", 0.0)))))
+        rotation = _ff_expr(_key_expression(frames, "rotation", local, _number(props.get("rotation", transform.get("rotation", 0.0)))))
         opacity = _key_expression(frames, "opacity", local, float(clip.opacity))
         alpha_opacity = _key_expression(
             frames, "opacity", f"(T-{start:.8f})", float(clip.opacity)
