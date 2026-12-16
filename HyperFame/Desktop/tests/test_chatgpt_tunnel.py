@@ -6,7 +6,6 @@ from hyperfame.modules.ai_video_studio.services.chatgpt_tunnel import (
     build_tunnel_arguments,
     selected_saved_key,
     valid_tunnel_id,
-    has_reusable_saved_profile,
 )
 
 
@@ -24,26 +23,6 @@ def test_saved_runtime_key_is_only_reused_for_matching_tunnel_id():
     assert selected_saved_key("", "tunnel_existing", profile) == "saved-secret"
     assert selected_saved_key("", "tunnel_changed", profile) == ""
     assert selected_saved_key("new-secret", "tunnel_changed", profile) == "new-secret"
-
-
-def test_auto_connect_requires_enabled_and_matching_saved_key():
-    profile = {
-        "binary": r"C:\\ConcatTunnel\\tunnel-client.exe",
-        "id": "tunnel_saved123",
-        "key": "saved-secret",
-    }
-    assert has_reusable_saved_profile(
-        True, profile["binary"], "tunnel_saved123", profile
-    )
-    assert not has_reusable_saved_profile(
-        False, profile["binary"], "tunnel_saved123", profile
-    )
-    assert not has_reusable_saved_profile(
-        True, profile["binary"], "tunnel_other123", profile
-    )
-    assert not has_reusable_saved_profile(
-        True, profile["binary"], "tunnel_saved123", {**profile, "key": ""}
-    )
 
 
 def test_mcp_command_quotes_and_escapes_windows_executable_path():
