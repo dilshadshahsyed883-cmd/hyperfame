@@ -101,3 +101,16 @@ OCR additionally requires the separate Tesseract OCR Windows application on PATH
 ## Source-only scope
 
 This document describes integration boundaries and the approved target placement. It does not claim that the final unified Studio refactor or embedded browser preview has already been implemented.
+
+## Sectioned narration MCP controls
+
+The same MCP server exposes these additional HyperFame production controls:
+
+| Tool | Purpose |
+|---|---|
+| `hyperfame_narration_sections_status` | Read section audio/transcript status and clip insertion metadata. |
+| `hyperfame_narration_retry_failed_transcripts` | Start Groq transcription recovery in the background. |
+| `hyperfame_narration_transcription_job_status` | Poll job status, progress events and transcript output paths. |
+| `hyperfame_narration_cancel_transcription_job` | Request cancellation of a recovery job. |
+
+Pass an absolute project folder path containing `project.json` and `Narration/narration_sections.json`. The Groq key is loaded from HyperFame's encrypted local settings; callers do not pass credentials. Jobs and their progress are retained in memory only for the lifetime of the MCP server process. Valid transcript files and generated narration audio are preserved during recovery.
