@@ -349,13 +349,21 @@ class AIStudioHost(QWidget):
             mcp_command = build_mcp_command(sys.executable)
             arguments = build_tunnel_arguments(tunnel_id, mcp_command, runtime_dir)
 
-            environment = QProcessEnvironment.systemEnvironment()
+            # Keep the tunnel process environment narrow: pass only Windows runtime
+            # variables needed by the client and Python MCP server, plus the tunnel key.
+            environment = QProcessEnvironment()
+            for variable in (
+                "SystemRoot", "WINDIR", "PATH", "TEMP", "TMP", "USERPROFILE",
+                "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "HOMEDRIVE", "HOMEPATH",
+                "USERNAME", "COMSPEC", "PATHEXT", "OS",
+                "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
+            ):
+                value = os.environ.get(variable)
+                if value:
+                    environment.insert(variable, value)
             environment.insert("CONTROL_PLANE_API_KEY", key)
-            existing_pythonpath = environment.value("PYTHONPATH", "")
-            pythonpath = str(package_root)
-            if existing_pythonpath:
-                pythonpath += os.pathsep + existing_pythonpath
-            environment.insert("PYTHONPATH", pythonpath)
+            environment.insert("PYTHONPATH", str(package_root))
+            environment.insert("PYTHONUTF8", "1")
 
             self.chatgpt_tunnel_process.setProcessEnvironment(environment)
             self.chatgpt_tunnel_process.setWorkingDirectory(str(package_root))
@@ -374,7 +382,7 @@ class AIStudioHost(QWidget):
     def _on_chatgpt_tunnel_started(self) -> None:
         # The child already inherited the launch environment; clear the key from
         # the QProcess object's retained environment after process creation.
-        self.chatgpt_tunnel_process.setProcessEnvironment(QProcessEnvironment.systemEnvironment())
+        self.chatgpt_tunnel_process.setProcessEnvironment(QProcessEnvironment())
         self.chatgpt_tunnel_status_label.setText(
             "Tunnel process started · waiting for ChatGPT connection readiness."
         )
@@ -391,12 +399,12 @@ class AIStudioHost(QWidget):
             self.chatgpt_tunnel_status_label.setText(
                 f"Tunnel stopped with exit code {exit_code}."
             )
-        self.chatgpt_tunnel_process.setProcessEnvironment(QProcessEnvironment.systemEnvironment())
+        self.chatgpt_tunnel_process.setProcessEnvironment(QProcessEnvironment())
         self._cleanup_chatgpt_tunnel_runtime()
         self._refresh_chatgpt_tunnel_controls()
 
     def _on_chatgpt_tunnel_error(self, _error) -> None:
-        self.chatgpt_tunnel_process.setProcessEnvironment(QProcessEnvironment.systemEnvironment())
+        self.chatgpt_tunnel_process.setProcessEnvironment(QProcessEnvironment())
         self.chatgpt_tunnel_status_label.setText(
             "Tunnel could not start: " + self.chatgpt_tunnel_process.errorString()
         )
