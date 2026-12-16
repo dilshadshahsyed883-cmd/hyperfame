@@ -357,17 +357,23 @@ def render_native_project(
             text_file = _write_text_file(work, clip.clip_id, str(text_value))
             font_file = str(style.get("fontFile") or style.get("fontfile") or "")
             font_option = f":fontfile='{_filter_path(Path(font_file))}'" if font_file and Path(font_file).is_file() else ""
-            fontsize = max(8, min(300, int(_number(style.get("fontSizePx", style.get("size", props.get("fontSize", 48))), 48))))
+            raw_font_size = style.get(
+                "fontSizePx", style.get("size", style.get("fontSize", props.get("fontSize", 48)))
+            )
+            font_size_value = _number(raw_font_size, 48.0)
+            if "fontSizePx" not in style and "size" not in style and 0 < font_size_value <= 1:
+                font_size_value *= height
+            fontsize = max(8, min(300, int(font_size_value)))
             color = _safe_color(style.get("color", props.get("color")), "white")
             outline = _safe_color(style.get("outlineColor", style.get("outline")), "black")
-            x_expr = f"(w-text_w)/2+({px})*text_w"
+            x_expr = f"(w-text_w)/2+({px})*w"
             position = str(style.get("position") or props.get("position") or "center").lower()
             if position == "top":
-                y_expr = f"H*0.12+({py})*text_h"
+                y_expr = f"H*0.12+({py})*h"
             elif position == "bottom":
-                y_expr = f"H-text_h-H*0.10+({py})*text_h"
+                y_expr = f"H-text_h-H*0.10+({py})*h"
             else:
-                y_expr = f"(h-text_h)/2+({py})*text_h"
+                y_expr = f"(h-text_h)/2+({py})*h"
             text_filter = (
                 f"drawtext=textfile='{_filter_path(text_file)}'{font_option}:"
                 f"fontcolor={color}:fontsize='{fontsize}*max(0.05,{sy})':"
