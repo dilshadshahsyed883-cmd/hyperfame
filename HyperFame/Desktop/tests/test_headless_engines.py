@@ -5,6 +5,8 @@ from pathlib import Path
 import threading
 import time
 
+import pytest
+
 from hyperfame.core.project import create_project, save_project
 from hyperfame.modules.headless_engines.catalog import TOOLS, TOOL_NAMES
 from hyperfame.modules.headless_engines.jobs import JobManager
@@ -708,3 +710,8 @@ def test_native_concat_source_build_requires_explicit_opt_in(monkeypatch, tmp_pa
     assert opted_in.available is True
     provider.close()
     opted_in.close()
+
+
+def test_powershell_execution_requires_explicit_confirmation():
+    with pytest.raises(PermissionError, match="confirm:true"):
+        service._powershell_execute({"command": "Get-Date"}, {}, service._runtime({}))
