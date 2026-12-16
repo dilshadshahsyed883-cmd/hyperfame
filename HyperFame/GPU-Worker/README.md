@@ -82,18 +82,16 @@ checksum. It does not create a replacement upload protocol.
 
 ## Dependencies and deployment
 
-HyperFame's desktop requirements remain independent of CUDA and NVENC. The
-original worker dependency pins remain in the submodule, including:
+HyperFame Desktop requirements remain independent of CUDA and NVENC. The
+worker's CUDA/NVENC dependency pins and Dockerfile belong to the separately
+deployed GPU Worker source repository, not to the HyperFame Desktop checkout.
+They include the worker-side codec, captions and ASR requirements and its
+GPU Dockerfile.
 
-- cloud_render/scenebuilder/hybrid/requirements-codec.txt
-- cloud_render/scenebuilder/hybrid/requirements-captions.txt
-- cloud_render/scenebuilder/hybrid/requirements-asr.txt
-- cloud_render/scenebuilder/gpu/Dockerfile
-
-Do not merge these GPU runtime dependencies into the desktop requirements.
-Deploy the pinned worker image on its existing NVIDIA-capable runtime. The
-desktop stores the worker URL in HyperFame settings; the Bearer token is kept
-in memory for the current app session and is not written to settings.
+Do not merge GPU runtime dependencies into desktop requirements. Deploy the
+worker image on its existing NVIDIA-capable runtime. The desktop stores the
+worker URL in HyperFame settings; the Bearer token is kept in memory for the
+current app session and is not written to settings.
 
 ## Current adapter support boundary
 
