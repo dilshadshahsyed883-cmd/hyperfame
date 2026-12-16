@@ -56,6 +56,16 @@ def test_nested_external_local_gsap_bundle_is_detected(tmp_path):
     assert _nested_compositions_require_gsap(workspace) is True
 
 
+def test_remote_nested_javascript_bundle_is_treated_as_gsap_dependent(tmp_path):
+    workspace = tmp_path / ".hyperfame" / "hyperframes"
+    _write_composition(
+        workspace,
+        '<script src="https://cdn.example.test/title-bundle.min.js"></script>',
+    )
+
+    assert _nested_compositions_require_gsap(workspace) is True
+
+
 def test_nested_composition_fingerprint_changes_when_script_changes(tmp_path):
     workspace = tmp_path / ".hyperfame" / "hyperframes"
     composition = _write_composition(workspace, "<style>#root { opacity: 1; }</style>")
