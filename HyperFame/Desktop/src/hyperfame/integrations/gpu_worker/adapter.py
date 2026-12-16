@@ -126,11 +126,12 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
     media: list[dict[str, Any]] = []
     media_ids: set[str] = set()
     clips: list[dict[str, Any]] = []
+    look_ids: set[str] | None = None
     for clip in timeline.clips:
-        if clip.kind not in {"video", "image", "audio", "text"}:
+        if clip.kind not in {"video", "image", "audio", "text", "layer"}:
             raise GPUCompatibilityError(
                 f"Clip {clip.clip_id} uses unsupported HyperFame kind '{clip.kind}'. "
-                "Only native media and text clips are supported; other overlays/shapes are not flattened."
+                "Only native media, text and effect-layer clips are supported."
             )
         if clip.track_id not in track_ids:
             raise GPUCompatibilityError(f"Clip {clip.clip_id} references an unknown track.")
@@ -147,6 +148,36 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
         native_original = properties.get("concat_native_clip")
         if native_original is not None and not isinstance(native_original, dict):
             raise GPUCompatibilityError(f"Clip {clip.clip_id} has invalid retained native Concat data.")
+        effects = properties.get("videoEffects", [])
+        if not isinstance(effects, list):
+            raise GPUCompatibilityError(f"Clip {clip.clip_id} videoEffects must be a list.")
+        clip_look_ids = {
+            str(effect.get("id")) for effect in effects
+            if isinstance(effect, dict) and str(effect.get("id", "")).startswith("concat.look.")
+        }
+        if clip_look_ids:
+            if clip.kind != "layer":
+                raise GPUCompatibilityError(
+                    f"Filter looks on clip {clip.clip_id} must use a native layer clip, not individual media."
+                )
+            if look_ids is None:
+                try:
+                    look_ids = {item["id"] for item in build_catalogue()["color_looks"]}
+                except AssetSourceUnavailable as exc:
+                    raise GPUCompatibilityError(str(exc)) from exc
+            unknown_looks = clip_look_ids - look_ids
+            if unknown_looks:
+                raise GPUCompatibilityError(
+                    f"Clip {clip.clip_id} uses unknown filter look IDs: {', '.join(sorted(unknown_looks))}."
+                )
+        if clip.kind == "layer" and not clip_look_ids:
+            raise GPUCompatibilityError(
+                f"Layer clip {clip.clip_id} must contain at least one supported concat.look effect."
+            )
+        if clip.kind == "layer":
+            track = next((item for item in timeline.tracks if item.track_id == clip.track_id), None)
+            if track is None or track.kind != "video":
+                raise GPUCompatibilityError(f"Filter look layer {clip.clip_id} must be on a video track.")
         path = None
         if clip.kind == "text":
             if clip.track_id and next(
@@ -180,7 +211,7 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
                 raise GPUCompatibilityError(f"Text clip {clip.clip_id} font size is outside native bounds.")
             if not math.isfinite(font_weight) or not 100 <= font_weight <= 900:
                 raise GPUCompatibilityError(f"Text clip {clip.clip_id} font weight is outside native bounds.")
-        else:
+        elif clip.kind != "layer":
             asset = assets.get(clip.asset_id)
             if asset is None:
                 raise GPUCompatibilityError(
@@ -231,7 +262,7 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
             "filters": [],
             "videoEffects": [],
         }
-        if clip.kind != "text":
+        if clip.kind not in {"text", "layer"}:
             converted["mediaId"] = clip.asset_id
         if isinstance(native_original, dict):
             for key in _NATIVE_CLIP_FIELDS:
