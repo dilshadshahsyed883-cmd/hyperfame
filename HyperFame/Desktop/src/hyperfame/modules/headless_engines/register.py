@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from .catalog import NATIVE_EXPORT_PREVIEW_TOOL_NAMES, TOOLS
+from .concat_mcp import ensure_native_provider
 from .service import dispatch
 
 
@@ -54,6 +55,11 @@ def _native_export_preview_ready(services: Any) -> bool:
             backend = providers.get("export_preview") or providers.get("headless_export_preview")
     if backend is None:
         return False
+    available = getattr(backend, "available", True)
+    if callable(available):
+        available = available()
+    if not available:
+        return False
     names = getattr(backend, "tool_names", None) or getattr(backend, "supported_tools", None)
     if callable(names):
         names = names()
@@ -74,6 +80,7 @@ def _native_export_preview_ready(services: Any) -> bool:
 def register_tools(registry: Any, services: Any) -> list[str]:
     """Register implemented headless tools; native export/preview is provider-gated."""
     registered: list[str] = []
+    ensure_native_provider(services)
     native_ready = _native_export_preview_ready(services)
     for spec in TOOLS:
         if spec.name in NATIVE_EXPORT_PREVIEW_TOOL_NAMES and not native_ready:

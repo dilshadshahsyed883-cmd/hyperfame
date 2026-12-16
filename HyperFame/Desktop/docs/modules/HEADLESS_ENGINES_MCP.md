@@ -12,7 +12,7 @@ This module is an adapter layer, not another editing or rendering engine.
 - Narration uses the shared core transcript parser, existing Groq transcription engine and DPAPI-backed Groq key storage.
 - GPU ZIP preparation reuses the existing gpu_worker.bundle.prepare_project_bundle and gpu_worker.adapter.build_concat_manifest. The pinned original Scene Builder project_bundle pack/restore implementation remains the archive authority.
 - PowerShell execution uses the existing PowerShell MCP executable discovery and audit log. The host's existing MCP approval policy and the current Windows user's OS permissions remain in force.
-- Native export and native preview tools delegate to the shared headless Concat backend supplied in the services container. This avoids creating a second renderer or duplicating Agent 2's native editing engine.
+- Native export and native preview tools proxy to the pinned original Scene Builder `concat-mcp headless` process. The provider uses the existing C Builder Concat bridge to stage the current HyperFame timeline as a native `concat.json`; the original Concat API, concat-host, concat-export and concat-render crates perform all pixel rendering. No Python renderer or second editing engine is introduced.
 - Asynchronous jobs are owned by this MCP process. Job IDs are not adopted from or applied to unrelated processes.
 
 The module does not edit the central MCP registry. It registers through Agent 1's exact contract: registry.register(name, description, handler, input_schema). A register_tool keyword adapter is retained for compatible registries. It consumes Agent 1's shared ProjectService, WorkspaceService and RevisionService; direct project-file access is retained only as a standalone test fallback.
@@ -98,9 +98,11 @@ These tools execute with the current user's OS permissions. They must remain cov
 10. preview_frames_cancel
 11. preview_frames_resume
 
-These tools call the shared backend injected under services.headless_backend, providers["export_preview"], or individual providers[name] entries for all 11 names (also accepting concat_backend, native_backend or export_preview_backend aliases). The backend must advertise support for all 11 names through tool_names, supported_tools or supports_tool(name), or implement all 11 same-named methods.
+These tools use the automatically attached `providers["export_preview"]` adapter when the pinned native Concat binary is bundled or the upstream Rust workspace and Cargo are available. A host-supplied provider may still be injected using `services.headless_backend`, `providers["export_preview"]`, or the compatible backend aliases. All 11 capabilities must be advertised before registration; no placeholder handlers are exposed.
 
-export_wait polls export_status. A backend state of done/completed is not exposed as verified completion until a non-empty output artifact is found or the backend explicitly supplies verified:true/outputVerified:true. Preview batch completion is likewise held in verifying until frame files are present or the backend explicitly verifies them.
+The built-in adapter launches the original `concat-mcp headless` server over stdio, opens a revision-specific staging project, and forwards the exact original Concat MCP tool calls. It resolves each media path through Agent 1's WorkspaceService and restricts the upstream process's `CONCAT_MCP_ROOTS` to the authorized project root (or exact media-parent roots for source previews). Export and preview jobs remain attached to their owning upstream process so status, wait, cancel and resume continue to address the same job.
+
+`preview_frames` and `preview_frames_start` translate HyperFame's width/height options to the upstream maxSide option. `preview_frames_resume` maps sourceJob to the original Concat job field; `media_visual_previews` maps maxFrames to framesPerVideo. Export status is verified against the actual output file. Inline PNG preview content is preserved and counted before preview completion is marked verified. Cancellation is reported as confirmed only after the upstream job status says cancelled.
 
 ## Services contract
 
@@ -114,11 +116,13 @@ Optional service entries:
 | hyperframes_feature | Existing optional HyperFramesFeature; its adapter is reused |
 | settings | Existing SettingsStore, used to read the configured CLI path |
 | authorize / authorize_tool | Existing host authorization callback for sensitive tool calls |
-| providers["export_preview"] | Shared native export/preview provider advertised before tool registration | 
-| headless_backend | Preferred native Concat export/preview backend |
+| providers["export_preview"] | Automatically attached original Concat MCP adapter, or a host-supplied compatible provider |
+| concat_mcp_command | Optional full executable command argument list, mainly for tests and custom packaging |
+| concat_mcp_executable | Optional path to a prebuilt concat-mcp binary |
+| headless_backend | Optional host-supplied native export/preview backend |
 | concat_backend, native_backend, export_preview_backend | Compatible aliases for the same shared native backend |
 
-Agent 2 / the native renderer provider is a required runtime dependency for the 11 native export/preview operations. To obey Agent 1's no-placeholder discovery rule, these 11 names are conditionally registered only when a backend advertises support for all 11. Without that provider, 33 implemented tools are registered; the 11 are documented but not advertised. They do not fall back to a different renderer.
+The 11 native export/preview operations are conditionally registered only when the original Concat MCP executable is available (or the pinned Rust workspace can be built with Cargo), or when a compatible host provider is injected. Without either, 33 tools are registered and the 11 remain documented but are not advertised.
 
 ## Job and completion rules
 
@@ -131,15 +135,24 @@ Agent 2 / the native renderer provider is a required runtime dependency for the 
 
 ## Tests
 
-The test module is HyperFame/Desktop/tests/test_headless_engines.py. It covers all 44 catalogue entries, conditional registration (33 without the renderer provider and 44 with it), Agent 1's registry contract, shared project-service integration, process-local cancellation, cancellable GPU package process delegation without remote rendering, transcript import/read/export and timeline mapping, HyperFrames environment checks, source preparation, local preview start/status/stop, render job lifecycle, composition mounting and motion assertions, output verification, and a real original pack/restore bundle-contract round trip. The branch workflow checks out submodules recursively and runs this test module.
+The test module is HyperFame/Desktop/tests/test_headless_engines.py. It covers all 44 catalogue entries, conditional registration, Agent 1's registry contract, shared project-service integration, the original Concat MCP stdio proxy and export/preview job lifecycle, process-local cancellation, cancellable GPU package process delegation without remote rendering, transcript import/read/export and timeline mapping, HyperFrames environment checks, source preparation, local preview start/status/stop, render job lifecycle, composition mounting and motion assertions, output verification, and a real original pack/restore bundle-contract round trip. The branch workflow checks out submodules recursively and runs this test module.
 
 Run from HyperFame/Desktop:
 
     python -m pytest tests/test_headless_engines.py
 
+## Native Concat build and packaging
+
+The application should bundle the upstream executable at `HyperFame/Desktop/bin/concat-mcp` (or `.exe`). Build it from the pinned Scene Builder submodule using the upstream locked Cargo workspace:
+
+    cd HyperFame/Desktop
+    python scripts/build_concat_mcp.py
+
+The build requires the Rust toolchain and the same native prerequisites used by the pinned upstream Concat workspace. The adapter also searches `HYPERFAME_CONCAT_MCP_EXECUTABLE`, `Desktop/bin`, the upstream Cargo target directories and PATH. In a source checkout, if Cargo and the pinned workspace are present, the adapter can build the release binary on first use. Packaged deployments should build it ahead of time and ship the binary; they should not require end users to install Cargo.
+
 ## Known integration gaps
 
-1. The 11 native export/preview operations are implemented as backend adapters but are not registered until a native renderer provider advertises all 11 capabilities. Agent 2's current headless editing service exposes timeline/editing tools but does not yet supply this export/preview provider. This branch deliberately does not recreate the renderer.
+1. Packaged builds must include the platform-matched original `concat-mcp` executable. If neither a binary nor a usable Cargo build environment exists, the 11 native export/preview tools remain hidden rather than advertising placeholders.
 2. The three Live-only HyperFrames tools remain excluded by design.
 3. GPU ZIP cancellation terminates the package subprocess; the original synchronous packer remains unchanged and is not modified to add internal cancellation hooks.
 4. Narration cancellation cannot abort an already-running Groq HTTP request; it is observed before or after the call.

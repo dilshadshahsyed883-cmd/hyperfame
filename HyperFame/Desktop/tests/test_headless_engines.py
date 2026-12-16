@@ -77,7 +77,7 @@ def test_unavailable_native_backend_tools_are_not_advertised():
     from hyperfame.modules.headless_engines.catalog import NATIVE_EXPORT_PREVIEW_TOOL_NAMES
 
     registry = Registry()
-    registered = register_tools(registry, {})
+    registered = register_tools(registry, {"disable_auto_concat_provider": True})
     assert len(registered) == 33
     assert not set(NATIVE_EXPORT_PREVIEW_TOOL_NAMES) & set(registered)
 
@@ -476,3 +476,138 @@ def test_hyperframes_render_job_completes_only_after_output_verification(monkeyp
     assert result["verified"] is True
     assert output.is_file()
     assert output.read_bytes() == b"rendered"
+
+
+def test_native_concat_provider_proxies_export_preview_and_job_lifecycle(tmp_path):
+    import sys
+    root = tmp_path / "native-concat-project"
+    create_project(root, "Native Concat Test")
+    fake_server = tmp_path / "fake_concat_mcp.py"
+    fake_server.write_text(
+        r'''
+import json
+import sys
+from pathlib import Path
+
+jobs = {}
+for line in sys.stdin:
+    message = json.loads(line)
+    method = message.get("method")
+    if "id" not in message:
+        continue
+    if method == "initialize":
+        result = {"protocolVersion": "2025-11-25", "capabilities": {}, "serverInfo": {"name": "fake", "version": "1"}}
+    elif method == "tools/call":
+        params = message.get("params", {})
+        name = params.get("name")
+        args = params.get("arguments", {})
+        if name == "project_open":
+            payload = {"path": args["path"]}
+            content = []
+        elif name == "export_start":
+            output = Path(args["output"])
+            output.write_bytes(b"native-rendered-video")
+            jobs["export-1"] = {"job": "export-1", "state": "done", "output": str(output)}
+            payload = {"job": "export-1", "path": args["path"], "output": str(output)}
+            content = []
+        elif name in ("export_status", "export_wait"):
+            payload = jobs[args["job"]]
+            content = []
+        elif name == "export_cancel":
+            jobs[args["job"]]["state"] = "cancelled"
+            payload = {}
+            content = []
+        elif name == "preview_frame":
+            payload = {"width": 32, "height": 18, "time": args["time"]}
+            content = [{"type": "image", "data": "aGVsbG8=", "mimeType": "image/png"}]
+        elif name == "preview_frames":
+            payload = {"complete": True, "totalFrames": 1}
+            content = [{"type": "image", "data": "aGVsbG8=", "mimeType": "image/png"}]
+        elif name == "media_visual_previews":
+            payload = {"complete": True, "previews": [{"path": args["paths"][0]}]}
+            content = [{"type": "image", "data": "aGVsbG8=", "mimeType": "image/png"}]
+        elif name == "preview_frames_start":
+            jobs["preview-1"] = {"job": "preview-1", "state": "running"}
+            payload = {"job": "preview-1", "received": args}
+            content = []
+        elif name == "preview_frames_status":
+            payload = {**jobs.get(args["job"], {"job": args["job"], "state": "done"}), "complete": True, "selectedCount": 1}
+            content = [] if payload["state"] == "cancelled" else [
+                {"type": "image", "data": "aGVsbG8=", "mimeType": "image/png"}
+            ]
+        elif name == "preview_frames_resume":
+            payload = {"job": "preview-2", "received": args}
+            content = []
+        elif name == "preview_frames_cancel":
+            jobs[args["job"]]["state"] = "cancelled"
+            payload = {}
+            content = []
+        else:
+            payload = {"success": True, "received": args}
+            content = []
+        result = {"structuredContent": payload, "content": content, "isError": False}
+    else:
+        result = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+''',
+        encoding="utf-8",
+    )
+    services = {"concat_mcp_command": [sys.executable, str(fake_server)]}
+    registry = Registry()
+    assert len(register_tools(registry, services)) == 44
+    provider = services["providers"]["export_preview"]
+
+    output = tmp_path / "rendered.mp4"
+    started = service.dispatch("export_start", {"path": str(root), "output": str(output)}, services)
+    assert started["job"] == "export-1"
+    status = service.dispatch("export_status", {"job": "export-1"}, services)
+    assert status["state"] == "done"
+    assert status["verified"] is True
+    waited = service.dispatch("export_wait", {"job": "export-1", "timeoutSeconds": 5}, services)
+    assert waited["state"] == "done"
+    assert waited["verified"] is True
+    assert output.read_bytes() == b"native-rendered-video"
+
+    frame = service.dispatch("preview_frame", {"path": str(root), "time": 0.5}, services)
+    assert frame["verified"] is True
+    assert any(block.get("type") == "image" for block in frame["content"])
+
+    frame_batch = service.dispatch(
+        "preview_frames", {"path": str(root), "times": [0.25], "width": 480, "height": 270}, services
+    )
+    assert frame_batch["verified"] is True
+
+    media_file = root / "media" / "source.jpg"
+    media_file.write_bytes(b"media-preview-test")
+    media_previews = service.dispatch(
+        "media_visual_previews", {"paths": [str(media_file)], "maxFrames": 4}, services
+    )
+    assert media_previews["verified"] is True
+    assert media_previews["verifiedPreviewCount"] == 1
+
+    batch = service.dispatch(
+        "preview_frames_start",
+        {"path": str(root), "times": [0.5], "width": 640, "height": 360},
+        services,
+    )
+    assert batch["job"] == "preview-1"
+    assert batch["received"]["maxSide"] == 640
+    batch_status = service.dispatch(
+        "preview_frames_status", {"job": "preview-1", "includeFrames": True}, services
+    )
+    assert batch_status["verified"] is True
+    preview_cancelled = service.dispatch(
+        "preview_frames_cancel", {"job": "preview-1"}, services
+    )
+    assert preview_cancelled["state"] == "cancelled"
+    assert preview_cancelled["cancellationConfirmed"] is True
+    resumed = service.dispatch(
+        "preview_frames_resume", {"sourceJob": "preview-1", "mode": "failed"}, services
+    )
+    assert resumed["job"] == "preview-2"
+    assert resumed["received"]["job"] == "preview-1"
+
+    cancelled = service.dispatch("export_cancel", {"job": "export-1"}, services)
+    assert cancelled["state"] == "cancelled"
+    assert cancelled["cancellationConfirmed"] is True
+    provider.close()

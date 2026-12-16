@@ -156,12 +156,28 @@ def _verify_output_status(result: dict[str, Any]) -> dict[str, Any]:
 
 
 def _preview_status_verified(result: dict[str, Any]) -> dict[str, Any]:
-    state = str(result.get("state") or "").lower()
-    if state not in {"done", "completed", "success", "succeeded"} and not (
+    state = str(result.get("state") or result.get("status") or "").lower()
+    if state not in {"done", "completed", "success", "succeeded", "complete"} and not (
         not state and result.get("success") is True
     ):
         return result
     if result.get("verified") is True:
+        return result
+    content = result.get("content") or []
+    image_count = sum(
+        1 for block in content
+        if isinstance(block, dict) and block.get("type") == "image"
+    )
+    expected = int(
+        result.get("selectedCount")
+        or result.get("totalFrames")
+        or result.get("completedCount")
+        or 0
+    )
+    complete = result.get("complete") is True or result.get("batchComplete") is True
+    if image_count and (complete or (expected > 0 and image_count >= expected)):
+        result["verified"] = True
+        result["verifiedFrameCount"] = image_count
         return result
     frames = result.get("frames") or result.get("results") or result.get("framePaths") or result.get("paths") or []
     if frames and isinstance(frames, list):
@@ -299,22 +315,6 @@ def _narration_sections(args: dict[str, Any], runtime: _Runtime, services: Any) 
     return {**started, "sourceCount": len(clip_ids), "mode": mode}
 
 
-def _export_wait(args: dict[str, Any], services: Any) -> dict[str, Any]:
-    timeout = int(args.get("timeoutSeconds", 60))
-    if not 1 <= timeout <= 600:
-        raise ValueError("timeoutSeconds must be between 1 and 600.")
-    deadline = time.monotonic() + timeout
-    latest = {}
-    while True:
-        latest = _backend_call(services, "export_status", {"job": args["job"], **({"path": args["path"]} if args.get("path") else {})})
-        latest = _verify_output_status(latest)
-        if str(latest.get("state") or latest.get("status") or "").lower() not in {"running", "queued", "pending", "verifying"}:
-            return latest
-        if time.monotonic() >= deadline:
-            return {**latest, "timedOut": True, "state": latest.get("state", "running")}
-        time.sleep(0.25)
-
-
 def _backend_dispatch(name: str, args: dict[str, Any], services: Any) -> dict[str, Any]:
     args = dict(args)
     if args.get("path"):
@@ -326,9 +326,9 @@ def _backend_dispatch(name: str, args: dict[str, Any], services: Any) -> dict[st
     for key in ("paths", "files"):
         if isinstance(args.get(key), list):
             args[key] = [str(resolve_path(str(item), services, allow_missing=False)) for item in args[key]]
-    if name == "export_wait":
-        return _export_wait(args, services)
     result = _backend_call(services, name, args)
+    if name == "export_wait":
+        return _verify_output_status(result)
     if name in {"export_status", "preview_frame"}:
         return _verify_output_status(result)
     if name in {"preview_frames_status", "preview_frames", "media_visual_previews"}:
