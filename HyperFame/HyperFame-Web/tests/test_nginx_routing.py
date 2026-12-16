@@ -12,7 +12,7 @@ TEMPLATE = ROOT / "deploy/nginx-site.example.conf"
 CUTOVER = ROOT / "deploy/nginx-cutover.sh"
 
 
-class ConcatNginxRoutingTests(unittest.TestCase):
+class HyperFameNginxRoutingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.conf = TEMPLATE.read_text()
@@ -32,6 +32,15 @@ class ConcatNginxRoutingTests(unittest.TestCase):
         self.assertNotIn("app.scenebuilder.online", self.conf)
         self.assertNotIn("CONCAT_SCENE_SSO_SECRET", self.conf)
         self.assertNotIn("concat-sso/authorize", self.conf)
+
+    def test_hyperfame_uses_dedicated_port_not_concat_port(self):
+        root = ROOT
+        self.assertIn("HYPERFAME_WEB_PORT=18878", (root / ".env.example").read_text())
+        self.assertIn('"HYPERFAME_WEB_PORT=18878"', (root / "deploy/init-local-admin.py").read_text())
+        self.assertIn('"18878"', (root / "run.py").read_text())
+        self.assertIn("'HYPERFAME_WEB_PORT': '18878'", (root / "deploy/guarded-release.sh").read_text())
+        self.assertIn("127.0.0.1:18878", self.script)
+        self.assertNotIn("18873", self.conf + self.script)
 
     def test_no_spoofed_identity_headers(self):
         self.assertIn("proxy_set_header Host $host;", self.conf)
