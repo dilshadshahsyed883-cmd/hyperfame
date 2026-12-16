@@ -206,3 +206,30 @@ Heavy rendering, browser tooling and automation may run in separate managed proc
 ## 11. Current implementation status
 
 This document records the approved target architecture. It does not claim the embedded browser preview, unified Studio, navigation consolidation or settings-only MCP placement are already implemented. See the implementation-status document for the current committed-code baseline and the remaining work.
+
+
+## 12. Simplified three-stage workflow and JSON-driven Planner
+
+**Approved product workflow:** the Studio presents exactly three primary stages:
+
+1. **Timeline Planner** — import or create Timeline JSON, manage the visual storyboard, inspect media assignments, configure requirements and record manual approvals.
+2. **Preview** — review the active project's actual composition in the embedded browser preview.
+3. **Export & Queue** — select an available renderer, run compatibility preflight, export or prepare the original GPU Worker ZIP, and monitor production jobs.
+
+Production Tools and Creative Assets remain available as supporting tools inside the Planner stage. They are not separate primary workflow stages. The optional HyperFrames and GPU Worker controls remain inside Export & Queue. The top-level Studio navigation must not expose separate Production, Scenes & Media, Creative Assets, Browser Preview and Render & Export stages.
+
+### Timeline JSON is authoritative
+
+- The canonical project timeline is the JSON object stored at `hyperfame.project.json.timeline`.
+- A standalone `hyperfame.timeline` version 1 JSON file provides import/export portability; it is a serialization of the same native model, not a second source of truth.
+- The native timeline's `tracks` and `clips` arrays control scene order, start time, duration, track, media IDs, source trims, playback, audio gain, opacity, properties, captions and keyframes.
+- The visual storyboard is derived from native timeline clips. Editing a card writes to the shared project timeline JSON.
+- Import validates schema version, native timeline structure and all media IDs against the active project's media inventory before replacing the active timeline. It does not copy or move source media.
+- Create New Timeline creates an empty native JSON timeline while preserving the project's media inventory and identity.
+- The compact `timeline.scenes` form is accepted for hand-authored imports and is converted into the native track/clip model. Canonical exports use native tracks and clips.
+
+### Requirements and approvals
+
+Automatic requirements include visual-media presence, optional narration presence, duration bounds/tolerance, timeline structure, media references and known source-duration bounds. Manual approvals separately cover story flow, visual relevance, narration/captions and final review. The Planner reports Ready only when automatic checks pass and all manual approvals are current. A content fingerprint invalidates approvals after relevant timeline, media, narration, settings or requirement changes.
+
+The detailed schema is documented in `docs/modules/TIMELINE_JSON_SCHEMA.md`.
