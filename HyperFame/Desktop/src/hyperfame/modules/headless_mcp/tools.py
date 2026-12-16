@@ -229,7 +229,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "filesystem_rename": "Rename an ordinary file within authorized workspace locations without overwriting. Project manifests are protected. Requires confirm:true.",
     "filesystem_delete": "Move an ordinary file to recoverable workspace Trash. Project manifests are protected; permanent deletion is never used. Requires confirm:true.",
     "media_probe": "Inspect a local video, audio or image file without changing any project. Reports byte size, duration, streams, frame size, frame rate and codecs when ffprobe is available.",
-    "media_import": "Import a local video, audio or image file into an open HyperFame project's asset bin. copyToProject defaults to false; true copies into the project media folder, verifies SHA-256 and stores a project-relative path. Source files are never changed.",
+    "media_import": "Import a local video, audio or image file into an open HyperFame project's asset bin. copyToProject defaults to true so imported media is portable; false is an explicit external-link option. Project copies are SHA-256 verified and stored with project-relative paths. Source files are never changed.",
     "media_inventory": "Scan an open HyperFame project and its recognized Clips, Supporting clips, Narration, Music, intro, media and audio folders. Returns stable asset IDs, metadata, used/unused/library-only/missing status, verified duplicate groups, and revision-bound pages. Source files are never changed. Pass expectedInventoryRevision for every page after the first.",
 }
 
@@ -260,7 +260,7 @@ def _tool_schemas() -> dict[str, dict[str, Any]]:
         "media_probe": _object({"path": path}, ["path"]),
         "media_import": _object({
             "path": path, "file": path,
-            "copyToProject": {"type": "boolean", "default": False},
+            "copyToProject": {"type": "boolean", "default": True},
             "provenance": PROVENANCE_SCHEMA,
         }, ["path", "file"]),
         "media_inventory": _object({
@@ -385,7 +385,7 @@ def _handler(name: str, services: HeadlessServices, registry: ToolRegistry) -> C
                 )
             if name == "media_import":
                 return services.media.import_media(
-                    args["path"], args["file"], args.get("copyToProject", False), args.get("provenance"),
+                    args["path"], args["file"], args.get("copyToProject", True), args.get("provenance"),
                 )
             raise HeadlessMCPError("not_found", f"No handler is implemented for {name}.")
         except HeadlessMCPError as exc:
