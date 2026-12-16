@@ -33,6 +33,9 @@ class HyperFramesRenderConfig:
         output = Path(output_file).expanduser().resolve()
         arguments = ["render", "--output", str(output), "--format", self.format,
                      "--quality", self.quality]
+        # Never spend a full browser capture on a composition that already has
+        # blocking correctness findings. The CLI reports the exact lint failure.
+        arguments.append("--strict")
         if self.fps is not None:
             arguments.extend(["--fps", f"{float(self.fps):g}"])
         arguments.extend(["--workers", str(self.workers) if self.workers else "auto"])
