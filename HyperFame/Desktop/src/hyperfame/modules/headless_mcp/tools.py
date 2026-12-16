@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Native MCP registry and the 29 Agent-1 Headless tool handlers."""
+"""Native MCP registry: 29 Agent-1 tools plus the HyperFame media inventory extension."""
 
 from __future__ import annotations
 
