@@ -653,8 +653,13 @@ class MainWindow(QMainWindow):
         self.transcript_recovery_worker.finished.connect(self.transcript_recovery_thread.quit)
         self.transcript_recovery_worker.failed.connect(self.transcript_recovery_thread.quit)
         self.transcript_recovery_thread.finished.connect(self.transcript_recovery_worker.deleteLater)
+        self.transcript_recovery_thread.finished.connect(self._clear_transcript_recovery_refs)
         self.transcript_recovery_thread.finished.connect(self.transcript_recovery_thread.deleteLater)
         self.transcript_recovery_thread.start()
+
+    def _clear_transcript_recovery_refs(self):
+        self.transcript_recovery_thread = None
+        self.transcript_recovery_worker = None
 
     def cancel_transcript_recovery(self):
         worker = getattr(self, "transcript_recovery_worker", None)
