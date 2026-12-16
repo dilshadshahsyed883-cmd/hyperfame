@@ -198,7 +198,7 @@ print("PASS Concat owner queue, persisted pause, dedup, admin parity")
                         env=env, cwd=ROOT, capture_output=True, text=True, timeout=15,
                     )
                     self.assertNotEqual(run.returncode, 0)
-                    self.assertIn("Concat", run.stderr)
+                    self.assertIn("HyperFame", run.stderr)
 
             for folder in ("lum-copyright", "lum1"):
                 with self.subTest(folder=folder):
@@ -212,7 +212,7 @@ print("PASS Concat owner queue, persisted pause, dedup, admin parity")
                         env=env, cwd=ROOT, capture_output=True, text=True, timeout=15,
                     )
                     self.assertNotEqual(run.returncode, 0)
-                    self.assertIn("Concat", run.stderr)
+                    self.assertIn("HyperFame", run.stderr)
 
     def test_selected_core_video_only_and_channels_reuse(self):
         from ast import parse
