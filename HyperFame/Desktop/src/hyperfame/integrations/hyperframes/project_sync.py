@@ -33,6 +33,27 @@ class HyperFramesSyncResult:
     clip_count: int
 
 
+def _project_fingerprint(project: dict[str, Any]) -> str:
+    """Fingerprint native project inputs while excluding sync metadata and save timestamps."""
+    payload = dict(project)
+    payload.pop("modified_at", None)
+    metadata = payload.get("metadata", {})
+    if isinstance(metadata, dict):
+        metadata = dict(metadata)
+        metadata.pop("hyperframes", None)
+        payload["metadata"] = metadata
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+def is_current_sync(workspace: str | Path, project_document: dict[str, Any]) -> bool:
+    """Return true only when the generated official workspace matches this native project."""
+    manifest_path = Path(workspace).expanduser().resolve() / "hyperfame-sync.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return manifest.get("native_project_sha256") == _project_fingerprint(project_document)
+
 def _safe_filename(value: str) -> str:
     name = re.sub(r"[^A-Za-z0-9._-]+", "_", value).strip("._")
     return name or "media"
@@ -204,8 +225,16 @@ def sync_project(project_root: str | Path, project_document: dict[str, Any]) -> 
         for item in assets if isinstance(item, dict) and item.get("asset_id")
     }
     workspace = root / WORKSPACE_DIRECTORY
+    try:
+        workspace.resolve().relative_to(root)
+    except (OSError, ValueError) as exc:
+        raise HyperFramesSyncError("HyperFrames workspace must remain inside the active project folder.") from exc
     assets_dir = workspace / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        assets_dir.resolve().relative_to(workspace.resolve())
+    except (OSError, ValueError) as exc:
+        raise HyperFramesSyncError("HyperFrames asset workspace must remain inside its project workspace.") from exc
 
     referenced_ids = {
         clip.asset_id for clip in timeline.clips
@@ -241,6 +270,7 @@ def sync_project(project_root: str | Path, project_document: dict[str, Any]) -> 
         "upstream_revision": PINNED_UPSTREAM_REVISION,
         "synced_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "native_timeline_version": timeline.version,
+        "native_project_sha256": _project_fingerprint(project_document),
         "timeline_fps": timeline.fps,
         "timeline_duration": timeline.duration,
         "composition": "index.html",

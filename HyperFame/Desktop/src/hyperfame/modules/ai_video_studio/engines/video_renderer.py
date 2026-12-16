@@ -25,6 +25,32 @@ def _tool(name: str) -> str:
     raise RuntimeError(f'{name} was not found. Install FFmpeg and add it to PATH, or run the app FFmpeg setup first.')
 
 
+
+def check_render_capability(project_folder):
+    """Return whether the original AI Video Studio FFmpeg renderer has its required artifacts."""
+    project = Path(project_folder).expanduser()
+    missing = []
+    if not project.is_dir():
+        return False, ["active project folder"]
+    for relative in (Path("Narration") / "narration.mp3", Path("Analysis") / "transcript.json"):
+        if not (project / relative).is_file():
+            missing.append(relative.as_posix())
+    media_extensions = IMAGE_EXTENSIONS | {".mp4", ".mov", ".mkv", ".webm"}
+    media_roots = (
+        project / "Ratio_Studio_Images",
+        project / "Scanned_Images",
+        project / "media_clips",
+    )
+    has_media = any(
+        candidate.is_file() and candidate.suffix.lower() in media_extensions
+        for root in media_roots if root.is_dir()
+        for candidate in root.rglob("*")
+    )
+    if not has_media:
+        missing.append("pipeline images or extracted video clips")
+    return not missing, missing
+
+
 def _run(command, cancel_event=None, progress=None, stage='Rendering'):
     # communicate(timeout=...) drains both pipes while FFmpeg runs. Waiting on
     # poll()/wait() first can deadlock when either pipe buffer fills.

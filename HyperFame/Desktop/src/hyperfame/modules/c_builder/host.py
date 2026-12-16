@@ -9,15 +9,16 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
     QPlainTextEdit, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget, QInputDialog,
+    QVBoxLayout, QWidget,
 )
 
+from hyperfame.core.keyframes import KEYFRAME_PROPERTIES, INTERPOLATIONS, normalize_keyframes
 from hyperfame.core.media_library import MediaAsset
 from hyperfame.core.project import PROJECT_FILENAME, create_project, load_project, save_project
 from hyperfame.core.settings import SettingsStore
 from hyperfame.core.timeline import TimelineClip, TimelineDocument
 from hyperfame.core.transcript import TranscriptCue
-from hyperfame.core.timeline_ops import add_clip, add_track, move_clip, trim_clip, split_clip, remove_clip
+from hyperfame.core.timeline_ops import add_clip, add_track, remove_clip
 
 from .catalog import scan_library, merge_catalogs, keyword_for_asset
 from .concat_bridge import import_concat_document, export_concat_document
@@ -51,9 +52,10 @@ class _ScanWorker(QThread):
 class CBuilderHost(QWidget):
     """Isolated C Builder module; shares HyperFame's project and timeline contracts."""
 
-    def __init__(self, settings: SettingsStore | None = None, parent: QWidget | None = None) -> None:
+    def __init__(self, settings: SettingsStore | None = None, project_context=None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.settings = settings or SettingsStore()
+        self.project_context = project_context
         self.project_root: Path | None = None
         self.project: dict | None = None
         self.assets: list[MediaAsset] = []
@@ -61,6 +63,8 @@ class CBuilderHost(QWidget):
         self.narration_sections: list[dict] = []
         self.manifest_path: str | None = None
         self.scan_worker: _ScanWorker | None = None
+        self._scan_generation = 0
+        self._scan_pending = False
         self.preferences = CBuilderPreferences()
 
         layout = QVBoxLayout(self)
@@ -68,19 +72,28 @@ class CBuilderHost(QWidget):
         heading.setStyleSheet("font-size: 22px; font-weight: 600;")
         layout.addWidget(heading)
         layout.addWidget(QLabel(
-            "Narration-led media selection, timeline generation, captions and scene metadata. "
+            "Narration-led media selection, scene composition, captions and typography. "
             "Source media remains untouched."
         ))
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._project_tab(), "Project")
+        if self.project_context is None:
+            self.tabs.addTab(self._project_tab(), "Project")
+        else:
+            self.tabs.addTab(self._shared_project_tab(), "Active Project")
         self.tabs.addTab(self._media_tab(), "Media Library")
         self.tabs.addTab(self._narration_tab(), "Narration & Script")
-        self.tabs.addTab(self._planning_tab(), "Timeline Builder")
-        self.timeline_tab = self._timeline_tab()
-        self.tabs.addTab(self.timeline_tab, "Timeline Editing")
-        self.tabs.addTab(self._style_tab(), "Typography & Scenes")
+        self.tabs.addTab(self._planning_tab(), "Scene Planning")
+        self.timeline_tab = self._scene_tab()
+        self.tabs.addTab(self.timeline_tab, "Scenes")
+        self.tabs.addTab(self._style_tab(), "Typography & Composition")
+        self.tabs.addTab(self._motion_tab(), "Motion & Keyframes")
         layout.addWidget(self.tabs, 1)
+        if self.project_context is not None:
+            self.project_context.projectChanged.connect(self._on_shared_project_changed)
+            self.project_context.projectUpdated.connect(self._on_shared_project_updated)
+            if self.project_context.is_open:
+                self._on_shared_project_changed(self.project_context.root, self.project_context.document)
 
     def _project_tab(self) -> QWidget:
         page = QWidget()
@@ -124,6 +137,64 @@ class CBuilderHost(QWidget):
         layout.addStretch(1)
         return page
 
+    def _shared_project_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        self.project_path = QLineEdit()
+        self.project_path.setReadOnly(True)
+        self.project_path.setPlaceholderText("No active project")
+        self.project_status = QLabel("Open a project from the HyperFame project selector.")
+        self.project_status.setWordWrap(True)
+        layout.addWidget(QLabel("Shared active project"))
+        layout.addWidget(self.project_path)
+        layout.addWidget(self.project_status)
+        layout.addWidget(QLabel("Project selection is managed by HyperFame. All Studio tools use this same project."))
+        layout.addStretch(1)
+        return page
+
+    def _on_shared_project_changed(self, root, document) -> None:
+        self._scan_generation += 1
+        self._scan_pending = False
+        self.project_root = Path(root) if root else None
+        self.project = document
+        self.assets = []
+        self.cues = []
+        self.narration_sections = []
+        if not self.project_root or not self.project:
+            self.project_path.clear()
+            self.project_status.setText("No active project. Open or create one in HyperFame.")
+            self.media_status.setText("No active project.")
+            self.media_table.setRowCount(0)
+            self.keyword_table.setRowCount(0)
+            self.support_table.setRowCount(0)
+            self.cue_table.setRowCount(0)
+            self.section_table.setRowCount(0)
+            self.timeline_table.setRowCount(0)
+            self.keyframe_table.setRowCount(0)
+            self.keyframe_status.setText("No scene selected.")
+            return
+        self.project_path.setText(str(self.project_root))
+        self.project_status.setText(f"{self.project.get('title', self.project_root.name)}\n{self.project_root}")
+        self._set_default_folders(self.project_root)
+        self._restore_preferences()
+        self._scan_media()
+        self._refresh_timeline()
+
+    def _on_shared_project_updated(self, root, document) -> None:
+        """Refresh project-backed scene data without discarding the media scan or editor state."""
+        if not root or not document:
+            return
+        self.project_root = Path(root)
+        self.project = document
+        self.project_status.setText(f"{document.get('title', self.project_root.name)}\\n{self.project_root}")
+        self._refresh_timeline()
+    def _save_active_project(self) -> None:
+        if not self.project or not self.project_root:
+            raise ValueError("Open a HyperFame project first.")
+        save_project(self.project_root, self.project)
+        if self.project_context is not None:
+            self.project_context.replace_document(self.project, persist=False)
+
     def _media_tab(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -151,7 +222,7 @@ class CBuilderHost(QWidget):
         self.scan_button = QPushButton("Scan Libraries")
         self.scan_button.clicked.connect(self._scan_media)
         actions.addWidget(self.scan_button)
-        add_selected = QPushButton("Add Selected Asset to Timeline")
+        add_selected = QPushButton("Add Selected Asset to Scenes")
         add_selected.clicked.connect(self._add_selected_media)
         actions.addWidget(add_selected)
         self.media_status = QLabel("No media scanned.")
@@ -281,7 +352,7 @@ class CBuilderHost(QWidget):
         self.captions_enabled.setChecked(True)
         form.addRow("Captions", self.captions_enabled)
         layout.addLayout(form)
-        generate = QPushButton("Generate / Refresh C Builder Timeline")
+        generate = QPushButton("Generate / Refresh Scene Composition")
         generate.clicked.connect(self._generate_timeline)
         layout.addWidget(generate)
         self.plan_status = QLabel("The local planner matches transcript keywords to media filenames. It is deterministic, not an AI editorial model.")
@@ -290,6 +361,50 @@ class CBuilderHost(QWidget):
         layout.addStretch(1)
         return page
 
+    def _motion_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        help_text = QLabel(
+            "Select a scene in the Scenes tab, then add local-time keyframes for position, "
+            "scale, rotation, opacity or audio volume. This is a selected-object panel, not a multitrack timeline."
+        )
+        help_text.setWordWrap(True)
+        layout.addWidget(help_text)
+        form = QFormLayout()
+        self.motion_property = QComboBox()
+        self.motion_property.addItems(list(KEYFRAME_PROPERTIES))
+        self.motion_time = QDoubleSpinBox()
+        self.motion_time.setRange(0, 86400)
+        self.motion_time.setDecimals(3)
+        self.motion_time.setSuffix(" s")
+        self.motion_value = QDoubleSpinBox()
+        self.motion_value.setRange(-1000000, 1000000)
+        self.motion_value.setDecimals(4)
+        self.motion_interpolation = QComboBox()
+        self.motion_interpolation.addItems(list(INTERPOLATIONS))
+        form.addRow("Property", self.motion_property)
+        form.addRow("Local scene time", self.motion_time)
+        form.addRow("Value", self.motion_value)
+        form.addRow("Interpolation to next key", self.motion_interpolation)
+        layout.addLayout(form)
+        actions = QHBoxLayout()
+        set_key = QPushButton("Set / Update Keyframe")
+        set_key.clicked.connect(self._add_keyframe)
+        delete_key = QPushButton("Delete Selected Keyframe")
+        delete_key.clicked.connect(self._delete_keyframe)
+        actions.addWidget(set_key)
+        actions.addWidget(delete_key)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+        self.keyframe_table = QTableWidget(0, 4)
+        self.keyframe_table.setHorizontalHeaderLabels(["Local Time", "Property", "Value", "Interpolation"])
+        self.keyframe_table.horizontalHeader().setStretchLastSection(True)
+        self.keyframe_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.keyframe_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        layout.addWidget(self.keyframe_table, 1)
+        self.keyframe_status = QLabel("No scene selected.")
+        layout.addWidget(self.keyframe_status)
+        return page
     def _style_tab(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -341,7 +456,7 @@ class CBuilderHost(QWidget):
         apply_button.clicked.connect(self._apply_style)
         layout.addWidget(apply_button)
         note = QLabel(
-            "Typography, fit, transition, opacity and background settings are stored as native timeline metadata. "
+            "Typography, fit, transition, opacity and background settings are stored as native composition metadata. "
             "A rendering adapter is still required to produce a rendered preview or final video."
         )
         note.setWordWrap(True)
@@ -349,19 +464,24 @@ class CBuilderHost(QWidget):
         layout.addStretch(1)
         return page
 
-    def _timeline_tab(self) -> QWidget:
+    def _scene_tab(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        self.timeline_status = QLabel("Generate a timeline to begin editing.")
+        self.timeline_status = QLabel("Generate a scene composition to begin.")
         layout.addWidget(self.timeline_status)
-        self.timeline_table = QTableWidget(0, 6)
-        self.timeline_table.setHorizontalHeaderLabels(["Clip ID", "Track", "Type", "Start", "Duration", "Label"])
-        self.timeline_table.setColumnHidden(0, True)
+        self.timeline_table = QTableWidget(0, 5)
+        self.timeline_table.setHorizontalHeaderLabels(["Scene", "Media", "Type", "Duration", "Label"])
         self.timeline_table.horizontalHeader().setStretchLastSection(True)
+        self.timeline_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         layout.addWidget(self.timeline_table, 1)
         self.timeline_table.itemSelectionChanged.connect(self._load_clip_inspector)
-        inspector = QFormLayout()
+        # Track identity remains internal for render interoperability; it is not exposed as lanes.
         self.clip_track = QComboBox()
+        self.clip_track.hide()
+        inspector = QFormLayout()
+        self.clip_duration = QDoubleSpinBox()
+        self.clip_duration.setRange(0.1, 86400)
+        self.clip_duration.setDecimals(3)
         self.clip_source_in = QDoubleSpinBox()
         self.clip_source_in.setRange(0, 86400)
         self.clip_source_in.setDecimals(3)
@@ -377,30 +497,22 @@ class CBuilderHost(QWidget):
         self.clip_opacity.setRange(0, 1.0)
         self.clip_opacity.setSingleStep(0.05)
         self.clip_opacity.setValue(1.0)
-        inspector.addRow("Track", self.clip_track)
+        inspector.addRow("Scene duration (seconds)", self.clip_duration)
         inspector.addRow("Source in (seconds)", self.clip_source_in)
         inspector.addRow("Playback speed", self.clip_speed)
         inspector.addRow("Audio gain", self.clip_volume)
         inspector.addRow("Opacity", self.clip_opacity)
         layout.addLayout(inspector)
-        apply_clip = QPushButton("Apply Selected Clip Properties")
+        apply_clip = QPushButton("Apply Scene Properties")
         apply_clip.clicked.connect(self._apply_clip_properties)
         layout.addWidget(apply_clip)
         actions = QHBoxLayout()
-        for label, callback in (
-            ("Add Track", self._add_track),
-            ("Move", self._move_clip),
-            ("Trim", self._trim_clip),
-            ("Split", self._split_clip),
-            ("Remove", self._remove_clip),
-            ("Save", self._save_project),
-        ):
+        for label, callback in (("Move Scene Up", self._move_scene_up), ("Move Scene Down", self._move_scene_down), ("Remove Scene", self._remove_clip), ("Save Project", self._save_project)):
             button = QPushButton(label)
             button.clicked.connect(callback)
             actions.addWidget(button)
         layout.addLayout(actions)
         return page
-
     def _browse_project(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Choose C Builder project folder")
         if folder:
@@ -492,12 +604,12 @@ class CBuilderHost(QWidget):
         if not self.project_root or not self.project:
             QMessageBox.information(
                 self, "Native Concat Import",
-                "Open or create a HyperFame project first. The active project will receive the imported timeline."
+                "Open or create a HyperFame project first. The active project will receive the imported scene composition."
             )
             return
         answer = QMessageBox.question(
-            self, "Replace Active Project Timeline",
-            "Importing will replace this project's title, media inventory and active timeline. "
+            self, "Replace Active Project Scenes",
+            "Importing will replace this project's title, media inventory and scene composition. "
             "Referenced media files will not be copied. Continue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -526,8 +638,8 @@ class CBuilderHost(QWidget):
             self.cue_table.setRowCount(0)
             self.section_table.setRowCount(0)
             self.narration_combo.setEnabled(True)
-            self.manifest_status.setText("Native Concat timeline imported.")
-            save_project(self.project_root, self.project)
+            self.manifest_status.setText("Native Concat scenes imported.")
+            self._save_active_project()
             self._scan_finished(assets)
             self._refresh_timeline()
             self.project_status.setText(
@@ -559,6 +671,7 @@ class CBuilderHost(QWidget):
 
     def _scan_media(self) -> None:
         if self.scan_worker and self.scan_worker.isRunning():
+            self._scan_pending = True
             return
         folders = [
             Path(value).expanduser() for value in (
@@ -575,13 +688,28 @@ class CBuilderHost(QWidget):
             return
         self.scan_button.setEnabled(False)
         self.media_status.setText("Scanning media in the background…")
+        generation = self._scan_generation
         self.scan_worker = _ScanWorker(folders, self)
-        self.scan_worker.finished_assets.connect(self._scan_finished)
-        self.scan_worker.failed.connect(self._scan_failed)
-        self.scan_worker.finished.connect(lambda: self.scan_button.setEnabled(True))
+        self.scan_worker.finished_assets.connect(
+            lambda assets, token=generation: self._scan_finished(assets, token)
+        )
+        self.scan_worker.failed.connect(
+            lambda message, token=generation: self._scan_failed(message, token)
+        )
+        self.scan_worker.finished.connect(
+            lambda token=generation: self._on_scan_worker_finished(token)
+        )
         self.scan_worker.start()
 
-    def _scan_finished(self, assets: list[MediaAsset]) -> None:
+    def _on_scan_worker_finished(self, _generation: int) -> None:
+        self.scan_button.setEnabled(True)
+        if self._scan_pending:
+            self._scan_pending = False
+            self._scan_media()
+
+    def _scan_finished(self, assets: list[MediaAsset], generation: int | None = None) -> None:
+        if generation is not None and generation != self._scan_generation:
+            return
         if self.project:
             existing_by_path = {}
             for row in self.project.get("assets", []):
@@ -695,7 +823,9 @@ class CBuilderHost(QWidget):
                 f"Project: {self.project.get('title', self.project_root.name)} — {len(assets)} library assets found."
             )
 
-    def _scan_failed(self, message: str) -> None:
+    def _scan_failed(self, message: str, generation: int | None = None) -> None:
+        if generation is not None and generation != self._scan_generation:
+            return
         self.media_status.setText("Media scan failed.")
         QMessageBox.warning(self, "Media Library", message)
 
@@ -892,7 +1022,7 @@ class CBuilderHost(QWidget):
 
     def _add_selected_media(self) -> None:
         if not self.project or not self.project_root:
-            QMessageBox.information(self, "Timeline", "Open a project first.")
+            QMessageBox.information(self, "Scenes", "Open a HyperFame project first.")
             return
         row = self.media_table.currentRow()
         item = self.media_table.item(row, 0) if row >= 0 else None
@@ -918,10 +1048,10 @@ class CBuilderHost(QWidget):
             known = {entry.get("asset_id") for entry in project_assets if isinstance(entry, dict)}
             if asset.asset_id not in known:
                 project_assets.append(asset.to_dict())
-            save_project(self.project_root, self.project)
+            self._save_active_project()
             self._refresh_timeline()
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "Timeline", str(exc))
+            QMessageBox.warning(self, "Scenes", str(exc))
 
     @staticmethod
     def _path_is_within(path: Path, folder: Path) -> bool:
@@ -1015,7 +1145,7 @@ class CBuilderHost(QWidget):
                     for cue in self.cues
                 ]
                 state["narration_cues_configured"] = False
-                save_project(self.project_root, self.project)
+                self._save_active_project()
         except (OSError, ValueError) as exc:
             self.manifest_status.setText(f"Manifest load failed: {exc}")
             if show_errors:
@@ -1066,7 +1196,7 @@ class CBuilderHost(QWidget):
                 "narration_cues_configured",
             ):
                 state.pop(key, None)
-            save_project(self.project_root, self.project)
+            self._save_active_project()
 
     def _import_transcript(self) -> None:
         filename, _ = QFileDialog.getOpenFileName(
@@ -1223,14 +1353,16 @@ class CBuilderHost(QWidget):
                 supporting_placements=supporting_placements,
                 narration_sections=self.narration_sections or None,
             )
+            self.project["timeline"] = timeline.to_dict()
+            self._save_active_project()
             self.cues = cues
             self._refresh_cues()
             self._refresh_timeline()
             filled = sum(1 for item in plan if item.get("asset_id"))
             self.plan_status.setText(
-                f"Timeline saved: {filled}/{len(plan)} visual slots filled, "
+                f"Scene composition saved: {filled}/{len(plan)} visual slots filled, "
                 f"{len(supporting_placements)} supporting inserts, "
-                f"{len(timeline.clips)} total clips, {timeline.duration:.2f}s duration."
+                f"{len(timeline.clips)} scenes, {timeline.duration:.2f}s duration."
             )
             self.tabs.setCurrentWidget(self.timeline_tab)
         except (OSError, ValueError) as exc:
@@ -1264,95 +1396,222 @@ class CBuilderHost(QWidget):
             self.project["timeline"] = timeline.to_dict()
             state = self.project.setdefault("metadata", {}).setdefault("c_builder", {})
             state["preferences"] = preferences.to_dict()
-            save_project(self.project_root, self.project)
+            self._save_active_project()
             self.preferences = preferences
             self._refresh_timeline()
-            self.plan_status.setText("C Builder style settings saved to the project timeline metadata.")
+            self.plan_status.setText("C Builder style settings saved to project composition metadata.")
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Typography & Scenes", str(exc))
 
     def _refresh_timeline(self) -> None:
         if not self.project:
+            self.keyframe_table.setRowCount(0)
             return
+        selected_id = self._selected_clip_id()
         timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
-        track_names = {track.track_id: track.name for track in timeline.tracks}
-        self.timeline_table.setRowCount(len(timeline.clips))
-        for row, clip in enumerate(sorted(timeline.clips, key=lambda item: (item.start, item.track_id))):
-            values = [clip.clip_id, track_names.get(clip.track_id, clip.track_id), clip.kind,
-                      f"{clip.start:.3f}", f"{clip.duration:.3f}", clip.label]
+        asset_names = {
+            item.get("asset_id"): item.get("filename") or item.get("path") or item.get("asset_id")
+            for item in self.project.get("assets", []) if isinstance(item, dict)
+        }
+        ordered = sorted(timeline.clips, key=lambda item: (item.start, item.track_id))
+        self.timeline_table.setRowCount(len(ordered))
+        selected_row = -1
+        for row, clip in enumerate(ordered):
+            values = [str(row + 1), str(asset_names.get(clip.asset_id, clip.asset_id)), clip.kind, f"{clip.duration:.2f}s", clip.label]
             for column, value in enumerate(values):
                 cell = QTableWidgetItem(str(value))
                 if column == 0:
                     cell.setData(Qt.ItemDataRole.UserRole, clip.clip_id)
                 self.timeline_table.setItem(row, column, cell)
+            if selected_id and clip.clip_id == selected_id:
+                selected_row = row
         self.clip_track.clear()
         for track in timeline.tracks:
             self.clip_track.addItem(track.name, track.track_id)
         self.timeline_status.setText(
-            f"{len(timeline.tracks)} tracks · {len(timeline.clips)} clips · {timeline.duration:.2f}s"
+            f"{len(timeline.clips)} scenes · {timeline.duration:.2f}s composition"
         )
+        if selected_row >= 0:
+            self.timeline_table.selectRow(selected_row)
         self._load_clip_inspector()
-
     def _load_clip_inspector(self) -> None:
         if not self.project:
+            self._refresh_keyframes(None)
             return
         clip_id = self._selected_clip_id()
         if not clip_id:
+            self._refresh_keyframes(None)
             return
         try:
             timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
             clip = next(item for item in timeline.clips if item.clip_id == clip_id)
         except (ValueError, StopIteration):
+            self._refresh_keyframes(None)
             return
         index = self.clip_track.findData(clip.track_id)
         if index >= 0:
             self.clip_track.setCurrentIndex(index)
+        self.clip_duration.setValue(max(0.1, clip.duration))
         self.clip_source_in.setValue(clip.source_in)
         self.clip_speed.setValue(clip.playback_rate)
         self.clip_volume.setValue(clip.volume)
         self.clip_opacity.setValue(clip.opacity)
-
+        self._refresh_keyframes(clip)
     def _apply_clip_properties(self) -> None:
         track_id = self.clip_track.currentData()
         source_in = self.clip_source_in.value()
         speed = self.clip_speed.value()
         volume = self.clip_volume.value()
         opacity = self.clip_opacity.value()
+        duration = self.clip_duration.value()
 
         def apply(timeline, ident):
             clip = next(item for item in timeline.clips if item.clip_id == ident)
             if track_id:
                 clip.track_id = str(track_id)
+            clip.duration = duration
             clip.source_in = source_in
             clip.playback_rate = speed
             clip.volume = volume
             clip.opacity = opacity
-            timeline.validate()
 
         self._edit_clip(apply)
 
-    def _add_track(self) -> None:
+    def _move_scene_up(self) -> None:
+        self._move_scene(-1)
+
+    def _move_scene_down(self) -> None:
+        self._move_scene(1)
+
+    def _move_scene(self, direction: int) -> None:
         if not self.project or not self.project_root:
-            QMessageBox.information(self, "Timeline", "Open a project first.")
+            QMessageBox.information(self, "Scenes", "Open a HyperFame project first.")
             return
-        name, accepted = QInputDialog.getText(self, "Add Track", "Track name:")
-        if not accepted or not name.strip():
+        clip_id = self._selected_clip_id()
+        if not clip_id:
+            QMessageBox.information(self, "Scenes", "Select a scene first.")
             return
         try:
             timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
-            kind, kind_ok = QInputDialog.getItem(
-                self, "Track Type", "Choose track type:",
-                ["video", "image", "audio", "text", "overlay"], 0, False
-            )
-            if not kind_ok:
+            selected = next(clip for clip in timeline.clips if clip.clip_id == clip_id)
+            starts = sorted({round(clip.start, 6) for clip in timeline.clips})
+            current = round(selected.start, 6)
+            index = starts.index(current)
+            target_index = index + direction
+            if target_index < 0 or target_index >= len(starts):
                 return
-            add_track(timeline, name.strip(), kind=kind)
+            target = starts[target_index]
+            selected_group = [clip for clip in timeline.clips if abs(clip.start - current) < 0.000001]
+            target_group = [clip for clip in timeline.clips if abs(clip.start - target) < 0.000001]
+            for clip in selected_group:
+                clip.start = target
+            for clip in target_group:
+                clip.start = current
+            timeline.duration = max((clip.end for clip in timeline.clips), default=0.0)
+            timeline.validate()
             self.project["timeline"] = timeline.to_dict()
-            save_project(self.project_root, self.project)
+            self._save_active_project()
             self._refresh_timeline()
-        except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "Timeline", str(exc))
+            for row in range(self.timeline_table.rowCount()):
+                item = self.timeline_table.item(row, 0)
+                if item and item.data(Qt.ItemDataRole.UserRole) == clip_id:
+                    self.timeline_table.selectRow(row)
+                    break
+        except (StopIteration, ValueError) as exc:
+            QMessageBox.warning(self, "Scenes", str(exc))
+    def _refresh_keyframes(self, clip=None) -> None:
+        if clip is None and self.project:
+            clip_id = self._selected_clip_id()
+            if clip_id:
+                try:
+                    timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
+                    clip = next(item for item in timeline.clips if item.clip_id == clip_id)
+                except (ValueError, StopIteration):
+                    clip = None
+        if clip is None:
+            self.keyframe_table.setRowCount(0)
+            self.keyframe_status.setText("Select a scene to edit its keyframes.")
+            return
+        try:
+            frames = normalize_keyframes((clip.properties or {}).get("keyframes", []))
+        except ValueError as exc:
+            frames = []
+            self.keyframe_status.setText(f"Invalid keyframe data: {exc}")
+        self.motion_time.setMaximum(max(0.0, clip.duration))
+        self.motion_time.setValue(min(self.motion_time.value(), max(0.0, clip.duration)))
+        self.keyframe_table.setRowCount(len(frames))
+        for row, frame in enumerate(frames):
+            values = [f"{frame['time']:.3f}s", frame["property"], f"{frame['value']:.4f}", frame["interpolation"]]
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, row)
+                self.keyframe_table.setItem(row, column, item)
+        self.keyframe_status.setText(f"{clip.label or clip.clip_id} · {len(frames)} keyframes")
 
+    def _select_scene_by_id(self, clip_id: str) -> None:
+        for row in range(self.timeline_table.rowCount()):
+            item = self.timeline_table.item(row, 0)
+            if item and item.data(Qt.ItemDataRole.UserRole) == clip_id:
+                self.timeline_table.selectRow(row)
+                return
+
+    def _add_keyframe(self) -> None:
+        clip_id = self._selected_clip_id()
+        if not self.project or not self.project_root or not clip_id:
+            QMessageBox.information(self, "Keyframes", "Select a scene in the Scenes tab first.")
+            return
+        try:
+            timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
+            clip = next(item for item in timeline.clips if item.clip_id == clip_id)
+            properties = dict(clip.properties or {})
+            frames = normalize_keyframes(properties.get("keyframes", []))
+            property_name = self.motion_property.currentText()
+            key_time = min(max(0.0, self.motion_time.value()), max(0.0, clip.duration))
+            frame = {
+                "time": round(key_time, 6),
+                "property": property_name,
+                "value": float(self.motion_value.value()),
+                "interpolation": self.motion_interpolation.currentText(),
+            }
+            existing = next((
+                index for index, item in enumerate(frames)
+                if item["property"] == property_name and abs(item["time"] - key_time) < 0.0005
+            ), None)
+            if existing is None:
+                frames.append(frame)
+            else:
+                frames[existing] = frame
+            properties["keyframes"] = normalize_keyframes(frames)
+            clip.properties = properties
+            self.project["timeline"] = timeline.to_dict()
+            self._save_active_project()
+            self._refresh_timeline()
+            self._select_scene_by_id(clip_id)
+        except (StopIteration, ValueError) as exc:
+            QMessageBox.warning(self, "Keyframes", str(exc))
+
+    def _delete_keyframe(self) -> None:
+        clip_id = self._selected_clip_id()
+        row = self.keyframe_table.currentRow()
+        if not self.project or not self.project_root or not clip_id or row < 0:
+            return
+        try:
+            timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
+            clip = next(item for item in timeline.clips if item.clip_id == clip_id)
+            properties = dict(clip.properties or {})
+            frames = normalize_keyframes(properties.get("keyframes", []))
+            if row >= len(frames):
+                return
+            frames.pop(row)
+            properties["keyframes"] = frames
+            clip.properties = properties
+            self.project["timeline"] = timeline.to_dict()
+            self._save_active_project()
+            self._refresh_timeline()
+            self._select_scene_by_id(clip_id)
+        except (StopIteration, ValueError) as exc:
+            QMessageBox.warning(self, "Keyframes", str(exc))
     def _selected_clip_id(self) -> str | None:
         row = self.timeline_table.currentRow()
         item = self.timeline_table.item(row, 0) if row >= 0 else None
@@ -1364,31 +1623,18 @@ class CBuilderHost(QWidget):
             return
         clip_id = self._selected_clip_id()
         if not clip_id:
-            QMessageBox.information(self, "Timeline", "Select a clip first.")
+            QMessageBox.information(self, "Scenes", "Select a scene first.")
             return
         try:
             timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
             operation(timeline, clip_id)
+            timeline.duration = max((clip.end for clip in timeline.clips), default=0.0)
+            timeline.validate()
             self.project["timeline"] = timeline.to_dict()
-            save_project(self.project_root, self.project)
+            self._save_active_project()
             self._refresh_timeline()
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "Timeline", str(exc))
-
-    def _move_clip(self) -> None:
-        value, ok = QInputDialog.getDouble(self, "Move Clip", "New start time (seconds):", 0, 0, 86400, 3)
-        if ok:
-            self._edit_clip(lambda timeline, ident: move_clip(timeline, ident, start=value))
-
-    def _trim_clip(self) -> None:
-        value, ok = QInputDialog.getDouble(self, "Trim Clip", "New duration (seconds):", 4, 0.001, 86400, 3)
-        if ok:
-            self._edit_clip(lambda timeline, ident: trim_clip(timeline, ident, duration=value))
-
-    def _split_clip(self) -> None:
-        value, ok = QInputDialog.getDouble(self, "Split Clip", "Absolute timeline time (seconds):", 2, 0, 86400, 3)
-        if ok:
-            self._edit_clip(lambda timeline, ident: split_clip(timeline, ident, value))
+            QMessageBox.warning(self, "Scenes", str(exc))
 
     def _remove_clip(self) -> None:
         self._edit_clip(lambda timeline, ident: remove_clip(timeline, ident))
@@ -1400,7 +1646,7 @@ class CBuilderHost(QWidget):
         try:
             preferences = self._preferences()
             self.project.setdefault("metadata", {}).setdefault("c_builder", {})["preferences"] = preferences.to_dict()
-            save_project(self.project_root, self.project)
+            self._save_active_project()
             self.plan_status.setText("Project saved.")
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "C Builder", str(exc))
