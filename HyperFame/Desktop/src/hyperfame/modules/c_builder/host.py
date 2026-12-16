@@ -26,7 +26,7 @@ from hyperfame.core.timeline import TimelineClip, TimelineDocument
 from hyperfame.core.transcript import TranscriptCue
 from hyperfame.core.timeline_ops import add_clip, add_track, remove_clip
 from hyperfame.core.timeline_json import (
-    APPROVAL_LABELS, apply_timeline_payload, build_timeline_payload,
+    apply_timeline_payload, build_timeline_payload,
     create_empty_timeline_payload, load_timeline_json, planner_state,
     save_planner_state, validate_project_timeline, write_timeline_json,
 )
@@ -935,6 +935,12 @@ class CBuilderHost(QWidget):
         if not self.project or not self.project_root:
             QMessageBox.information(self, "Timeline Planner", "Open a HyperFame project first.")
             return
+        if self.scan_worker and self.scan_worker.isRunning():
+            QMessageBox.information(
+                self, "Timeline Planner",
+                "Wait for the media inventory scan to finish before importing a timeline."
+            )
+            return
         filename, _ = QFileDialog.getOpenFileName(
             self, "Import HyperFame Timeline JSON", str(self.project_root),
             "HyperFame Timeline JSON (*.json)"
@@ -1335,6 +1341,20 @@ class CBuilderHost(QWidget):
             self.project_status.setText(
                 f"Project: {self.project.get('title', self.project_root.name)} — {len(assets)} library assets found."
             )
+            # Persist the complete scanned inventory so JSON timelines can resolve
+            # stable asset IDs even before an asset has been placed on a scene.
+            inventory = {
+                str(row.get("asset_id")): row
+                for row in self.project.get("assets", [])
+                if isinstance(row, dict) and row.get("asset_id")
+            }
+            for asset in assets:
+                inventory[asset.asset_id] = asset.to_dict()
+            self.project["assets"] = list(inventory.values())
+            try:
+                self._save_active_project()
+            except (OSError, ValueError) as exc:
+                self.media_status.setText(f"Inventory scanned but could not be saved: {exc}")
 
     def _scan_failed(self, message: str, generation: int | None = None) -> None:
         if generation is not None and generation != self._scan_generation:
