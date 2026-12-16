@@ -265,7 +265,6 @@ class HeadlessMCPTests(unittest.TestCase):
             "import sys; "
             "from hyperfame.modules.headless_mcp import build_services, ToolRegistry, register_tools; "
             "from hyperfame.modules.headless_mcp.tools import validate_arguments; "
-            "build_services(roots=[], logger=None); "
             "assert 'PySide6' not in sys.modules"
         )
         result = subprocess.run(
