@@ -21,6 +21,10 @@ from .service import (
     CreativeAssetError,
     add_builtin_sound_to_timeline,
     add_font_to_project,
+    add_user_font_to_project,
+    apply_font_to_text_clips,
+    import_user_font_to_library,
+    list_user_fonts,
     add_mine_sound_to_timeline,
     add_overlay_to_timeline,
     add_text_preset_to_project,
@@ -114,9 +118,15 @@ class CreativeAssetsPanel(QWidget):
         layout = QVBoxLayout(page)
         self.font_list = QListWidget()
         layout.addWidget(self.font_list, 1)
-        self.font_add_button = QPushButton("Add Font Family to Project")
+        self.font_add_button = QPushButton("Add Selected Font to Project")
+        self.font_import_button = QPushButton("Import Custom TTF/OTF")
+        self.font_apply_button = QPushButton("Apply to Selected Text Clip")
         self.font_add_button.clicked.connect(self._add_selected_font)
-        layout.addLayout(self._button_row(self.font_add_button))
+        self.font_import_button.clicked.connect(self._import_user_font)
+        self.font_apply_button.clicked.connect(self._apply_font_to_text_clip)
+        layout.addLayout(self._button_row(
+            self.font_add_button, self.font_import_button, self.font_apply_button,
+        ))
         return page
 
     def _build_text_tab(self):
@@ -320,8 +330,12 @@ class CreativeAssetsPanel(QWidget):
 
         self.font_list.clear()
         for font in self.catalogue["fonts"]:
-            item = QListWidgetItem(f'{font["family"]}  •  {len(font["files"])} font files')
-            item.setData(Qt.ItemDataRole.UserRole, font["family"])
+            item = QListWidgetItem(f'{font["family"]}  •  {len(font["files"])} bundled files')
+            item.setData(Qt.ItemDataRole.UserRole, ("bundled", font["family"]))
+            self.font_list.addItem(item)
+        for font in list_user_fonts():
+            item = QListWidgetItem(f'Mine: {font["family"]}  •  local-only / not GPU-portable')
+            item.setData(Qt.ItemDataRole.UserRole, ("user", font["id"]))
             self.font_list.addItem(item)
 
         self.text_preset_list.clear()
@@ -483,17 +497,70 @@ class CreativeAssetsPanel(QWidget):
             self._show_error(str(exc))
 
     def _add_selected_font(self):
-        family = self._selected_item_data(self.font_list)
-        if not family:
+        selected = self._selected_item_data(self.font_list)
+        if not selected:
             return
         try:
-            asset_ids = add_font_to_project(self.project_context, family)
+            kind, value = selected
+            if kind == "user":
+                asset_ids = [add_user_font_to_project(self.project_context, value)]
+                family = next(item["family"] for item in list_user_fonts() if item["id"] == value)
+                gpu_note = " This font is local-only; GPU export will reject it explicitly."
+            else:
+                family = value
+                asset_ids = add_font_to_project(self.project_context, family)
+                gpu_note = " Script fallback fonts and their license notices were included."
             assets = self.project_context.document.get("assets", [])
             for asset_id in asset_ids:
                 asset = next((item for item in assets if item.get("asset_id") == asset_id), None)
                 if asset:
                     QFontDatabase.addApplicationFont(asset.get("path", ""))
-            self._show_success(f"Installed {family} into this project with its license notice.")
+            self._show_success(f"Installed {family} into this project.{gpu_note}")
+        except Exception as exc:
+            self._show_error(str(exc))
+
+    def _import_user_font(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Import a Custom Font", "", "Font files (*.ttf *.otf)"
+        )
+        if not path:
+            return
+        try:
+            font_id = QFontDatabase.addApplicationFont(path)
+            families = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
+            family = families[0] if families else ""
+            if not family:
+                family, accepted = QInputDialog.getText(self, "Font Family Name", "Enter the font family name:")
+                if not accepted or not family.strip():
+                    return
+            license_note, accepted = QInputDialog.getText(
+                self, "Font License Note", "License / provenance note (leave blank if unknown):"
+            )
+            if not accepted:
+                return
+            record = import_user_font_to_library(path, family, license_note)
+            self._populate_lists()
+            self._show_success(
+                f'Imported {record["family"]} to Mine for local use. GPU export will reject unsupported custom fonts.'
+            )
+        except Exception as exc:
+            self._show_error(str(exc))
+
+    def _apply_font_to_text_clip(self):
+        selected = self._selected_item_data(self.font_list)
+        clip_id = self.caption_clip_source.currentData()
+        if not selected or not clip_id:
+            self._show_error("Select a font and a text clip in the Captions tab.")
+            return
+        try:
+            kind, value = selected
+            if kind == "user":
+                family = next(item["family"] for item in list_user_fonts() if item["id"] == value)
+            else:
+                family = value
+            applied = apply_font_to_text_clips(self.project_context, family, [clip_id])
+            note = " Local-only font: GPU rendering is explicitly unsupported." if kind == "user" else ""
+            self._show_success(f"Applied {family} to {len(applied)} text clip.{note}")
         except Exception as exc:
             self._show_error(str(exc))
 
