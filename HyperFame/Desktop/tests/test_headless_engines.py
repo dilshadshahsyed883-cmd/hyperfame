@@ -688,7 +688,7 @@ def test_remaining_hyperframes_narration_gpu_and_powershell_dispatch_paths(monke
 
     assert service.dispatch("gpu_zip_status", {"path": path}, services)["state"] == "idle"
     assert service.dispatch("gpu_zip_cancel", {"path": path}, services)["state"] == "idle"
-    assert service.dispatch("powershell_execute", {"command": "Get-Date"}, services)["tool"] == "_powershell_execute"
+    assert service.dispatch("powershell_execute", {"command": "Get-Date", "confirm": True}, services)["tool"] == "_powershell_execute"
     assert service.dispatch("powershell_status", {"jobId": "powershell-1"}, services)["state"] == "running"
     assert service.dispatch("powershell_stop", {"jobId": "powershell-1"}, services)["state"] == "cancelled"
 

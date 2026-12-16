@@ -11,7 +11,7 @@ This module is an adapter layer, not another editing or rendering engine.
 - HyperFrames operations use the existing HyperFramesAdapter, project_sync and render_config modules. The official HyperFrames CLI owns composition validation, browser preview and video rendering.
 - Narration uses the shared core transcript parser, existing Groq transcription engine and DPAPI-backed Groq key storage.
 - GPU ZIP preparation reuses the existing gpu_worker.bundle.prepare_project_bundle and gpu_worker.adapter.build_concat_manifest. The pinned original Scene Builder project_bundle pack/restore implementation remains the archive authority.
-- PowerShell execution uses the existing PowerShell MCP executable discovery and audit log. The host's existing MCP approval policy and the current Windows user's OS permissions remain in force.
+- PowerShell execution uses the existing PowerShell MCP executable discovery and audit log. Each command requires explicit `confirm:true`; an injected host authorization callback is also honored. Execution remains limited to the current Windows user's OS permissions.
 - Native export and native preview tools proxy to the pinned original Scene Builder `concat-mcp headless` process. The provider uses the existing C Builder Concat bridge to stage the current HyperFame timeline as a native `concat.json`; the original Concat API, concat-host, concat-export and concat-render crates perform all pixel rendering. No Python renderer or second editing engine is introduced.
 - Asynchronous jobs are owned by this MCP process. Job IDs are not adopted from or applied to unrelated processes.
 
@@ -80,9 +80,9 @@ The original packer remains synchronous and unchanged, but it runs in a separate
 2. powershell_status
 3. powershell_stop
 
-The command is launched asynchronously using the executable discovered by the existing PowerShell MCP module. The existing audit logger records the tool, command length and timeout; command text is not copied into the audit entry. Status returns output and exit state. Stop terminates the process tree created for that job.
+The command is launched asynchronously using the executable discovered by the existing PowerShell MCP module. Every execution requires `confirm:true` and invokes the optional shared `authorize`/`authorize_tool` callback when the host supplies one. The existing audit logger records the tool, command length and timeout; command text is not copied into the audit entry. Status returns output and exit state. Stop terminates the process tree created for that job.
 
-These tools execute with the current user's OS permissions. They must remain covered by the central MCP host's existing approval/prompt policy; this module does not create another PowerShell MCP server or bypass host authorization. They require the existing PowerShell MCP optional dependencies (requirements/powershell-mcp.txt) and an installed PowerShell executable.
+These tools execute with the current user's OS permissions and do not create another PowerShell MCP server. They require the existing PowerShell MCP optional dependencies (requirements/powershell-mcp.txt) and an installed PowerShell executable.
 
 ### Native export and preview — 11
 

@@ -206,6 +206,8 @@ def _preview_status_verified(result: dict[str, Any]) -> dict[str, Any]:
 
 
 def _powershell_execute(args: dict[str, Any], services: Any, runtime: _Runtime) -> dict[str, Any]:
+    if args.get("confirm") is not True:
+        raise PermissionError("powershell_execute requires explicit confirm:true.")
     _authorize(services, "powershell_execute", args)
     command = str(args.get("command") or "")
     if not command.strip():
