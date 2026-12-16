@@ -179,10 +179,17 @@ def _overlay_track(timeline: TimelineDocument, requested: str | None = None) -> 
     return track
 
 
-def _commit(context, root: Path, document: dict[str, Any], timeline: TimelineDocument | None = None) -> None:
+def _commit(
+    context, root: Path, document: dict[str, Any],
+    timeline: TimelineDocument | None = None,
+    label: str = "Creative Assets Change",
+) -> None:
     if timeline is not None:
         document["timeline"] = timeline.to_dict()
-    context.replace_document(document, persist=True)
+    if hasattr(context, "replace_document_undoable"):
+        context.replace_document_undoable(document, label)
+    else:
+        context.replace_document(document, persist=True)
 
 
 def _builtin_sound_bytes(sound: dict[str, Any]) -> bytes:
@@ -297,7 +304,7 @@ def add_builtin_sound_to_timeline(
     )
     timeline.clips.append(clip)
     timeline.duration = max(timeline.duration, clip.end)
-    _commit(context, root, document, timeline)
+    _commit(context, root, document, timeline, "Add Built-in Sound Effect")
     return clip.clip_id
 
 
@@ -393,7 +400,7 @@ def add_mine_sound_to_timeline(
     )
     timeline.clips.append(clip)
     timeline.duration = max(timeline.duration, clip.end)
-    _commit(context, root, document, timeline)
+    _commit(context, root, document, timeline, "Add Mine Sound Effect")
     return clip.clip_id
 
 
@@ -440,7 +447,7 @@ def add_overlay_to_timeline(
     )
     timeline.clips.append(clip)
     timeline.duration = max(timeline.duration, clip.end)
-    _commit(context, root, document, timeline)
+    _commit(context, root, document, timeline, "Add PNG Overlay")
     return clip.clip_id
 
 
@@ -500,7 +507,7 @@ def add_font_to_project(context, family: str) -> list[str]:
         }
 
     creative["font_fallback_stack"] = list(catalogue["font_fallback_families"])
-    _commit(context, root, document)
+    _commit(context, root, document, label="Install Bundled Fonts and Script Fallbacks")
     return all_asset_ids
 
 
@@ -593,7 +600,7 @@ def add_user_font_to_project(context, font_id: str) -> str:
         "asset_ids": [asset_id], "files": [target.name],
         "license": font["license"], "gpu_portable": False, "role": "user-installed",
     }
-    _commit(context, root, document)
+    _commit(context, root, document, label="Install User Font")
     return asset_id
 
 
@@ -626,7 +633,7 @@ def apply_font_to_text_clips(context, family: str, clip_ids: list[str]) -> list[
         applied.append(clip.clip_id)
     if set(applied) != wanted:
         raise CreativeAssetError("Some selected IDs are not text clips.")
-    _commit(context, root, document, timeline)
+    _commit(context, root, document, timeline, "Apply Font to Text Clips")
     return applied
 
 
@@ -650,7 +657,7 @@ def add_text_preset_to_project(context, preset_id: str) -> str:
         "name": preset["name"], "path": relative,
         "source_path": preset["source_path"], "license": "AGPL-3.0-or-later",
     }
-    _commit(context, root, document)
+    _commit(context, root, document, label="Import Text Preset")
     return relative
 
 
@@ -780,7 +787,7 @@ def apply_color_grading_recipe(
         raise CreativeAssetError("Some selected clips are not eligible image/video targets: " + ", ".join(sorted(missing)))
     if not applied:
         raise CreativeAssetError("No eligible image or video clips were selected.")
-    _commit(context, root, document, timeline)
+    _commit(context, root, document, timeline, "Apply Color Grading")
     return applied
 
 
@@ -834,7 +841,7 @@ def clear_color_grading(context, clip_ids: list[str] | None = None) -> list[str]
         cleared.append(clip.clip_id)
     if not cleared:
         return []
-    _commit(context, root, document, timeline)
+    _commit(context, root, document, timeline, "Clear Color Grading")
     return cleared
 
 
