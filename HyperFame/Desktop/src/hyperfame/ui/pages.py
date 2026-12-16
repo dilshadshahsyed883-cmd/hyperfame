@@ -800,6 +800,106 @@ def build_render_page() -> QWidget:
     return page
 
 
+def _build_groq_settings_panel(parent: QWidget) -> Panel:
+    """Expose Groq credentials in General even if the optional AI Studio panel is unavailable."""
+    panel = Panel()
+    panel.layout_box.addWidget(SectionHeading(
+        "Groq API",
+        "API key used by transcription and AI Video Studio services.",
+    ))
+
+    key_row = QHBoxLayout()
+    key_input = QLineEdit()
+    key_input.setEchoMode(QLineEdit.EchoMode.Password)
+    key_input.setPlaceholderText("gsk_... · enter a key to save or replace")
+    key_row.addWidget(key_input, 1)
+
+    show_key = QCheckBox("Show")
+    show_key.toggled.connect(
+        lambda checked: key_input.setEchoMode(
+            QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password
+        )
+    )
+    key_row.addWidget(show_key)
+
+    save_button = QPushButton("Save API Key")
+    save_button.setObjectName("PrimaryButton")
+    key_row.addWidget(save_button)
+    remove_button = QPushButton("Remove")
+    key_row.addWidget(remove_button)
+    panel.layout_box.addLayout(key_row)
+
+    status = QLabel()
+    status.setObjectName("Muted")
+    status.setWordWrap(True)
+    panel.layout_box.addWidget(status)
+
+    try:
+        from hyperfame.modules.ai_video_studio.services.secure_settings import (
+            load_groq_key,
+            save_groq_key,
+        )
+        has_saved_key = bool(load_groq_key())
+    except Exception as exc:
+        status.setText(
+            f"Secure Groq key storage is unavailable: {type(exc).__name__}: {exc}"
+        )
+        key_input.setEnabled(False)
+        show_key.setEnabled(False)
+        save_button.setEnabled(False)
+        remove_button.setEnabled(False)
+        return panel
+
+    status.setText(
+        "A Groq API key is saved securely on this Windows account."
+        if has_saved_key else "No Groq API key is saved."
+    )
+    remove_button.setEnabled(has_saved_key)
+
+    def save_key() -> None:
+        nonlocal has_saved_key
+        value = key_input.text().strip()
+        if not value:
+            QMessageBox.warning(
+                parent, "API key required",
+                "Enter your Groq API key before saving.",
+            )
+            return
+        try:
+            save_groq_key(value)
+            has_saved_key = True
+            key_input.clear()
+            status.setText("Groq API key saved securely with Windows DPAPI.")
+            remove_button.setEnabled(True)
+        except Exception as exc:
+            QMessageBox.critical(parent, "Could not save Groq key", str(exc))
+
+    def remove_key() -> None:
+        nonlocal has_saved_key
+        if not has_saved_key:
+            return
+        answer = QMessageBox.question(
+            parent, "Remove Groq key",
+            "Remove the saved Groq API key from this computer?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        try:
+            save_groq_key("")
+            has_saved_key = False
+            key_input.clear()
+            status.setText("No Groq API key is saved.")
+            remove_button.setEnabled(False)
+        except Exception as exc:
+            QMessageBox.critical(parent, "Could not remove Groq key", str(exc))
+
+    save_button.clicked.connect(save_key)
+    remove_button.clicked.connect(remove_key)
+    return panel
+
+
 def build_settings_page(automation_panel=None, ai_settings_panel=None, hyperframes_settings_panel=None) -> QWidget:
     """Show all application settings in General and automation settings separately."""
     page, layout = _root()
@@ -834,6 +934,11 @@ def build_settings_page(automation_panel=None, ai_settings_panel=None, hyperfram
         general_layout.addWidget(ai_settings_panel)
     else:
         general_layout.addWidget(muted("AI Video Studio settings are unavailable because the module did not load."))
+
+    # Keep Groq configuration visible when the optional AI Studio settings panel is unavailable.
+    # The integrated AI Studio panel already contains Groq controls when it loads successfully.
+    if ai_settings_panel is None or ai_settings_panel.findChild(QLineEdit) is None:
+        general_layout.addWidget(_build_groq_settings_panel(page))
 
     general_layout.addWidget(SectionHeading(
         "HyperFrames",
