@@ -158,7 +158,7 @@ This branch update records implementation and automated checks, not production r
 - Script markers such as `[[CLIP_INSERT:S1C2;GAP_MS=1000]]` attach a supporting-clip ID and an audio gap to the preceding narration section.
 - Section generation supports bounded parallelism, per-section progress, cancellation, and atomic manifest updates.
 - FFmpeg assembles the original MP3 section streams and generated silence with audio stream copy into the existing `Narration/narration.mp3` output path.
-- Groq transcription runs sequentially per section, saves timestamped section JSON, and rebuilds `Analysis/transcript.json` using measured MP3 timeline offsets. Valid existing section transcripts are reused; missing/failed ones are retried when the transcription stage is run again.
+- Groq transcription runs sequentially per section, saves timestamped section JSON, and rebuilds `Analysis/transcript.json` using measured MP3 timeline offsets. A background recovery entry point retries only missing/failed transcripts while preserving audio and valid transcripts; a dedicated Retry Transcripts button is not yet connected to the Production Queue UI.
 - The current unified Production Queue continues to monitor the parent production job and receives section-level progress through the existing worker signals.
 - Runtime settings can be supplied in the legacy project configuration under `narration_settings`: `rate`, `pitch`, `volume`, `default_gap_ms`, and `parallel_sections`. Defaults are 0, 0, 0, 1000 ms, and 3 sections.
 - This is a source integration update. No Windows GUI acceptance or live Edge TTS/Groq/FFmpeg run is claimed here.
