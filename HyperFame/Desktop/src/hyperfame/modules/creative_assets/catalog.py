@@ -486,5 +486,6 @@ def build_asset_manifest() -> dict[str, Any]:
         "font_aliases": catalogue["font_aliases"],
         "default_font_family": catalogue["default_font_family"],
         "font_fallback_families": catalogue["font_fallback_families"],
+        "color_grading_presets": catalogue["color_grading_presets"],
         "records": records,
     }
