@@ -58,11 +58,14 @@ filename is historical; its remote branch verification must target `main`.
    CSRF, owner-scoped HyperFame Studio and Uploader, relevant GPU receiver tokens,
    Drive access, and controlled Salad render -> verified MP4 -> staging test.
    Real YouTube publication requires explicit separate approval.
-7. Back up existing Nginx and certificate configuration; make only the
-   isolated new HyperFame virtual-host change, validate `nginx -t`, HTTPS
-   DNS and `app.scenebuilder.online` availability. On failure revert only
-   HyperFame route/release. Keep Scene worker, LUTs, other VPS services,
-   existing OAuth and canonical Drive Bridge untouched.
+7. Re-audit the existing HyperFame Nginx site and TLS certificate for
+   `hyperfame.scenebuilder.online`. After loopback staging, use the guarded
+   existing-site adoption script with the exact SHA-256 reported by its
+   read-only audit. Validate `nginx -t`, HTTPS health, login/anonymous denial
+   and unchanged `app.scenebuilder.online`; roll back only the HyperFame route
+   if any check fails. Do not create a duplicate vhost or replace an unknown
+   configuration. Keep Scene worker, LUTs, other VPS services, existing OAuth
+   and canonical Drive Bridge untouched.
 
 Historical Scene SSO blockers in `docs/FINAL_INTEGRATION_BLOCKERS_20261118.md`
 apply to the superseded SSO design, not to this standalone admin branch.
