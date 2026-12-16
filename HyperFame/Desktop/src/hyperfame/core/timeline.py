@@ -31,7 +31,7 @@ class TimelineTrack:
     order: int = 0
 
     def validate(self) -> None:
-        if self.kind not in {"video", "image", "audio", "text", "overlay"}:
+        if self.kind not in {"video", "image", "audio", "text", "overlay", "layer"}:
             raise TimelineError(f"Unsupported track kind: {self.kind}")
 
 
