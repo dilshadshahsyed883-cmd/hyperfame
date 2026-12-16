@@ -179,6 +179,21 @@ def _font_catalogue(root: Path) -> tuple[list[dict[str, Any]], dict[str, str], s
     return rows, aliases, default_family
 
 
+def _font_fallback_families(root: Path, default_family: str) -> list[str]:
+    source = root / "cloud_render/scenebuilder/hybrid/font_layout.py"
+    if not source.is_file():
+        raise AssetSourceUnavailable("The upstream script-fallback font layout is missing.")
+    text = source.read_text(encoding="utf-8")
+    match = re.search(r"SCRIPT_FAMILIES\s*=\s*\((.*?)\)", text, re.S)
+    if not match:
+        raise AssetSourceUnavailable("The upstream script-fallback family list is malformed.")
+    script_families = re.findall(r'"([^"]+)"', match.group(1))
+    if len(script_families) != 6:
+        raise AssetSourceUnavailable("Expected six upstream Noto script fallback families.")
+    ordered = ["Inter", default_family, *script_families]
+    return list(dict.fromkeys(ordered))
+
+
 def _preset_metadata(path: Path) -> dict[str, Any]:
     raw = path.read_text(encoding="utf-8-sig")
     ident = re.search(r'(?m)^id\s*=\s*"([^"]+)"', raw)
@@ -267,6 +282,7 @@ def build_catalogue() -> dict[str, Any]:
     root = source_root()
     general_text, caption_presets = _text_presets(root)
     fonts, font_aliases, default_font_family = _font_catalogue(root)
+    font_fallback_families = _font_fallback_families(root, default_font_family)
     return {
         "source_repository": SOURCE_REPOSITORY,
         "source_revision": _source_revision(root),
@@ -274,6 +290,7 @@ def build_catalogue() -> dict[str, Any]:
         "fonts": fonts,
         "font_aliases": font_aliases,
         "default_font_family": default_font_family,
+        "font_fallback_families": font_fallback_families,
         "text_presets": general_text,
         "caption_presets": caption_presets,
         "color_looks": _looks(root),
@@ -420,5 +437,6 @@ def build_asset_manifest() -> dict[str, Any]:
         "counts": catalogue["counts"],
         "font_aliases": catalogue["font_aliases"],
         "default_font_family": catalogue["default_font_family"],
+        "font_fallback_families": catalogue["font_fallback_families"],
         "records": records,
     }
