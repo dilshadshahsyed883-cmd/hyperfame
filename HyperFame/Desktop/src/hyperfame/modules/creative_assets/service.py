@@ -325,6 +325,8 @@ def import_user_sound_to_mine(source_file: str | Path) -> dict[str, Any]:
             duration = frames / rate
     except (wave.Error, OSError) as exc:
         raise CreativeAssetError(f"Unable to read WAV metadata: {exc}") from exc
+    if source.stat().st_size > 100 * 1024 * 1024:
+        raise CreativeAssetError("Mine WAV files must be no larger than 100 MB.")
     payload = source.read_bytes()
     digest = _sha256(payload)
     folder = application_data_dir() / "creative-assets" / "mine"
@@ -361,6 +363,22 @@ def list_mine_sounds() -> list[dict[str, Any]]:
             "license": "user-provided; not verified by HyperFame",
         })
     return result
+
+
+def remove_mine_sound(sound_id: str) -> bool:
+    """Remove a global Mine WAV; project-owned copies are deliberately untouched."""
+    sound = next((item for item in list_mine_sounds() if item["id"] == sound_id), None)
+    if sound is None:
+        return False
+    folder = (application_data_dir() / "creative-assets" / "mine").resolve(strict=True)
+    path = Path(sound["path"])
+    if path.is_symlink():
+        raise CreativeAssetError("Symbolic-link Mine entries cannot be removed.")
+    resolved = path.resolve(strict=True)
+    if resolved.parent != folder or resolved.suffix.lower() != ".wav":
+        raise CreativeAssetError("Mine entry path is outside the managed library.")
+    resolved.unlink()
+    return True
 
 
 def add_mine_sound_to_timeline(
