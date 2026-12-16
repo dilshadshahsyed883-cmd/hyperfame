@@ -1385,14 +1385,19 @@ class HeadlessProductionService:
             final = min(360.0, max(-360.0, final))
         else:
             final = min(1.0, max(-1.0, final))
-        end_frame = int(round(last * duration_factor / speed))
+        end_frame = max(1, min(last, int(round(last * duration_factor / speed))))
         if preset_index == 41:
-            end_frame = min(last, int((0.1 * clip.duration / frame) + 0.999999999))
-        end_frame = max(1, min(last, end_frame))
-        end_at = end_frame * frame / clip.duration
+            # Fade-out is an OUT phase: hold the original value until its
+            # requested duration window, then fade to zero at the clip tail.
+            start_frame = max(0, last - end_frame)
+            start_at = start_frame * frame / clip.duration
+            end_at = last * frame / clip.duration
+        else:
+            start_at = 0.0
+            end_at = end_frame * frame / clip.duration
         linear = [0.0, 0.0, 1.0, 1.0]
         ease = [0.42, 0.0, 0.58, 1.0]
-        points = [{"at": 0.0, "value": first, "ease": linear},
+        points = [{"at": start_at, "value": first, "ease": linear},
                   {"at": end_at, "value": final, "ease": ease}]
         if preset_index == 44:
             if end_frame < 2:
