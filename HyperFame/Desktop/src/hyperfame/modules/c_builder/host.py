@@ -196,6 +196,7 @@ class CBuilderHost(QWidget):
             return
         self.project_root = Path(root)
         self.project = document
+        self.project_name.setText(str(document.get("title", self.project_root.name)))
         self.project_status.setText(f"{document.get('title', self.project_root.name)}\\n{self.project_root}")
         self._refresh_timeline()
     def _save_active_project(self) -> None:
@@ -2060,9 +2061,12 @@ class CBuilderHost(QWidget):
             return
         try:
             preferences = self._preferences()
-            self.project.setdefault("metadata", {}).setdefault("c_builder", {})["preferences"] = preferences.to_dict()
+            self.project["title"] = self.project_name.text().strip() or self.project.get("title", "Untitled Project")
+            state = self.project.setdefault("metadata", {}).setdefault("c_builder", {})
+            state["preferences"] = preferences.to_dict()
+            state["output_folder"] = preferences.output_folder.strip() or "exports"
             self._save_active_project()
-            self.plan_status.setText("Project saved.")
+            self.plan_status.setText("Project name, planning settings and output folder saved.")
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "C Builder", str(exc))
 
