@@ -261,7 +261,16 @@ def render_native_project(
     unsupported: list[str] = []
     visual_clips = [
         clip for clip in clips
-        if clip.kind in {"video", "image", "text", "overlay", "layer"}
+        if (
+            clip.kind in {"video", "image", "text"}
+            or (
+                clip.kind in {"overlay", "layer"}
+                and (
+                    clip.properties.get("text") or clip.properties.get("content")
+                    or str(assets.get(clip.asset_id, {}).get("media_type") or "") in {"video", "image"}
+                )
+            )
+        )
         and (clip.clip_id in input_index or clip.properties.get("text") or clip.properties.get("content"))
         and not (tracks.get(clip.track_id) and not tracks[clip.track_id].visible)
     ]
@@ -277,6 +286,9 @@ def render_native_project(
         py = _ff_expr(_key_expression(frames, "position_y", local, _number(props.get("offsetY", props.get("transform", {}).get("y", 0.0)))))
         rotation = _ff_expr(_key_expression(frames, "rotation", local, _number(props.get("rotation", props.get("transform", {}).get("rotation", 0.0)))))
         opacity = _key_expression(frames, "opacity", local, float(clip.opacity))
+        alpha_opacity = _key_expression(
+            frames, "opacity", f"(T-{start:.8f})", float(clip.opacity)
+        )
         transition = str(props.get("transition") or "").lower()
         transition_duration = min(max(0.0, _number(props.get("transition_duration", 0.35))), clip.duration / 2)
         if transition in {"cross-fade", "fade-black"} and transition_duration > 0:
@@ -287,6 +299,7 @@ def render_native_project(
                 f"max(0,min(1,({end:.8f}-t)/{transition_duration:.8f})),1))"
             )
             opacity = f"({opacity})*({fade})"
+            alpha_opacity = f"({alpha_opacity})*(if(lt(T,{start+transition_duration:.8f}),max(0,min(1,(T-{start:.8f})/{transition_duration:.8f})),if(gt(T,{end-transition_duration:.8f}),max(0,min(1,({end:.8f}-T)/{transition_duration:.8f})),1))"
         elif transition in {"push", "wipe"}:
             unsupported.append(f"{clip.label or clip.clip_id}: {transition} rendered as a cut")
 
@@ -304,7 +317,7 @@ def render_native_project(
             text_file = _write_text_file(work, clip.clip_id, str(text_value))
             font_file = str(style.get("fontFile") or style.get("fontfile") or "")
             font_option = f":fontfile='{_filter_path(Path(font_file))}'" if font_file and Path(font_file).is_file() else ""
-            fontsize = max(8, min(300, int(_number(style.get("fontSizePx", style.get("size", props.get("fontSize", 48))), 48)))
+            fontsize = max(8, min(300, int(_number(style.get("fontSizePx", style.get("size", props.get("fontSize", 48))), 48))))
             color = _safe_color(style.get("color", props.get("color")), "white")
             outline = _safe_color(style.get("outlineColor", style.get("outline")), "black")
             x_expr = f"(w-text_w)/2+({px})*text_w"
@@ -350,7 +363,7 @@ def render_native_project(
             f"scale=w='{base_w}*max(0.05,{sx})':h='{base_h}*max(0.05,{sy})':eval=frame,"
             f"rotate=angle='{rotation}*PI/180':ow=rotw(iw):oh=roth(ih):c=none:eval=frame,"
             "format=rgba,"
-            f"geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*max(0,min(1,{_ff_expr(opacity)}))"
+            f"geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*max(0,min(1,{_ff_expr(alpha_opacity)}))"
         )
         blur = max(0.0, min(50.0, _number(props.get("blur", 0))))
         if blur:
