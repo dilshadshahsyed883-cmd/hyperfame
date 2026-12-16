@@ -70,7 +70,7 @@ TOOL_DESCRIPTIONS = {
     "timeline_read": "Read the active native timeline, tracks, clips and media inventory.",
     "clips_select": "Return paged clip IDs filtered by type, track, time or group.",
     "timeline_validate": "Validate native timeline structure and media references.",
-    "batch_edit": "Dry-run or atomically commit revision-bound native editing operations.",
+    "batch_edit": "Dry-run or atomically commit revision-bound native timeline edits. Supports bulk_animation, bulk_transition, bulk_effects, bulk_adjustment and bulk_canvas in one transaction, targeting explicit clipIds or a track/type/time filter.",
     "edit_apply": "Apply one native timeline edit command as a single undoable change.",
     "edit_undo": "Undo the latest committed headless edit.",
     "edit_redo": "Redo the latest undone headless edit.",
@@ -1981,9 +1981,40 @@ def _tool_schema(name: str) -> dict[str, Any]:
         })
         required.append("presetId")
     elif name == "batch_edit":
-        properties.update({"operations": {"type": "array", "minItems": 1, "maxItems": 1024, "items": {"type": "object"}},
-                           "dryRun": {"type": "boolean"}, "expectedCandidateRevision": {"type": "string"},
-                           "includeCandidate": {"type": "boolean"}, "requireAll": {"type": "boolean"}})
+        properties.update({
+            "operations": {
+                "type": "array",
+                "description": "Ordered native edit operations. Bulk actions: bulk_animation, bulk_transition, bulk_effects, bulk_adjustment and bulk_canvas. Bulk actions accept either clipIds or a target filter with kind, trackId, start and/or end. Headless mode has no GUI selection; do not use selectedOnly.",
+                "minItems": 1,
+                "maxItems": 1024,
+                "items": {
+                    "type": "object",
+                    "description": "One native edit operation. Use action for the operation name; bulk actions additionally use mode, clipIds or target, and settings.",
+                    "properties": {
+                        "action": {"type": "string"},
+                        "mode": {"type": "string"},
+                        "clipIds": {"type": "array", "items": {"type": "string"}},
+                        "target": {
+                            "type": "object",
+                            "properties": {
+                                "kind": {"type": "string", "enum": ["image", "video", "both", "text", "audio", "shape", "layer", "any"]},
+                                "trackId": {"type": "string"},
+                                "start": {"type": "number", "minimum": 0},
+                                "end": {"type": "number", "minimum": 0},
+                                "selectedOnly": {"type": "boolean"}
+                            }
+                        },
+                        "settings": {"type": "object"}
+                    },
+                    "required": ["action"],
+                    "additionalProperties": True
+                }
+            },
+            "dryRun": {"type": "boolean"},
+            "expectedCandidateRevision": {"type": "string"},
+            "includeCandidate": {"type": "boolean"},
+            "requireAll": {"type": "boolean"}
+        })
         required.append("operations")
     elif name == "edit_apply":
         properties["command"] = {"type": "object"}
