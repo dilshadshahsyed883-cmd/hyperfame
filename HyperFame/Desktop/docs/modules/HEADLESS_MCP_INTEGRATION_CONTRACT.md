@@ -108,6 +108,7 @@ Required interface:
 
 - `probe(path) -> dict`
 - `import_media(project_path, file, copy_to_project=False, provenance=None) -> dict`
+- HyperFame extension: `inventory(project_path, folders=None, offset=0, limit=50, expected_project_revision=None, expected_inventory_revision=None, include_duplicates=True) -> dict`
 
 Media probing is read-only. Import uses HyperFame's existing `MediaAsset` dictionary shape (`asset_id`, `path`, `relative_path`, `filename`, `media_type`, `extension`, size, stream and duration fields), preserving compatibility with the C Builder and Concat bridge. Original source files are preserved; import optionally copies into the project's `media/` directory. A project-local copy is bounded, collision-safe, hashed after copying, and idempotent for an identical already-imported file. A previously linked asset can be upgraded to a project-local copy without creating a duplicate asset. Caller-supplied provenance is recorded separately from facts independently measured by HyperFame.
 
@@ -173,6 +174,18 @@ The original bounded limits are retained: 100,000 enumerated entries, 100 result
 | `media_probe` | `path` | Report file size, duration, streams, dimensions, frame rate and codecs without changing a project. |
 | `media_import` | `path`, `file`, optional `copyToProject=false`, optional `provenance` | Add media to the open project's asset bin; preserve the source and return the imported asset ID. |
 
+## 4A. HyperFame media inventory extension
+
+The upstream assigned catalogue remains exactly 29 Scene Builder tools. HyperFame additionally registers `media_inventory` as a product-specific extension; it does not replace or rename any upstream tool.
+
+- Input: open project `path`, optional authorized `folders` (maximum 16), bounded `offset` and `limit`, optional `expectedProjectRevision` and `expectedInventoryRevision`, and optional `includeDuplicates`.
+- Automatic folder discovery recognizes `Clips`, `Supporting clips`, `Narration`, `Music`, project intro folders, `media`, `audio`, and common SFX folder names.
+- Each asset returns a stable ID, path, type, extension, size, available duration/dimensions/frame rate, source group, and status: `used`, `unused`, `library_only`, or `missing`.
+- Duplicate groups are confirmed by SHA-256 when same-type, same-size candidates are no larger than 1 GiB. Larger candidates are reported as unverified rather than claimed as duplicates.
+- The first page returns an `inventoryRevision`. Later pages must supply that exact token. The service rechecks file paths, sizes and modification timestamps and rejects changed inventories with a conflict instead of mixing snapshots.
+- Inventory is read-only. It does not copy, move, rename, delete, or rewrite source media or project assets.
+- The tool is a text/metadata inventory. It does not claim the upstream C Builder contact-sheet visual-preview or AI timeline-generation capabilities.
+
 ## 5. Error handling and logging
 
 - Use stable error categories: invalid arguments, unauthorized path, missing resource, conflict/stale revision, refused operation, dependency unavailable, and internal failure.
@@ -213,7 +226,7 @@ The source catalogue and Headless implementation are in Scene Builder's `upstrea
 
 - Transport-neutral `ToolRegistry` with duplicate-name rejection, discovery and JSON-schema argument validation.
 - Shared `HeadlessServices`, `ProjectService`, `WorkspaceService`, `MediaService`, and `RevisionService`.
-- All 29 Agent-1 tool names registered with implemented handlers and JSON object input schemas.
+- All 29 assigned Agent-1 tool names registered with implemented handlers and JSON object input schemas, plus the read-only HyperFame `media_inventory` extension.
 - Optional stdio MCP transport in `hyperfame.modules.headless_mcp.server`.
 - Headless execution imports no PySide6 modules.
 - Workspace roots are explicit and narrow; filesystem operations reject traversal, symlinks/reparse points, multiple hard links, overwrites and independent project-manifest changes.
@@ -226,7 +239,7 @@ The source catalogue and Headless implementation are in Scene Builder's `upstrea
 - GitHub Actions workflow: `.github/workflows/headless-mcp.yml`.
 - Python compile check: passed on Ubuntu and Windows (Python 3.11).
 - MCP SDK server registration and initialization-options smoke test: passed on both platforms.
-- Acceptance tests: 14 tests passed on Ubuntu and Windows (Python 3.11).
+- Acceptance tests cover the 29 assigned Agent-1 tools plus the HyperFame media inventory extension, project lifecycle, filesystem safety, media probing/import, revision-bound inventory paging, duplicate verification and GUI-free imports.
 - The tests cover exact 29-tool discovery, schema rejection, project lifecycle and revisions, recent history, recoverable deletion, filesystem operations and authorization, continuation cursors, media probing/import, and GUI-free imports.
 
 **Known limitations:**

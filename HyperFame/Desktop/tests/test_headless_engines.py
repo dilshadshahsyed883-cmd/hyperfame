@@ -633,9 +633,9 @@ def test_agent_one_registry_and_headless_services_contract():
     registry = ToolRegistry()
     agent_one = register_agent_one(registry, services)
     agent_three = register_tools(registry, services)
-    assert len(agent_one) == 29
+    assert len(agent_one) == 30
     assert len(agent_three) == 44
-    assert len(registry.tools) == 73
+    assert len(registry.tools) == 74
     assert set(registry.tools) == set(agent_one) | set(agent_three)
     assert services.capabilities == agent_one + agent_three
     assert services.providers["export_preview"].available is True
