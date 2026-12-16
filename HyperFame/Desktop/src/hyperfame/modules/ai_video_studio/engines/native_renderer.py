@@ -299,16 +299,13 @@ def render_native_project(
     visual_clips = [
         clip for clip in clips
         if (
-            clip.kind in {"video", "image", "text"}
+            bool(clip.properties.get("text") or clip.properties.get("content"))
             or (
-                clip.kind in {"overlay", "layer"}
-                and (
-                    clip.properties.get("text") or clip.properties.get("content")
-                    or str(assets.get(clip.asset_id, {}).get("media_type") or "") in {"video", "image"}
-                )
+                clip.kind in {"video", "image", "overlay", "layer"}
+                and clip.clip_id in input_index
+                and str(assets.get(clip.asset_id, {}).get("media_type") or "") in {"video", "image"}
             )
         )
-        and (clip.clip_id in input_index or clip.properties.get("text") or clip.properties.get("content"))
         and not (tracks.get(clip.track_id) and not tracks[clip.track_id].visible)
     ]
     for index, clip in enumerate(visual_clips, 1):
