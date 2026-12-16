@@ -27,7 +27,7 @@ jobs:
         working-directory: HyperFame/Desktop
         env:
           PYTHONPATH: src
-        run: python -m py_compile scripts/build_concat_mcp.py src/hyperfame/modules/headless_engines/concat_mcp.py
+        run: python -m py_compile scripts/build_concat_mcp.py scripts/smoke_test_concat_mcp.py src/hyperfame/modules/headless_engines/concat_mcp.py
       - name: Run headless engine tests
         working-directory: HyperFame/Desktop
         env:
