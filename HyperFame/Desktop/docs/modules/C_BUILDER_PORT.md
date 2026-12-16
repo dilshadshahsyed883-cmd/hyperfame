@@ -17,17 +17,17 @@ The HyperFame target already provides project persistence, media scanning, subti
 
 | Source workflow | Python C Builder implementation |
 | --- | --- |
-| Project selection and folder discovery | Project tab; recognizes Clips, Supporting clips, Narration and Music |
+| Project selection, identity and folder discovery | Shared HyperFame project selection; editable project title/metadata, project-relative default export folder, and configurable output folder |
 | Media library | Background scans, metadata, image/video/audio inventory, filename keyword groups, asset selection and per-group enable/weight controls |
 | Narration input | SRT, WebVTT, common JSON segment formats, and ordered `concat.cbuilder.project` v1 manifests with multiple audio sections |
 | Script workflow | Editable script with approximate paragraph timing |
 | Narration duration fallback | FFprobe duration when no timestamped transcript is supplied |
-| Visual planning | Deterministic keyword/filename matching with image/video allocation |
-| Intro | Opening video plus separate intro narration/music tracks, synchronized to the opening duration and project-specific intro-folder discovery |
-| Audio | Body narration split at supporting inserts, continuous body music, and separate intro narration/music tracks with gain |
+| Visual planning | Seeded deterministic keyword/filename matching, overall image/video allocation, opening/ending video distribution preferences, per-type duration bounds, repeat limits and consecutive-run caps |
+| Intro | Disabled/automatic modes, selected opening video, minimum/maximum/target duration controls, and separate intro narration/music tracks |
+| Audio | Body narration split at supporting inserts, continuous body music with lower gain during supporting clips, and separate intro narration/music tracks with gain |
 | Captions | Editable cue table, SRT export, text clips with font, size, fill, outline and placement metadata |
 | Scene controls | Fit mode, background color, opacity and transition metadata |
-| Timeline | Generate, insert supporting media at narration-clock anchors, pause/split body tracks, move, trim, split, remove, add typed tracks, and save |
+| Production workflow | Readiness preflight; Preview Plan, Preview Intro and Preview Video; deterministic Reroll; explicit confirmation before Apply to Native Timeline; preview builds are non-persistent and stale previews are rejected |\n| Timeline | Apply generated plans to the native timeline, insert supporting media at narration-clock anchors, pause/split body tracks, move, trim, split, remove, add typed tracks, and save |
 | Native Concat bridge | Import/export the active timeline from native `concat.json` v1; retain the original native document and clip payloads so unsupported native fields survive round-trip |
 | Project compatibility | Writes existing hyperfame.project.json schema; preserves unrelated clips |
 
@@ -47,7 +47,7 @@ These features are intentionally not represented as complete:
 - Native audio recording, microphone selection, voiceover take management and waveform playback.
 - ASR/karaoke word alignment, caption batch processing, advanced subtitle formats and full caption preset renderer.
 - Pixel-accurate scene preview and actual typography rasterization.
-- Native transition/effect/animation parity, keyframe curves, masks, particles, color grading, overlays, SFX and audio ducking.
+- Pixel-accurate scene/video playback preview and actual typography rasterization; the current planning previews are read-only native timeline/asset sequence views.\n- Native transition/effect/animation parity, keyframe curves, masks, particles, color grading, overlays and SFX.
 - FFmpeg export, CUDA/NVDEC/NVENC rendering, resumable GPU jobs and cloud-worker submission.
 - Live/Headless MCP C Builder tools.
 
@@ -71,8 +71,26 @@ No additional Python package was added to the base requirements.
 - Host: src/hyperfame/modules/c_builder/host.py.
 - Engine: src/hyperfame/modules/c_builder/engine.py.
 - Native Concat bridge: src/hyperfame/modules/c_builder/concat_bridge.py.
-- Integration point: the existing C Builder tab in src/hyperfame/ui/main_window.py.
+- Integration point: the shared-project C Builder workspace in src/hyperfame/modules/c_builder/host.py.
 - Shared project/timeline contracts remain in src/hyperfame/core/.
-- Source-only work: tests, builds and EXE packaging were not run, as requested.
+- Focused production-planning tests are included under tests/test_cbuilder_production_planning.py; CI results are authoritative for test status.
 
 The Scene Builder repository contains AGPL-3.0-or-later upstream Concat code and separately permission-restricted original components. This implementation uses HyperFame's existing APIs and a new Python implementation; it does not vendor the native Concat editor or its CUDA renderer. Review the applicable source licence before importing any original source files directly.
+
+
+## Issue #8 — production planning and timeline generation
+
+Implemented on `agent/issue-8-production-planning`:
+
+- Planning preferences are validated and persisted with the HyperFame project.
+- The planner creates continuous narration-clock visual slots within configured image/video duration bounds.
+- A fixed random seed produces a reproducible plan; Reroll increments the seed.
+- Opening/ending video distribution preferences bias slot placement while preserving the overall image/video allocation.
+- Per-asset repeat limits and consecutive image/video run caps are enforced.
+- Intro mode can be disabled or automatic; intro target and min/max duration are project settings.
+- Preview generation runs against a deep copy and does not save or mutate the active project.
+- Apply rechecks the input fingerprint and original timeline before asking for confirmation, then writes to the native HyperFame timeline.
+- Readiness validation reports missing transcript timing, invalid media selections, missing narration/music, inactive keyword groups and output-path problems.
+- Background music is represented as contiguous native audio clips, with the configured lower volume applied while supporting clips are on screen.
+
+Preview limitation: Plan/Intro/Video previews currently show the read-only native clip sequence, timing, role and selected source. They do not render pixels or play a composed video; that remains the responsibility of the separate Studio preview/render adapter.
