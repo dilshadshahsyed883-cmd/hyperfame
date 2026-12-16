@@ -5,11 +5,14 @@ on:
   push:
     branches:
       - agent/headless-engines
+      - main
     paths:
       - "Source/Scene-Builder"
       - "HyperFame/Desktop/scripts/build_concat_mcp.py"
       - "HyperFame/Desktop/scripts/smoke_test_concat_mcp.py"
       - ".github/workflows/headless-concat-native.yml"
+      - "HyperFame/Desktop/src/hyperfame/modules/headless_engines/**"
+      - "HyperFame/Desktop/src/hyperfame/modules/headless_mcp/server.py"
 
 permissions:
   contents: read

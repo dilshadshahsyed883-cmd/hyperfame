@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - agent/headless-engines
+      - main
   pull_request:
     paths:
       - "HyperFame/Desktop/src/hyperfame/modules/headless_engines/**"
