@@ -393,9 +393,11 @@ def render_native_project(
             continue
 
         input_no = input_index[clip.clip_id]
-        source_in = max(0.0, float(clip.source_in))
-        effective_rate = max(0.1, min(8.0, float(clip.playback_rate)))
-        source_duration = float(clip.duration) * effective_rate
+        asset_type = str(assets.get(clip.asset_id, {}).get("media_type") or clip.kind)
+        is_still = asset_type == "image" or clip.kind == "image"
+        source_in = 0.0 if is_still else max(0.0, float(clip.source_in))
+        effective_rate = 1.0 if is_still else max(0.1, min(8.0, float(clip.playback_rate)))
+        source_duration = float(clip.duration) if is_still else float(clip.duration) * effective_rate
         chain = (
             f"[{input_no}:v]trim=start={source_in:.8f}:duration={source_duration:.8f},"
             f"setpts=(PTS-STARTPTS)/{effective_rate:.8f}+{start:.8f}/TB,"
