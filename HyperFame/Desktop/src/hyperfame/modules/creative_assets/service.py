@@ -892,6 +892,109 @@ def clear_color_grading(context, clip_ids: list[str] | None = None) -> list[str]
     return cleared
 
 
+def apply_filter_look_layer(
+    context,
+    look_id: str,
+    *,
+    opacity: float = 1.0,
+) -> str:
+    """Apply one source filter look as a native full-duration layer effect."""
+    catalogue = build_catalogue()
+    look = next((item for item in catalogue["color_looks"] if item["id"] == look_id), None)
+    if look is None:
+        raise CreativeAssetError(f"Unknown source filter look: {look_id}")
+    if type(opacity) not in (int, float) or not math.isfinite(float(opacity)) or not 0 <= float(opacity) <= 1:
+        raise CreativeAssetError("Filter look layer opacity must be between 0 and 1.")
+    root, document = _open_project(context)
+    timeline = _timeline(document)
+    duration = max(
+        float(timeline.duration),
+        max((clip.end for clip in timeline.clips), default=0.0),
+    )
+    if duration <= 0:
+        raise CreativeAssetError("Add media to the timeline before applying a full-duration filter look.")
+    creative = document.setdefault("metadata", {}).setdefault("creative_assets", {})
+    if not isinstance(creative, dict):
+        raise CreativeAssetError("Creative Assets project metadata is malformed.")
+    owned = creative.setdefault("filter_look_layers", {})
+    if not isinstance(owned, dict):
+        raise CreativeAssetError("Creative Assets filter-look metadata is malformed.")
+
+    existing = next(
+        (clip for clip in timeline.clips if owned.get(clip.clip_id) == look_id),
+        None,
+    )
+    if existing is not None:
+        existing.duration = duration
+        existing.opacity = float(opacity)
+        existing.label = f"Look: {look['name']}"
+        _commit(context, root, document, timeline, "Update Filter Look Layer")
+        return existing.clip_id
+
+    track = TimelineTrack(
+        name=f"Filter Look — {look['name']}",
+        kind="video",
+        order=max((item.order for item in timeline.tracks), default=-1) + 1,
+    )
+    timeline.tracks.append(track)
+    clip_id = str(uuid.uuid4())
+    clip = TimelineClip(
+        asset_id=f"creative-filter-look:{look_id}",
+        track_id=track.track_id,
+        start=0.0,
+        duration=duration,
+        kind="layer",
+        clip_id=clip_id,
+        volume=1.0,
+        opacity=float(opacity),
+        label=f"Look: {look['name']}",
+        properties={"videoEffects": [{"id": look_id}]},
+    )
+    timeline.clips.append(clip)
+    timeline.duration = duration
+    owned[clip_id] = look_id
+    _commit(context, root, document, timeline, "Add Filter Look Layer")
+    return clip_id
+
+
+def clear_filter_look_layers(context, clip_ids: list[str] | None = None) -> list[str]:
+    """Remove only Creative Assets-owned look layers and their empty tracks."""
+    root, document = _open_project(context)
+    timeline = _timeline(document)
+    creative = document.get("metadata", {}).get("creative_assets", {})
+    if not isinstance(creative, dict):
+        return []
+    owned = creative.get("filter_look_layers", {})
+    if not isinstance(owned, dict) or not owned:
+        return []
+    wanted = set(clip_ids or owned.keys())
+    removed = []
+    removed_track_ids = set()
+    kept = []
+    for clip in timeline.clips:
+        if clip.clip_id in owned and clip.clip_id in wanted:
+            removed.append(clip.clip_id)
+            removed_track_ids.add(clip.track_id)
+        else:
+            kept.append(clip)
+    if not removed:
+        return []
+    timeline.clips = kept
+    for clip_id in removed:
+        owned.pop(clip_id, None)
+    active_track_ids = {clip.track_id for clip in timeline.clips}
+    timeline.tracks = [
+        track for track in timeline.tracks
+        if track.track_id not in removed_track_ids
+        or track.track_id in active_track_ids
+        or not track.name.startswith("Filter Look — ")
+    ]
+    if not owned:
+        creative.pop("filter_look_layers", None)
+    _commit(context, root, document, timeline, "Clear Filter Look Layers")
+    return removed
+
+
 def write_asset_manifest(destination: str | Path | None = None) -> Path:
     """Write the SHA-256 inventory to AppData or an explicitly chosen file."""
     from .catalog import build_asset_manifest
