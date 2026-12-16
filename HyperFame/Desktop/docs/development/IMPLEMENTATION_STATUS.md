@@ -78,3 +78,55 @@ See the AI Video Studio + PowerShell MCP integration document.
 ## Workflow constraint
 
 This implementation status is based on committed source inspection. It is not a statement that the current code has passed tests, packaging or production rendering verification. The unified Studio/browser-preview work must add and run focused tests for navigation policy, active project sharing, preview lifecycle/path security, MCP settings placement and render adapter preflight.
+
+> The baseline gap list above predates this branch implementation update; the implementation and remaining-work details below are the current status.
+
+
+---
+
+## Unified Studio + Browser Preview branch implementation update
+
+**Working branch:** `agent/unified-studio-browser-preview`  
+**Status:** implementation in progress; the Windows GUI acceptance criteria are not yet verified.
+
+### Implemented in this branch
+
+- Replaced the separate creative destinations with Projects, Studio, Settings and Logs at the application level.
+- Added one shared `ProjectContext` for project creation/opening, recent-project restoration and change notifications.
+- Embedded the original AI Video Studio workflow as production panels in the unified Studio instead of showing a second application window.
+- Connected the original AI Video Studio project setup/save workflow to the shared project metadata and refreshed preview after FFmpeg output.
+- Integrated C Builder with the shared project. Its visible editor uses a scene list, scene ordering, scene properties and a selected-scene Motion & Keyframes panel; no multitrack editor is exposed.
+- Added a renderer-neutral keyframe model with validation and linear, hold, ease-in, ease-out and ease-in-out interpolation.
+- Added native browser-preview interpolation for position X/Y, scale X/Y, rotation, opacity and audio volume.
+- Added an embedded Qt WebEngine panel with native scene playback/seek/fullscreen/refresh controls and FFmpeg rendered-output playback.
+- Native preview assets are served by opaque project asset IDs from a loopback-only server with range support and path restrictions.
+- Official HyperFrames preview now runs through the pinned upstream CLI using `preview --foreground --no-open --json`; its returned loopback Studio URL is loaded in the embedded browser. Generated composition HTML is not misrepresented as the official runtime.
+- HyperFrames preview synchronization includes a native-project fingerprint so stale synchronized output is not selected; the generated workspace is checked against symlink/path escapes.
+- Added one Studio Render & Export engine selector for the original AI Video Studio/FFmpeg workflow, optional HyperFrames and remote GPU Worker.
+- Added a persistent renderer-neutral job registry and Unified Render Queue panel for FFmpeg, HyperFrames and remote GPU jobs. Progress is shown where exposed; status, errors and output paths are retained. Pipeline, HyperFrames and GPU jobs can be cancelled; the original FFmpeg render worker does not expose cancellation.
+- Added FFmpeg production-artifact preflight and per-engine capability guidance. The original AI Video Studio renderer explicitly warns that it does not render C Builder native timeline/keyframe data.
+- Bound prepared GPU ZIPs to the active project's renderer-input fingerprint; switching or editing projects disables stale bundle validation/upload.
+- Moved PowerShell MCP controls into Settings → Automation Control. MCP/tunnel startup remains manual; disabling the integration stops the tunnel. Existing DPAPI credential protection is retained.
+- Bound HyperFrames and GPU Worker UI hosts to the shared active project.
+- The original GPU Worker bundle/client and independent website were not rewritten.
+
+### Verification
+
+- Linux desktop smoke: **23 passed, 1 skipped**. Original Concat ZIP pack/restore round-trip: **1 passed**.
+- Windows startup: **2 passed** on `windows-latest`, with optional HyperFrames and GPU Worker unavailable. The actual unified window launched and the screenshot artifact was uploaded and inspected. Workflow run: `49660712698`; artifact: `16936638026`.
+- Added tests for shared project persistence, loopback preview asset access/range requests/path traversal, rendered-output preview, HyperFrames sync freshness, no-open CLI arguments, native keyframe interpolation and navigation/editor boundaries.
+**Not yet verified:** actual project playback, seek and fullscreen through Qt WebEngine on Windows; a live HyperFrames render; and live rendering against a deployed GPU Worker. Linux and Windows startup smoke tests both confirm the unified shell loads with optional rendering engines unavailable.
+
+### Remaining work
+- Implement and test the native FFmpeg export path so exported videos interpret the native keyframe data; the current original AI Video Studio renderer does not yet guarantee this.
+- Complete engine-wide capability/preflight reporting and make unsupported native properties explicit before each render. FFmpeg artifact preflight, HyperFrames sync freshness and GPU bundle validation are implemented; broader native-feature compatibility reporting remains.
+- Finish C Builder parity for transitions, overlays, typography, captions, trimming and duration controls while keeping the UI scene/object-oriented.
+- Add granular MCP capability permission controls; the current Settings panel reports the prompt-approval default and existing allowlisted workflow/security behavior.
+- Validate the official HyperFrames Studio preview against the pinned upstream runtime on Windows, including playback, seek and fullscreen.
+- A dedicated CI job now verifies the original Concat ZIP pack/restore round-trip. Validate the live remote GPU Worker upload/render/download flow without modifying the worker.
+- Windows startup with optional engines unavailable and screenshot capture are verified; full embedded preview playback remains pending.
+- Project edit notifications are now separate from project switches. C Builder keeps its media/narration state on saves, and stale background media scans are discarded after project changes.
+
+This branch update records implementation and automated checks, not production readiness or completion of all acceptance criteria.
+
+

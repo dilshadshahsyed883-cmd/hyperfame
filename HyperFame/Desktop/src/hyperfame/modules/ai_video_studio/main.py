@@ -227,38 +227,31 @@ class MainWindow(QMainWindow):
         return page, lay
 
     def make_overview(self):
-        page, lay = self.page_shell("Production Overview", "Manage projects, monitor the editing pipeline and review output status.")
-        cards = QGridLayout()
-        metrics = [("ACTIVE PROJECTS", "0", "No projects running"), ("WORKERS", "4", "Ready for integration"), ("RENDER QUEUE", "0", "Nothing queued"), ("COMPLETED", "0", "No renders yet")]
-        for i, (head, value, foot) in enumerate(metrics):
-            p, pl = panel()
-            pl.addWidget(label(head, "Muted"))
-            v = QLabel(value); v.setStyleSheet("font-size:25pt;font-weight:700;")
-            pl.addWidget(v)
-            pl.addWidget(label(foot, "Muted"))
-            cards.addWidget(p, 0, i)
-        lay.addLayout(cards)
+        page, lay = self.page_shell("Production Overview", "Manage the active project and the original AI Video Studio production workflow.")
         row = QHBoxLayout()
-        p, pl = panel("Quick start")
-        pl.addWidget(label("Create a project to begin preparing your video.", "Muted"))
-        start = QPushButton("＋  Create New Project"); start.setObjectName("Primary")
-        start.clicked.connect(lambda: self.navigate(1))
-        pl.addWidget(start, alignment=Qt.AlignLeft)
-        row.addWidget(p, 1)
-        p2, p2l = panel("System architecture")
-        for txt in ["Main Controller  →  Project Scanner / Ratio Studio / TTS / Transcription",
-                    "Media Preparation  →  Images / Short Video Clips",
-                    "Random Media Assembly  →  FFmpeg Renderer (no captions)",
-                    "Windows Automation  →  PowerShell MCP / Desktop / Browser / Tunnel"]:
-            p2l.addWidget(label("•  " + txt))
-        row.addWidget(p2, 2)
+        project_panel, project_layout = panel("Active HyperFame project")
+        self.overview_project_label = label("No active project selected.", "Muted")
+        self.overview_project_label.setWordWrap(True)
+        project_layout.addWidget(self.overview_project_label)
+        queue_panel, queue_layout = panel("Production queue")
+        self.overview_queue_label = label("0 jobs queued.", "Muted")
+        queue_layout.addWidget(self.overview_queue_label)
+        row.addWidget(project_panel, 2)
+        row.addWidget(queue_panel, 1)
         lay.addLayout(row)
-        p, pl = panel("Recent activity")
-        pl.addWidget(label("No activity yet. Your project events will appear here.", "Muted"))
-        lay.addWidget(p)
+        quick_panel, quick_layout = panel("Production workflow")
+        quick_layout.addWidget(label("Project setup, narration, media preparation, production queue and FFmpeg export use the active HyperFame project.", "Muted"))
+        start = QPushButton("Open Project Setup")
+        start.setObjectName("Primary")
+        start.clicked.connect(lambda: self.navigate(1))
+        quick_layout.addWidget(start, alignment=Qt.AlignmentFlag.AlignLeft)
+        lay.addWidget(quick_panel)
+        architecture, architecture_layout = panel("Available production components")
+        for text in ("Shared project assets and metadata", "Narration and script preparation", "FFmpeg media assembly and export", "Optional HyperFrames and remote GPU Worker in Render & Export"):
+            architecture_layout.addWidget(label("•  " + text))
+        lay.addWidget(architecture)
         lay.addStretch()
         return page
-
     def make_project(self):
         page, lay = self.page_shell("Create New Project", "Set up the source material and preferences for a new video.")
         split = QSplitter(Qt.Horizontal)
@@ -386,6 +379,13 @@ class MainWindow(QMainWindow):
             self.folder.setText(folder)
 
     def save_project(self):
+        context = getattr(self, "project_context", None)
+        if context is not None and not context.is_open:
+            QMessageBox.information(
+                self, "Open a HyperFame project",
+                "Create or open the active HyperFame project before saving AI Video Studio settings.",
+            )
+            return
         if not self.folder.text().strip():
             self.update_project_folder_from_name()
         if not self.folder.text().strip():
@@ -394,6 +394,8 @@ class MainWindow(QMainWindow):
         from pathlib import Path
         import json
         path = Path(self.folder.text()).expanduser()
+        if context is not None and context.is_open:
+            path = Path(context.root)
         try:
             path.mkdir(parents=True, exist_ok=True)
             data = {
@@ -407,6 +409,18 @@ class MainWindow(QMainWindow):
                 "status": "setup_saved"
             }
             (path / "project.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+            if context is not None and context.is_open:
+                document = context.document
+                metadata = document.setdefault("metadata", {})
+                metadata["ai_video_studio"] = {
+                    "project_name": data["project_name"],
+                    "script": data["script"],
+                    "youtube_links": data["youtube_links"],
+                    "voice": data["voice"],
+                    "aspect_ratio": data["aspect_ratio"],
+                    "resolution": data["resolution"],
+                }
+                context.replace_document(document, persist=True)
             if hasattr(self, "pipeline_project_path"):
                 self.pipeline_project_path.setText(str(path.resolve()))
             if hasattr(self, "render_project_path"):
@@ -557,6 +571,10 @@ class MainWindow(QMainWindow):
         done = sum(j["status"] == "Completed" for j in self.queue_jobs)
         failed = sum(j["status"] == "Failed" for j in self.queue_jobs)
         self.queue_summary.setText(f"{len(self.queue_jobs)} jobs · {queued} queued · {running} running · {done} completed · {failed} failed")
+        if hasattr(self, "overview_queue_label"):
+            self.overview_queue_label.setText(
+                f"{len(self.queue_jobs)} jobs queued/running · {done} completed · {failed} failed"
+            )
 
     def remove_queue_project(self):
         row = self.queue_table.currentRow()
@@ -743,35 +761,15 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Pipeline failed", error)
 
     def make_timeline(self):
-        page, lay = self.page_shell("Timeline & Export", "Build the final MP4 from randomly selected images, short clips and narration. Captions are disabled.")
-        p, pl = panel("Master timeline")
-        header = QHBoxLayout()
-        header.addWidget(label("VIDEO / AUDIO TRACKS", "Muted")); header.addStretch()
-        pl.addLayout(header)
-        table = QTableWidget(2, 5)
-        table.setHorizontalHeaderLabels(["Track", "Source", "Timing", "Role", "Status"])
-        rows = [
-            ("V1 · Visuals", "Random images and extracted video clips", "Images 2–5s · clips ≤3s", "Main picture", "Auto-built"),
-            ("A1 · Audio", "Narration/narration.mp3", "Full narration", "Main audio", "Required"),
-        ]
-        for r, vals in enumerate(rows):
-            for c, val in enumerate(vals): table.setItem(r, c, QTableWidgetItem(val))
-        table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        table.verticalHeader().setVisible(False)
-        table.setMinimumHeight(235)
-        pl.addWidget(table)
-        lay.addWidget(p)
-
+        page, lay = self.page_shell("FFmpeg Export", "Render the active HyperFame project through the original AI Video Studio / FFmpeg workflow.")
         p2, p2l = panel("Final video export")
         project_row = QHBoxLayout()
         self.render_project_path = QLineEdit()
-        self.render_project_path.setPlaceholderText("Select the project folder containing Analysis, Narration and media_clips...")
-        if hasattr(self, 'folder') and self.folder.text().strip():
-            self.render_project_path.setText(self.folder.text().strip())
-        choose = QPushButton("Browse")
-        choose.clicked.connect(self.choose_render_project)
-        project_row.addWidget(self.render_project_path, 1); project_row.addWidget(choose)
-        p2l.addWidget(label("Project folder", "Muted")); p2l.addLayout(project_row)
+        self.render_project_path.setReadOnly(True)
+        self.render_project_path.setPlaceholderText("No active HyperFame project")
+        project_row.addWidget(self.render_project_path, 1)
+        p2l.addWidget(label("Shared active project folder", "Muted"))
+        p2l.addLayout(project_row)
         controls = QHBoxLayout()
         self.render_button = QPushButton("Preview & Export")
         self.render_button.setObjectName("Primary")
@@ -780,14 +778,15 @@ class MainWindow(QMainWindow):
         self.render_status = label("Ready to export", "Muted")
         controls.addWidget(self.render_status, 1)
         p2l.addLayout(controls)
-        self.render_progress = QProgressBar(); self.render_progress.setRange(0, 100); self.render_progress.setValue(0)
+        self.render_progress = QProgressBar()
+        self.render_progress.setRange(0, 100)
+        self.render_progress.setValue(0)
         p2l.addWidget(self.render_progress)
         self.render_output_label = label("Output: Exports/final_video.mp4", "Muted")
         p2l.addWidget(self.render_output_label)
         lay.addWidget(p2)
         lay.addStretch()
         return page
-
     def choose_render_project(self):
         folder = QFileDialog.getExistingDirectory(self, "Choose project folder", self.render_project_path.text().strip())
         if folder:

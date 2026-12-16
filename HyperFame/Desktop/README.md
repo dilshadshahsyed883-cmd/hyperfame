@@ -47,3 +47,28 @@ Or:
 The original AI Video Studio and PowerShell MCP reference source is stored separately at ../../Source/AI-Video-Studio/. The original Scene Builder source and GPU Worker packager are at ../../Source/Scene-Builder/.
 
 See [Desktop documentation](docs/README.md) for module details and known migration gaps.
+
+
+## Headless MCP
+
+HyperFame exposes a separate, GUI-free stdio MCP server for project, workspace filesystem and media operations. It uses the existing `hyperfame.project.json` format and does not start the PySide6 desktop shell.
+
+Install the optional MCP transport from this directory:
+
+    python -m pip install -r requirements/headless-mcp.txt
+
+Run the server:
+
+    $env:PYTHONPATH = "src"
+    python -m hyperfame.modules.headless_mcp
+
+On PowerShell, restrict filesystem access by setting `HYPERFAME_MCP_ROOTS` to one or more explicitly approved directories separated by the platform path separator. Without this variable, the server uses the per-user HyperFame Projects folder and an existing Desktop/Documents HyperFame workspace folder when present. Only existing roots are granted. Project creation must occur inside one of those roots.
+
+Agents 2 and 3 must import `HeadlessServices`, `ToolRegistry` and `register_tools` from `hyperfame.modules.headless_mcp`, then register their own implemented handlers through the shared registry. Do not add GUI imports or create a second MCP server.
+
+Run Agent 1 acceptance tests:
+
+    $env:PYTHONPATH = "src"
+    python -m unittest discover -s tests/headless_mcp -v
+
+See [Headless MCP Integration Contract](docs/modules/HEADLESS_MCP_INTEGRATION_CONTRACT.md) for the service interfaces, tool catalogue, security rules and module boundaries.

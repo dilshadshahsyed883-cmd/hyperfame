@@ -1,9 +1,12 @@
-"""UI-only page compositions for the HyperFame Studio shell.
+"""Utility page compositions for the unified HyperFame Studio shell.
 
-All displayed records are sample data. Buttons never start engines, workers or services.
+Project records are read from the shared project context; no demonstration projects
+or fake engine statuses are presented in production navigation.
 """
 
 from __future__ import annotations
+
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -157,47 +160,56 @@ def build_home_page(navigate) -> QWidget:
     return page
 
 
-def build_projects_page(navigate) -> QWidget:
+def build_projects_page(navigate, project_context=None) -> QWidget:
     page, layout = _root()
-    create = ActionButton("+ New project", "primary")
-    layout.addWidget(page_header("Projects", "Organize productions, project settings and recent work.", [create]))
-    projects = Panel()
-    projects.layout_box.addWidget(SectionHeading("Your workspace", "Local sample project cards · no files are created in this UI preview"))
-    search = QLineEdit()
-    search.setPlaceholderText("Search projects…")
-    projects.layout_box.addWidget(search)
-    table = _table(
-        ["PROJECT", "RESOLUTION", "FRAME RATE", "LAST OPENED", "STATUS"],
-        [
-            ["The Last Render", "1920 × 1080", "30 fps", "Today", "In progress"],
-            ["Wild Earth Stories", "3840 × 2160", "24 fps", "Yesterday", "Draft"],
-            ["Beyond the Signal", "1920 × 1080", "30 fps", "Dec 13", "Review"],
-            ["City After Dark", "2560 × 1440", "60 fps", "Dec 10", "Archived"],
-        ],
-        330,
-    )
-    projects.layout_box.addWidget(table)
-    status = muted("Showing 4 example projects")
-    projects.layout_box.addWidget(status)
-    layout.addWidget(projects)
+    layout.addWidget(page_header(
+        "Projects",
+        "Open and manage real HyperFame project folders. Project selection is shared across Studio tools.",
+    ))
+    panel = Panel()
+    panel.layout_box.addWidget(SectionHeading("Active project"))
+    if project_context is not None and project_context.is_open:
+        root = project_context.root
+        document = project_context.document
+        details = QLabel(
+            f"{document.get('title', root.name)}\n{root}\n"
+            f"{document.get('settings', {}).get('width', '?')} × "
+            f"{document.get('settings', {}).get('height', '?')} · "
+            f"{document.get('settings', {}).get('fps', '?')} fps"
+        )
+        details.setWordWrap(True)
+        panel.layout_box.addWidget(details)
+    else:
+        panel.layout_box.addWidget(muted("No project is open. Use New Project or Open Project in the top bar."))
+    open_studio = ActionButton("Open Studio", "primary")
+    open_studio.clicked.connect(lambda: navigate("Studio"))
+    panel.layout_box.addWidget(open_studio, 0, Qt.AlignmentFlag.AlignLeft)
+    layout.addWidget(panel)
 
-    def add_project() -> None:
-        from PySide6.QtWidgets import QInputDialog
-        title, ok = QInputDialog.getText(page, "New project", "Project name:")
-        if ok and title.strip():
-            row = table.rowCount()
-            table.insertRow(row)
-            for col, value in enumerate([title.strip(), "1920 × 1080", "30 fps", "Just now", "Local draft"]):
-                table.setItem(row, col, QTableWidgetItem(value))
-            status.setText(f"Added local draft card: {title.strip()} · not saved to disk")
-    create.clicked.connect(add_project)
-    search.textChanged.connect(lambda value: _filter_table(table, value))
-    open_editor = ActionButton("Open timeline editor", "ghost")
-    open_editor.clicked.connect(lambda: navigate("Timeline Editor"))
-    layout.addWidget(open_editor, 0, Qt.AlignmentFlag.AlignLeft)
+    recent = Panel()
+    recent.layout_box.addWidget(SectionHeading("Recent projects", "Saved project locations on this computer"))
+    rows = []
+    if project_context is not None:
+        from hyperfame.core.project import load_project
+        for value in project_context.recent_projects():
+            try:
+                root, document = load_project(value)
+                settings = document.get("settings", {})
+                rows.append([
+                    str(document.get("title") or root.name),
+                    f"{settings.get('width', '?')} × {settings.get('height', '?')}",
+                    f"{settings.get('fps', '?')} fps",
+                    str(root),
+                ])
+            except (OSError, ValueError):
+                rows.append([Path(value).name or value, "Unavailable", "—", value])
+    if rows:
+        recent.layout_box.addWidget(_table(["PROJECT", "RESOLUTION", "FRAME RATE", "FOLDER"], rows, 240))
+    else:
+        recent.layout_box.addWidget(muted("No recent projects have been opened yet."))
+    layout.addWidget(recent)
     layout.addStretch(1)
     return page
-
 
 def _filter_table(table: QTableWidget, query: str) -> None:
     needle = query.casefold().strip()
@@ -575,75 +587,55 @@ def build_render_page() -> QWidget:
     return page
 
 
-def build_settings_page() -> QWidget:
+def build_settings_page(automation_panel=None, ai_settings_panel=None) -> QWidget:
     page, layout = _root()
-    layout.addWidget(page_header("Settings", "Personalize the workspace and review integration preferences."))
+    layout.addWidget(page_header("Settings", "Application configuration and integration controls."))
     tabs = QTabWidget()
+
     general = QWidget()
     general_layout = QVBoxLayout(general)
     general_layout.setContentsMargins(16, 16, 16, 16)
-    form = QFormLayout()
-    form.addRow("Interface theme", _combo(["Midnight Violet", "Midnight Blue", "High Contrast Dark"]))
-    form.addRow("Accent color", _combo(["Violet", "Electric Blue", "Indigo"]))
-    form.addRow("Workspace density", _combo(["Comfortable", "Compact", "Spacious"]))
-    form.addRow("Default project frame rate", _combo(["24 fps", "25 fps", "30 fps", "60 fps"]))
-    general_layout.addLayout(form)
-    general_layout.addWidget(QCheckBox("Restore last workspace on launch"))
-    general_layout.addWidget(QCheckBox("Show tooltips"))
+    general_layout.addWidget(SectionHeading("Project system", "One active project is shared by every Studio tool."))
+    general_layout.addWidget(muted(
+        "Project metadata is stored in hyperfame.project.json. Preview cache is stored in the "
+        "per-user application data directory, outside the repository and project source assets."
+    ))
+    general_layout.addWidget(SectionHeading("Optional engines", "Optional integrations do not block the base application."))
+    general_layout.addWidget(muted(
+        "HyperFrames is the official optional composition/render engine. The GPU Worker remains a "
+        "remote service and retains the original Concat ZIP upload contract."
+    ))
     general_layout.addStretch(1)
     tabs.addTab(general, "General")
 
-    integrations = QWidget()
-    integrations_layout = QVBoxLayout(integrations)
-    integrations_layout.setContentsMargins(16, 16, 16, 16)
-    for title, desc in [
-        ("AI Video Studio", "TTS and AI providers · not connected"),
-        ("PowerShell MCP", "Windows automation service · disconnected"),
-        ("HyperFrames", "Official rendering engine · optional"),
-    ]:
-        integrations_layout.addWidget(SectionHeading(title, desc))
-    integrations_layout.addWidget(muted("Integration settings are displayed for planning. No credentials are requested or stored here."))
-    integrations_layout.addStretch(1)
-    tabs.addTab(integrations, "Integrations")
+    if ai_settings_panel is not None:
+        tabs.addTab(ai_settings_panel, "AI Video Studio")
 
-    shortcuts = QWidget()
-    shortcuts_layout = QVBoxLayout(shortcuts)
-    shortcuts_layout.setContentsMargins(16, 16, 16, 16)
-    shortcuts_layout.addWidget(_table(
-        ["ACTION", "SHORTCUT"],
-        [["New project", "Ctrl + N"], ["Open project", "Ctrl + O"], ["Save project", "Ctrl + S"], ["Toggle workspace", "Tab"], ["Zoom timeline", "+ / −"]],
-        220,
-    ))
-    tabs.addTab(shortcuts, "Shortcuts")
+    if automation_panel is not None:
+        tabs.addTab(automation_panel, "Automation Control")
+    else:
+        unavailable = QWidget()
+        unavailable_layout = QVBoxLayout(unavailable)
+        unavailable_layout.addWidget(muted("PowerShell MCP controls are loaded when the Studio production module is initialized."))
+        tabs.addTab(unavailable, "Automation Control")
+
     panel = Panel()
     panel.layout_box.addWidget(tabs)
     layout.addWidget(panel, 1)
     return page
 
-
 def build_logs_page() -> QWidget:
     page, layout = _root()
-    clear = ActionButton("Clear view", "ghost")
-    layout.addWidget(page_header("Logs", "Application events and integration diagnostics.", [Pill("SAMPLE DATA"), clear]))
+    layout.addWidget(page_header("Logs & Diagnostics", "Live application and engine diagnostics."))
     panel = Panel()
-    panel.layout_box.addWidget(SectionHeading("Event stream", "Local demonstration entries · no live services are running"))
-    table = _table(
-        ["TIME", "LEVEL", "SOURCE", "MESSAGE"],
-        [
-            ["00:48:12", "INFO", "Application", "HyperFame Studio UI initialized"],
-            ["00:48:12", "INFO", "Workspace", "Loaded sample workspace layout"],
-            ["00:48:13", "WARN", "HyperFrames", "Engine integration is not active"],
-            ["00:48:13", "INFO", "Media Library", "Displayed 8 sample assets"],
-            ["00:48:14", "INFO", "Timeline", "Loaded local preview tracks"],
-            ["00:48:14", "WARN", "PowerShell MCP", "Connection not configured"],
-        ],
-        380,
-    )
-    panel.layout_box.addWidget(table)
-    clear.clicked.connect(lambda: table.setRowCount(0))
-    layout.addWidget(panel, 1)
+    panel.layout_box.addWidget(SectionHeading("Application events"))
+    panel.layout_box.addWidget(muted(
+        "No sample events are shown. Engine-specific output is available in the corresponding "
+        "production or export panel; persistent unified log collection remains a follow-up integration."
+    ))
+    layout.addWidget(panel)
+    layout.addStretch(1)
     return page
-
 
 def build_page(key: str, navigate) -> QWidget:
     builders = {

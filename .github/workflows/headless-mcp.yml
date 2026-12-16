@@ -1,0 +1,45 @@
+name: HyperFame Headless MCP
+
+on:
+  push:
+    branches:
+      - agent/headless-core
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "HyperFame/Desktop/src/hyperfame/modules/headless_mcp/**"
+      - "HyperFame/Desktop/tests/headless_mcp/**"
+      - "HyperFame/Desktop/src/hyperfame/core/project.py"
+      - ".github/workflows/headless-mcp.yml"
+
+jobs:
+  headless-mcp-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: HyperFame/Desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install optional MCP transport
+        run: python -m pip install -r requirements/headless-mcp.txt
+      - name: Compile Headless MCP modules
+        run: python -m compileall -q src/hyperfame/modules/headless_mcp
+      - name: Smoke-test MCP server registration
+        env:
+          PYTHONPATH: src
+        run: python -c "from hyperfame.modules.headless_mcp.server import create_server; from mcp.server.models import InitializationOptions; from mcp.server.lowlevel.server import NotificationOptions; server, services = create_server(); capabilities = server.get_capabilities(notification_options=NotificationOptions(), experimental_capabilities={}); InitializationOptions(server_name='hyperfame-headless', server_version='1.0.0', capabilities=capabilities); assert len(services.capabilities) == 29"
+      - name: Run Headless MCP acceptance tests
+        env:
+          PYTHONPATH: src
+          HYPERFAME_MCP_ROOTS: ${{ runner.temp }}/hyperfame-workspace
+        run: |
+          python -c "import os; from pathlib import Path; Path(os.environ['HYPERFAME_MCP_ROOTS']).mkdir(parents=True, exist_ok=True)"
+          python -m unittest discover -s tests/headless_mcp -v

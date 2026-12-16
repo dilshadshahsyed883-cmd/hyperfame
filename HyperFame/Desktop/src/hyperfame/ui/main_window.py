@@ -1,36 +1,31 @@
-"""Premium navigation shell for HyperFame Studio.
-
-Optional engine workspaces are hosted as isolated pages; the other shell pages
-remain independent of background render and automation processes.
-"""
+"""Single-window HyperFame shell with one shared Studio workspace."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+import re
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QSignalBlocker
 from PySide6.QtWidgets import (
-    QButtonGroup, QComboBox, QFrame, QHBoxLayout, QLabel, QMainWindow,
-    QMessageBox, QPushButton, QScrollArea, QSizeGrip, QStackedWidget, QTabWidget,
-    QVBoxLayout, QWidget
+    QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
+    QMainWindow, QMessageBox, QPushButton, QScrollArea, QSizeGrip,
+    QStackedWidget, QVBoxLayout, QWidget, QInputDialog
 )
 
-from hyperfame.ui.pages import build_page
-from hyperfame.ui.theme import APP_STYLESHEET
-from hyperfame.modules.ai_video_studio.host import AIStudioHost
+from hyperfame.core.project_context import ProjectContext
 from hyperfame.core.settings import SettingsStore
+from hyperfame.core.project import ProjectError
+from hyperfame.ui.pages import build_logs_page, build_projects_page, build_settings_page
+from hyperfame.ui.studio_workspace import StudioWorkspace
+from hyperfame.ui.theme import APP_STYLESHEET
 
 
 class MainWindow(QMainWindow):
+    """One native window; all creative tools live inside the Studio destination."""
+
     NAVIGATION = [
-        ("Home", "⌂", "OVERVIEW"),
-        ("Projects", "▦", "OVERVIEW"),
-        ("AI Video Studio", "✧", "CREATE"),
-        ("C Builder", "◫", "CREATE"),
-        ("HyperFrames", "◇", "CREATE"),
-        ("PowerShell MCP", "⌘", "AUTOMATION"),
-        ("Media Library", "▧", "PRODUCTION"),
-        ("Narration & Script", "≋", "PRODUCTION"),
-        ("Timeline Editor", "▤", "PRODUCTION"),
-        ("Render & Export", "⇧", "PRODUCTION"),
+        ("Projects", "▦", "WORKSPACE"),
+        ("Studio", "✧", "WORKSPACE"),
         ("Settings", "⚙", "SYSTEM"),
         ("Logs", "≡", "SYSTEM"),
     ]
@@ -38,12 +33,15 @@ class MainWindow(QMainWindow):
     def __init__(self, settings=None) -> None:
         super().__init__()
         self.settings = settings if settings is not None else SettingsStore()
+        self.project_context = ProjectContext(self.settings, self)
+        self._pages: dict[str, QWidget] = {}
+        self._nav_buttons: dict[str, QPushButton] = {}
+        self._studio_workspace: StudioWorkspace | None = None
+
         self.setWindowTitle("HyperFame Studio")
         self.setMinimumSize(1120, 740)
         self.resize(1600, 980)
         self.setStyleSheet(APP_STYLESHEET)
-        self._nav_buttons: dict[str, QPushButton] = {}
-        self._pages: dict[str, QWidget] = {}
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -61,7 +59,16 @@ class MainWindow(QMainWindow):
         body.addWidget(self.stack, 1)
         root.addLayout(body, 1)
         root.addWidget(self._statusbar())
-        self.navigate("Home")
+
+        self.project_context.projectChanged.connect(self._refresh_project_selector)
+        last_project = str(self.settings.get("projects.last_project", "") or "").strip()
+        if last_project and Path(last_project).exists():
+            try:
+                self.project_context.open(last_project)
+            except (OSError, ValueError):
+                pass
+        self._refresh_project_selector()
+        self.navigate("Studio")
 
     def _topbar(self) -> QWidget:
         bar = QFrame()
@@ -69,7 +76,7 @@ class MainWindow(QMainWindow):
         bar.setFixedHeight(66)
         row = QHBoxLayout(bar)
         row.setContentsMargins(20, 0, 14, 0)
-        row.setSpacing(13)
+        row.setSpacing(12)
 
         mark = QLabel("H")
         mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -88,35 +95,35 @@ class MainWindow(QMainWindow):
         brand.addWidget(edition)
         row.addWidget(mark)
         row.addLayout(brand)
+
         separator = QFrame()
         separator.setFrameShape(QFrame.Shape.VLine)
         separator.setStyleSheet("color: #2a3043;")
         row.addWidget(separator)
-
-        project_label = QLabel("PROJECT")
+        project_label = QLabel("ACTIVE PROJECT")
         project_label.setStyleSheet("font-size: 8pt; color: #7f89a2; font-weight: 700;")
         row.addWidget(project_label)
+
         self.project_selector = QComboBox()
-        self.project_selector.setMinimumWidth(205)
-        self.project_selector.addItems([
-            "The Last Render", "Wild Earth Stories", "Beyond the Signal", "No project selected",
-        ])
+        self.project_selector.setMinimumWidth(230)
+        self.project_selector.currentIndexChanged.connect(self._select_recent_project)
         row.addWidget(self.project_selector)
+
+        new_project = QPushButton("+ New")
+        new_project.setObjectName("Primary")
+        new_project.clicked.connect(self.create_project)
+        open_project = QPushButton("Open Project")
+        open_project.setObjectName("GhostButton")
+        open_project.clicked.connect(self.open_project)
+        row.addWidget(new_project)
+        row.addWidget(open_project)
         row.addStretch(1)
 
-        api_keys = QPushButton("Key  API Keys")
-        api_keys.setObjectName("GhostButton")
-        api_keys.clicked.connect(self._show_api_keys)
-        extensions = QPushButton("◇  Extensions")
-        extensions.setObjectName("GhostButton")
-        extensions.clicked.connect(self._show_extensions)
         settings = QPushButton("⚙")
         settings.setToolTip("Settings")
         settings.setObjectName("GhostButton")
         settings.setFixedWidth(38)
         settings.clicked.connect(lambda: self.navigate("Settings"))
-        row.addWidget(api_keys)
-        row.addWidget(extensions)
         row.addWidget(settings)
 
         for glyph, action, tooltip in [
@@ -171,12 +178,13 @@ class MainWindow(QMainWindow):
         bottom_layout.setContentsMargins(11, 10, 11, 10)
         bottom_layout.setSpacing(4)
         bottom_layout.addWidget(QLabel("WORKSPACE STATUS"))
-        state = QLabel("●  UI shell ready")
-        state.setStyleSheet("font-size: 9pt; color: #65d8a6; font-weight: 650;")
-        bottom_layout.addWidget(state)
-        detail = QLabel("AI Video Studio + PowerShell MCP available")
-        detail.setStyleSheet("font-size: 8pt; color: #858da5;")
-        bottom_layout.addWidget(detail)
+        self.workspace_state = QLabel("●  Studio ready")
+        self.workspace_state.setStyleSheet("font-size: 9pt; color: #65d8a6; font-weight: 650;")
+        bottom_layout.addWidget(self.workspace_state)
+        self.workspace_detail = QLabel("One shared project · one preview")
+        self.workspace_detail.setStyleSheet("font-size: 8pt; color: #858da5;")
+        self.workspace_detail.setWordWrap(True)
+        bottom_layout.addWidget(self.workspace_detail)
         layout.addWidget(bottom)
         return sidebar
 
@@ -186,86 +194,132 @@ class MainWindow(QMainWindow):
         footer.setFixedHeight(27)
         row = QHBoxLayout(footer)
         row.setContentsMargins(16, 0, 12, 0)
-        row.addWidget(QLabel("●"))
-        row.itemAt(0).widget().setStyleSheet("color: #58d6a0; font-size: 8pt;")
-        status = QLabel("Ready  ·  UI preview mode  ·  No background processes running")
-        status.setStyleSheet("font-size: 8pt; color: #858da5;")
-        row.addWidget(status)
+        dot = QLabel("●")
+        dot.setStyleSheet("color: #58d6a0; font-size: 8pt;")
+        row.addWidget(dot)
+        self.status_label = QLabel("Ready · no background services auto-started")
+        self.status_label.setStyleSheet("font-size: 8pt; color: #858da5;")
+        row.addWidget(self.status_label)
         row.addStretch(1)
-        version = QLabel("HYPERFAME  0.2  ·  DESKTOP")
+        version = QLabel("HYPERFAME  ·  DESKTOP")
         version.setStyleSheet("font-size: 7pt; letter-spacing: 1px; color: #606a82;")
         row.addWidget(version)
         row.addWidget(QSizeGrip(footer))
         return footer
 
+    def _refresh_project_selector(self, *_args) -> None:
+        blocker = QSignalBlocker(self.project_selector)
+        self.project_selector.clear()
+        self.project_selector.addItem("No project selected", "")
+        selected = str(self.project_context.root) if self.project_context.root else ""
+        for value in self.project_context.recent_projects():
+            try:
+                from hyperfame.core.project import load_project
+                root, document = load_project(value)
+                self.project_selector.addItem(str(document.get("title") or root.name), str(root))
+            except (OSError, ValueError):
+                continue
+        index = self.project_selector.findData(selected)
+        self.project_selector.setCurrentIndex(index if index >= 0 else 0)
+        del blocker
+        if selected:
+            title = self.project_context.document.get("title", Path(selected).name)
+            self.workspace_detail.setText(str(title))
+            self.status_label.setText(f"Active project · {title}")
+        else:
+            self.workspace_detail.setText("One shared project · one preview")
+            self.status_label.setText("Ready · no active project")
+
+    def _select_recent_project(self, index: int) -> None:
+        if index < 0:
+            return
+        value = self.project_selector.itemData(index)
+        if not value:
+            return
+        if self.project_context.root and str(self.project_context.root) == str(value):
+            return
+        try:
+            self.project_context.open(value)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Open Project", str(exc))
+
+    def open_project(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Open HyperFame Project", str(Path.home()))
+        if not folder:
+            return
+        try:
+            self.project_context.open(folder)
+            self.navigate("Studio")
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Open Project", str(exc))
+
+    def create_project(self) -> None:
+        title, ok = QInputDialog.getText(self, "New HyperFame Project", "Project name:")
+        if not ok or not title.strip():
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Choose project folder", str(Path.home()))
+        if not folder:
+            return
+        try:
+            self.project_context.create(folder, title.strip())
+            self.navigate("Studio")
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Create Project", str(exc))
+
+    def _ensure_studio(self) -> StudioWorkspace:
+        if self._studio_workspace is None:
+            self._studio_workspace = StudioWorkspace(self.settings, self.project_context, self)
+        return self._studio_workspace
+
     def navigate(self, page_name: str) -> None:
-        if page_name in {"AI Video Studio", "PowerShell MCP"}:
-            # Preserve the original production workspace and manual MCP controls
-            # inside the redesigned shell instead of substituting sample-only pages.
-            host = getattr(self, "_ai_studio_host", None)
-            if host is None:
-                host = AIStudioHost()
-                self._ai_studio_host = host
-                self._pages["AI Video Studio"] = host
-                self._pages["PowerShell MCP"] = host
-                self.stack.addWidget(host)
-            # Both navigation destinations share one embedded workspace; select the
-            # appropriate original inner page on every navigation event.
-            host.navigate(0 if page_name == "AI Video Studio" else 5)
-        elif page_name == "C Builder":
-            # Load the full native C Builder workspace only when selected.
-            host = self._pages.get(page_name)
-            if host is None:
-                from hyperfame.modules.c_builder.host import CBuilderHost
-                host = CBuilderHost(self.settings)
-                self._pages[page_name] = host
-                self.stack.addWidget(host)
-        elif page_name not in self._pages:
-            if page_name == "HyperFrames":
-                # The official engine is optional and starts only from its own page.
-                from hyperfame.ui.hyperframes_host import HyperFramesWorkspace
-                page = HyperFramesWorkspace(self.settings)
-            elif page_name == "Render & Export":
-                # Keep the existing export UI and expose the original GPU worker
-                # as a dedicated tab within the same production destination.
-                tabs = QTabWidget()
-                tabs.addTab(build_page(page_name, self.navigate), "Export Settings")
-                from hyperfame.ui.gpu_worker_host import GPUWorkerWorkspace
-                self._gpu_worker_host = GPUWorkerWorkspace(self.settings)
-                tabs.addTab(self._gpu_worker_host, "Scene Builder GPU Worker")
-                page = tabs
-            else:
-                page = build_page(page_name, self.navigate)
+        if page_name not in {"Projects", "Studio", "Settings", "Logs"}:
+            page_name = "Projects"
+        if page_name in self._pages and page_name != "Projects":
+            self.stack.setCurrentWidget(self._pages[page_name])
+            for name, button in self._nav_buttons.items():
+                button.setChecked(name == page_name)
+            self.setWindowTitle(f"{page_name}  ·  HyperFame Studio")
+            return
+
+        if page_name == "Studio":
+            page = self._ensure_studio()
+        elif page_name == "Projects":
+            page = build_projects_page(self.navigate, self.project_context)
+        elif page_name == "Settings":
+            studio = self._ensure_studio()
+            page = build_settings_page(
+                automation_panel=studio.automation_control_widget,
+                ai_settings_panel=studio.ai_video_studio_settings_widget,
+            )
+        else:
+            page = build_logs_page()
+
+        old = self._pages.get(page_name)
+        if old is not None:
+            self.stack.removeWidget(old)
+            old.deleteLater()
+        if page_name in {"Projects", "Settings", "Logs"}:
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QFrame.Shape.NoFrame)
             scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
             scroll.setWidget(page)
-            self._pages[page_name] = scroll
-            self.stack.addWidget(scroll)
-        self.stack.setCurrentWidget(self._pages[page_name])
+            page = scroll
+        self._pages[page_name] = page
+        self.stack.addWidget(page)
+        self.stack.setCurrentWidget(page)
         for name, button in self._nav_buttons.items():
             button.setChecked(name == page_name)
         self.setWindowTitle(f"{page_name}  ·  HyperFame Studio")
-
-    def _show_api_keys(self) -> None:
-        QMessageBox.information(
-            self,
-            "API Keys",
-            "Credential management will be connected in a later integration phase. "
-            "This UI shell does not request, store or expose API keys.",
-        )
-
-    def _show_extensions(self) -> None:
-        QMessageBox.information(
-            self,
-            "Extensions",
-            "The extension manager is a UI placeholder. Optional engines and plugins "
-            "will be registered in a later phase.",
-        )
-
     def _toggle_maximize(self) -> None:
         if self.isMaximized():
             self.showNormal()
         else:
             self.showMaximized()
+
+    def closeEvent(self, event) -> None:
+        if self._studio_workspace is not None:
+            if not self._studio_workspace.close():
+                event.ignore()
+                return
+        event.accept()

@@ -111,7 +111,8 @@ class HyperFramesAdapter:
 
     def preview_command(self, project_dir: str | Path) -> tuple[list[str], Path]:
         project = self.project_directory(project_dir)
-        return self.command(["preview", "--foreground"]), project
+        # --no-open keeps the official Studio server inside HyperFame's embedded browser.
+        return self.command(["preview", "--foreground", "--no-open", "--json"]), project
 
     def check_command(self, project_dir: str | Path) -> tuple[list[str], Path]:
         project = self.project_directory(project_dir)

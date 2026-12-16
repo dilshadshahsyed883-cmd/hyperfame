@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import uuid
 from pathlib import Path
 from typing import Callable
@@ -45,19 +47,55 @@ class _TaskRunner(QThread):
 
 
 class GPUWorkerPage(QWidget):
-    def __init__(self, settings: SettingsStore, project_provider: Callable, parent=None) -> None:
+    def __init__(self, settings: SettingsStore, project_provider: Callable, parent=None, render_jobs=None) -> None:
         super().__init__(parent)
         self.settings = settings
+        self.render_jobs = render_jobs
         self.project_provider = project_provider
         self._task: _TaskRunner | None = None
         self.bundle_path = str(settings.get("gpu_worker.last_bundle", "") or "")
+        self.bundle_project_root = str(settings.get("gpu_worker.bundle_project_root", "") or "")
+        self.bundle_project_fingerprint = str(settings.get("gpu_worker.bundle_project_fingerprint", "") or "")
+        self.current_project_root = ""
+        self.current_project_fingerprint = ""
         self.jobs = list(settings.get("gpu_worker.jobs", []) or [])
+        saved_job_roots = settings.get("gpu_worker.job_project_roots", {}) or {}
+        self.job_project_roots = dict(saved_job_roots) if isinstance(saved_job_roots, dict) else {}
         self._build_ui()
         if self.bundle_path and Path(self.bundle_path).is_file():
             self.bundle_path_edit.setText(self.bundle_path)
             self.bundle_status.setText("Previously prepared ZIP is available.")
         self._refresh_jobs_table()
 
+    @staticmethod
+    def _project_fingerprint(project: dict) -> str:
+        # Match the actual adapter inputs; display-only metadata must not stale a valid ZIP.
+        render_inputs = {
+            key: project.get(key)
+            for key in ("schema_version", "settings", "assets", "timeline")
+        }
+        metadata = project.get("metadata", {})
+        if isinstance(metadata, dict):
+            render_inputs["metadata"] = {
+                key: metadata.get(key) for key in ("concat_bridge", "c_builder")
+            }
+        payload = json.dumps(render_inputs, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def set_active_project(self, root, project) -> None:
+        self.current_project_root = str(Path(root).expanduser().resolve()) if root and project else ""
+        self.current_project_fingerprint = self._project_fingerprint(project) if project else ""
+        active = bool(self.current_project_root)
+        self.prepare_button.setEnabled(active)
+        bundle_matches = self._bundle_matches_active_project()
+        self.validate_button.setEnabled(bundle_matches)
+        self.upload_button.setEnabled(bundle_matches)
+        if self.bundle_path and not bundle_matches:
+            self.bundle_status.setText(
+                "Prepared ZIP belongs to another project or an older project revision. Prepare it again."
+            )
+        elif bundle_matches:
+            self.bundle_status.setText("Prepared ZIP matches the active project revision.")
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("Scene Builder CUDA / NVENC GPU Worker"))
@@ -136,6 +174,9 @@ class GPUWorkerPage(QWidget):
     def _log(self, message: str) -> None:
         self.logs.appendPlainText(message)
 
+    @property
+    def is_busy(self) -> bool:
+        return self._task is not None and self._task.isRunning()
     def _run_task(self, operation: Callable, on_success: Callable) -> None:
         if self._task is not None and self._task.isRunning():
             QMessageBox.information(self, "GPU Worker", "Another GPU Worker operation is running.")
@@ -207,12 +248,23 @@ class GPUWorkerPage(QWidget):
             self.bundle_path = result["path"]
             self.bundle_path_edit.setText(self.bundle_path)
             self.settings.set("gpu_worker.last_bundle", self.bundle_path)
-            self.bundle_status.setText(
-                f"Original ZIP round-trip verified · {result['files']} media files · "
-                f"{result['references']} references · contract "
-                f"{result.get('render_contract', {}).get('id', 'not declared')} v"
-                f"{result.get('render_contract', {}).get('version', '?')}"
-            )
+            self.bundle_project_root = str(root.resolve())
+            self.bundle_project_fingerprint = self._project_fingerprint(project_snapshot)
+            self.settings.set("gpu_worker.bundle_project_root", self.bundle_project_root)
+            self.settings.set("gpu_worker.bundle_project_fingerprint", self.bundle_project_fingerprint)
+            active_root, active_project = self.project_provider()
+            self.set_active_project(active_root, active_project)
+            if self._bundle_matches_active_project():
+                self.bundle_status.setText(
+                    f"Original ZIP round-trip verified · {result['files']} media files · "
+                    f"{result['references']} references · contract "
+                    f"{result.get('render_contract', {}).get('id', 'not declared')} v"
+                    f"{result.get('render_contract', {}).get('version', '?')}"
+                )
+            else:
+                self.bundle_status.setText(
+                    "ZIP prepared for the previous project revision. Prepare again for the currently active project."
+                )
             self._log(f"Prepared GPU ZIP: {self.bundle_path}")
             self._log("ZIP was packed and restored by the pinned original project_bundle.py.")
         self._run_task(
@@ -221,6 +273,9 @@ class GPUWorkerPage(QWidget):
         )
 
     def _validate_bundle(self) -> None:
+        if not self._bundle_matches_active_project():
+            QMessageBox.information(self, "GPU Worker", "Prepare a ZIP for the current active project revision first.")
+            return
         path = Path(self.bundle_path)
         if not path.is_file():
             QMessageBox.information(self, "GPU Worker", "Prepare or select a GPU ZIP first.")
@@ -241,6 +296,9 @@ class GPUWorkerPage(QWidget):
         self._run_task(lambda _progress: client.validate_manifest(manifest), success)
 
     def _upload_bundle(self) -> None:
+        if not self._bundle_matches_active_project():
+            QMessageBox.information(self, "GPU Worker", "Prepare a ZIP for the current active project revision first.")
+            return
         path = Path(self.bundle_path)
         if not path.is_file():
             QMessageBox.information(self, "GPU Worker", "Prepare a GPU ZIP first.")
@@ -265,10 +323,13 @@ class GPUWorkerPage(QWidget):
             if job_id not in self.jobs:
                 self.jobs.append(job_id)
                 self.settings.set("gpu_worker.jobs", self.jobs)
+            self.job_project_roots[job_id] = self.bundle_project_root
+            self.settings.set("gpu_worker.job_project_roots", self.job_project_roots)
             self.settings.set("gpu_worker.pending_job_id", "")
             self.settings.set("gpu_worker.pending_bundle", "")
             self.bundle_status.setText("Worker validation passed; resumable upload completed.")
             self._log(f"Job {job_id}: {result.get('state', 'accepted')}")
+            self._record_shared_remote_job(job_id, result)
             self._refresh_jobs_table({job_id: result})
         self._run_task(operation, success)
 
@@ -278,6 +339,52 @@ class GPUWorkerPage(QWidget):
             return None
         return self.jobs_table.item(row, 0).text()
 
+    def _bundle_matches_active_project(self) -> bool:
+        return bool(
+            self.current_project_root and self.bundle_path and Path(self.bundle_path).is_file()
+            and self.bundle_project_root == self.current_project_root
+            and self.bundle_project_fingerprint == self.current_project_fingerprint
+        )
+    def _record_shared_remote_job(self, job_id: str, status: dict) -> None:
+        if self.render_jobs is None:
+            return
+        root = self.job_project_roots.get(job_id, self.bundle_project_root)
+        state = str(status.get("state", "queued")).casefold()
+        state_map = {
+            "accepted": "queued", "pending": "queued", "queued": "queued",
+            "running": "running", "processing": "running",
+            "completed": "completed", "complete": "completed",
+            "failed": "failed", "error": "failed",
+            "cancelled": "cancelled", "canceled": "cancelled",
+            "unavailable": "unknown", "unknown": "unknown",
+        }
+        normalized = state_map.get(state, "unknown")
+        progress = status.get("progress_percent", status.get("progress"))
+        if not isinstance(progress, (int, float)):
+            progress = None
+        error = str(status.get("error", ""))
+        message = str(status.get("message") or status.get("state") or "Remote job accepted")
+        store_id = f"gpu-worker:{job_id}"
+        existing = self.render_jobs.get(store_id)
+        if state in {"unavailable", "unknown"} and existing is not None:
+            self.render_jobs.update(
+                store_id,
+                message="Remote status temporarily unavailable",
+                error=error or message,
+            )
+            return
+        if existing is None:
+            self.render_jobs.create(
+                "gpu_worker", "remote render", str(root or ""), job_id=store_id,
+                external_id=job_id, status=normalized, message=message,
+            )
+        changes = {"status": normalized, "message": message, "error": error}
+        if progress is not None:
+            changes["progress"] = max(0.0, min(100.0, float(progress)))
+        output_path = status.get("output_path") or status.get("output_file")
+        if output_path:
+            changes["output_path"] = str(output_path)
+        self.render_jobs.update(store_id, **changes)
     def _refresh_jobs_table(self, statuses: dict | None = None) -> None:
         statuses = statuses or {}
         self.jobs_table.setRowCount(len(self.jobs))
@@ -324,6 +431,7 @@ class GPUWorkerPage(QWidget):
         def success(result):
             self._refresh_jobs_table(result)
             for job_id, status in result.items():
+                self._record_shared_remote_job(job_id, status)
                 state = status.get("state", "unknown")
                 self._log(f"Job {job_id}: {state}" + (f" — {status['error']}" if status.get("error") else ""))
         self._run_task(operation, success)
@@ -339,6 +447,7 @@ class GPUWorkerPage(QWidget):
             QMessageBox.warning(self, "GPU Worker", str(exc))
             return
         def success(result):
+            self._record_shared_remote_job(job_id, result)
             self._refresh_jobs_table({job_id: result})
             self._log(f"Job {job_id}: {result.get('state', 'cancellation requested')}")
         self._run_task(lambda _progress: client.cancel_job(job_id), success)
@@ -362,6 +471,10 @@ class GPUWorkerPage(QWidget):
             QMessageBox.warning(self, "GPU Worker", str(exc))
             return
         def success(result):
+            if self.render_jobs is not None:
+                store_id = f"gpu-worker:{job_id}"
+                if self.render_jobs.get(store_id) is not None:
+                    self.render_jobs.update(store_id, status="completed", progress=100, output_path=str(result), message="Remote render downloaded")
             self._log(f"Rendered MP4 downloaded: {result}")
             QMessageBox.information(self, "GPU Worker", f"Output saved to:\n{result}")
         self._run_task(lambda _progress: client.download_output(job_id, destination), success)
