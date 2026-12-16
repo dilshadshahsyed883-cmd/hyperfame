@@ -232,6 +232,7 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
          .map(name=>String(name).replace(/[^a-zA-Z0-9 _-]/g,''))
          .filter((name,index,all)=>name&&all.indexOf(name)===index);
        el.style.fontFamily=stack.map(name=>'"'+name+'"').join(', ')+', sans-serif';
+       el.style.direction='auto';el.style.unicodeBidi='plaintext';
        el.style.fontSize=Math.max(.5,Math.min(100,safeNumber(style.fontSize,.05)*100))+'cqh';
        el.style.fontWeight=String(Math.max(100,Math.min(900,safeNumber(style.fontWeight,600))));
        el.style.fontStyle=style.italic?'italic':'normal';
