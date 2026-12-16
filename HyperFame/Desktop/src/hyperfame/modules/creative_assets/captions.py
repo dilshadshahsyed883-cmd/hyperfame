@@ -341,6 +341,10 @@ def apply_srt_cues(
     if not cues:
         raise CreativeAssetError("The SRT file contains no caption cues.")
     preset = builtin_caption_preset(preset_id)
+    if preset["style"].get("karaoke"):
+        raise CreativeAssetError("SRT has cue-level timing only. Use a non-karaoke preset or import a GPU word-timing artifact.")
+    if not math.isfinite(float(start_offset)) or float(start_offset) < 0:
+        raise CreativeAssetError("Caption start offset must be a finite non-negative value.")
     add_font_to_project(context, preset["style"].get("fontFamily", "Hanken Grotesk"))
     root, document = _open_project(context)
     timeline = _timeline(document)
