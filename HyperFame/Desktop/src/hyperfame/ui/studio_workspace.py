@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLabel, QMessageBox, QStackedWidget,
+    QComboBox, QLabel, QMessageBox, QStackedWidget,
     QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -15,6 +17,13 @@ from hyperfame.ui.browser_preview import BrowserPreviewPanel
 from hyperfame.ui.gpu_worker_host import GPUWorkerWorkspace
 from hyperfame.ui.hyperframes_host import HyperFramesWorkspace
 from hyperfame.ui.render_jobs import RenderJobsPanel
+from hyperfame.ui.external_editors import (
+    create_capcut_draft,
+    create_scene_builder_export,
+    find_capcut_executable,
+    find_scene_builder_executable,
+    launch_external_editor,
+)
 
 
 class StudioWorkspace(QWidget):
@@ -46,7 +55,7 @@ class StudioWorkspace(QWidget):
         layout.addWidget(self.workspace_tabs)
 
     def _build_export_panel(self) -> QWidget:
-        """Present local rendering, official HyperFrames and manual GPU ZIP preparation."""
+        """Show render engines and external-editor actions in one dropdown."""
         page = QWidget(self)
         layout = QVBoxLayout(page)
         layout.setContentsMargins(14, 14, 14, 14)
@@ -55,71 +64,104 @@ class StudioWorkspace(QWidget):
         heading = QLabel("Export & Render")
         heading.setStyleSheet("font-size: 18px; font-weight: 700;")
         layout.addWidget(heading)
-        layout.addWidget(QLabel(
-            "Choose how to export the active project. Each rendering engine keeps its own "
-            "settings and capability checks. GPU ZIP preparation only creates a file; "
-            "you upload it yourself through your website."
-        ))
 
-        selector_row = QHBoxLayout()
-        selector_row.addWidget(QLabel("Rendering method"))
         self.engine_selector = QComboBox()
         self.engine_selector.setMinimumHeight(36)
         self.engine_selector.addItem("Local Render (FFmpeg)", "ffmpeg")
         self.engine_selector.addItem("HyperFrames Engine", "hyperframes")
         self.engine_selector.addItem("Prepare GPU ZIP", "gpu_zip")
-        selector_row.addWidget(self.engine_selector, 1)
-        layout.addLayout(selector_row)
-
-        self.engine_description = QLabel()
-        self.engine_description.setObjectName("Muted")
-        self.engine_description.setWordWrap(True)
-        layout.addWidget(self.engine_description)
+        self.engine_selector.insertSeparator(3)
+        self.engine_selector.addItem("Open in CapCut", "capcut")
+        self.engine_selector.addItem("Open in Scene Builder", "scene_builder")
+        layout.addWidget(self.engine_selector)
 
         self.engine_pages = QStackedWidget(page)
         self.engine_pages.addWidget(self.ai_video_studio.export_widget)
         self.engine_pages.addWidget(self.hyperframes)
         self.engine_pages.addWidget(self.gpu_worker)
-        self.engine_selector.currentIndexChanged.connect(self.engine_pages.setCurrentIndex)
-        self.engine_selector.currentIndexChanged.connect(self._refresh_engine_description)
         layout.addWidget(self.engine_pages, 1)
 
         saved_engine = str(self.settings.get("export.selected_engine", "ffmpeg") or "ffmpeg")
         saved_index = {"ffmpeg": 0, "hyperframes": 1, "gpu_zip": 2, "gpu_worker": 2}.get(saved_engine, 0)
+        self._last_render_index = saved_index
         self.engine_selector.setCurrentIndex(saved_index)
-        self.engine_selector.currentIndexChanged.connect(self._persist_selected_engine)
-        self._refresh_engine_description()
+        self.engine_pages.setCurrentIndex(saved_index)
+        self.engine_selector.currentIndexChanged.connect(self._on_engine_selection_changed)
 
         self.render_jobs_panel = RenderJobsPanel(self.render_jobs, page)
         self.render_jobs_panel.cancelRequested.connect(self._cancel_render_job)
         layout.addWidget(self.render_jobs_panel)
-        self.project_context.projectChanged.connect(self._refresh_engine_description)
-        self.project_context.projectUpdated.connect(self._refresh_engine_description)
         return page
 
-    def _persist_selected_engine(self, index: int) -> None:
+    def _on_engine_selection_changed(self, index: int) -> None:
         key = self.engine_selector.itemData(index)
-        if key:
-            self.settings.set("export.selected_engine", str(key))
-
-    def _refresh_engine_description(self, *_args) -> None:
-        if not hasattr(self, "engine_selector"):
+        if key == "capcut":
+            self._restore_render_selection()
+            self._open_in_capcut()
             return
-        engine = self.engine_selector.currentData()
-        if engine == "ffmpeg":
-            self.engine_description.setText(
-                "Render locally on this PC using the AI Video Studio / FFmpeg production pipeline."
+        if key == "scene_builder":
+            self._restore_render_selection()
+            self._open_in_scene_builder()
+            return
+        if key not in {"ffmpeg", "hyperframes", "gpu_zip"}:
+            self._restore_render_selection()
+            return
+
+        self._last_render_index = index
+        self.engine_pages.setCurrentIndex(index)
+        self.settings.set("export.selected_engine", str(key))
+
+    def _restore_render_selection(self) -> None:
+        self.engine_selector.blockSignals(True)
+        self.engine_selector.setCurrentIndex(self._last_render_index)
+        self.engine_selector.blockSignals(False)
+
+    def _open_in_capcut(self) -> None:
+        if not self.project_context.is_open:
+            QMessageBox.information(self, "CapCut", "Open a HyperFame project first.")
+            return
+        try:
+            draft = create_capcut_draft(self.project_context.root, self.project_context.document)
+            executable = find_capcut_executable()
+            if executable:
+                launch_external_editor(executable, draft)
+                QMessageBox.information(
+                    self, "CapCut", f"CapCut draft created and opened at:{chr(10)}{draft}"
+                )
+            else:
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(draft)))
+                QMessageBox.warning(
+                    self, "CapCut not found",
+                    f"The CapCut draft was created here:{chr(10)}{draft}{chr(10)}{chr(10)}"
+                    "Install CapCut to launch it directly.",
+                )
+        except Exception as exc:
+            QMessageBox.warning(self, "Open in CapCut", str(exc))
+
+    def _open_in_scene_builder(self) -> None:
+        if not self.project_context.is_open:
+            QMessageBox.information(self, "Scene Builder", "Open a HyperFame project first.")
+            return
+        try:
+            export_dir, concat_file = create_scene_builder_export(
+                self.project_context.root, self.project_context.document
             )
-        elif engine == "hyperframes":
-            self.engine_description.setText(
-                "Use the official HyperFrames engine. Synchronize the project, check compatibility, "
-                "then render using HyperFrames settings below."
-            )
-        else:
-            self.engine_description.setText(
-                "Prepare a ZIP in the original Scene Builder Concat format. No upload or remote "
-                "render is started here; upload the prepared ZIP manually through your website."
-            )
+            executable = find_scene_builder_executable()
+            if executable:
+                launch_external_editor(executable, export_dir)
+                QMessageBox.information(
+                    self, "Scene Builder",
+                    f"Scene Builder Concat export created:{chr(10)}{concat_file}{chr(10)}{chr(10)}"
+                    "Scene Builder was launched. If it does not load automatically, open concat.json from the export folder.",
+                )
+            else:
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(export_dir)))
+                QMessageBox.warning(
+                    self, "Scene Builder not found",
+                    f"The Concat export was created here:{chr(10)}{concat_file}",
+                )
+        except Exception as exc:
+            QMessageBox.warning(self, "Open in Scene Builder", str(exc))
 
     def _cancel_render_job(self, job_id: str) -> None:
         job = self.render_jobs.get(job_id)
