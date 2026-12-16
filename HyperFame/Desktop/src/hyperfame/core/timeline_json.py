@@ -274,12 +274,18 @@ def _normalize_settings(value: Any, project: dict[str, Any], timeline_fps: float
 
 def _approval_fingerprint(project: dict[str, Any], requirements: dict[str, Any]) -> str:
     assets = _project_assets(project)
+    c_builder = project.get("metadata", {}).get("c_builder", {})
     relevant = {
         "timeline": project.get("timeline", {}),
+        "settings": project.get("settings", {}),
         "assets": sorted(
             (asset_id, row.get("path"), row.get("media_type"), row.get("duration"))
             for asset_id, row in assets.items()
         ),
+        "narration": {
+            key: c_builder.get(key)
+            for key in ("narration_sections", "narration_cues", "preferences")
+        } if isinstance(c_builder, dict) else {},
         "requirements": requirements,
     }
     encoded = json.dumps(relevant, sort_keys=True, ensure_ascii=False, allow_nan=False, default=str)
@@ -345,7 +351,11 @@ def normalize_timeline_payload(payload: Any, project: dict[str, Any]) -> dict[st
     timeline_data = payload.get("timeline", payload)
     if not isinstance(timeline_data, dict):
         raise ValueError("Timeline JSON must contain a timeline object.")
-    settings_source = payload.get("settings", project.get("settings", {}))
+    settings_source = payload.get("settings")
+    if not isinstance(settings_source, dict):
+        settings_source = dict(project.get("settings", {}))
+        if "fps" in timeline_data:
+            settings_source["fps"] = timeline_data["fps"]
     metadata_source = payload.get("metadata", {})
     planner_source = (
         metadata_source.get("timeline_planner", {})
@@ -497,10 +507,25 @@ def validate_project_timeline(project: dict[str, Any]) -> dict[str, Any]:
         path = asset.get("path")
         if path and not Path(str(path)).expanduser().is_file():
             errors.append(f"Media file is unavailable: {asset.get('filename') or clip.asset_id}")
+        source_duration = asset.get("duration")
+        if source_duration is not None and clip.kind in {"video", "audio"}:
+            try:
+                available = float(source_duration)
+            except (TypeError, ValueError):
+                available = 0.0
+            required = clip.source_in + clip.duration * clip.playback_rate
+            if available > 0 and required > available + 0.001:
+                errors.append(
+                    f"Clip source range exceeds media duration: {asset.get('filename') or clip.asset_id}"
+                )
     if requirements["require_visual_media"] and not visual_clips:
         errors.append("At least one image or video scene is required.")
+    track_names = {track.track_id: track.name.casefold() for track in timeline.tracks}
     if requirements["require_narration"] and not any(
-        clip.kind == "audio" and (clip.properties or {}).get("role") in {"narration", "intro_narration"}
+        clip.kind == "audio" and (
+            (clip.properties or {}).get("role") in {"narration", "intro_narration"}
+            or "narrat" in track_names.get(clip.track_id, "")
+        )
         for clip in audio_clips
     ):
         errors.append("A narration audio clip is required.")
