@@ -14,6 +14,7 @@ def test_chatgpt_mcp_server_exposes_native_and_windows_tools(monkeypatch, tmp_pa
         "hyperfame.modules.ai_video_studio.powershell_mcp.server"
     )
 
+    assert module.mcp.name == "HyperFame MCP"
     tools = asyncio.run(module.mcp.list_tools())
     names = [tool.name for tool in tools]
     available = set(names)
