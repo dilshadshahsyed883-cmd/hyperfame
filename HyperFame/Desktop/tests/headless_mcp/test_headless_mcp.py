@@ -292,7 +292,10 @@ class HeadlessMCPTests(unittest.TestCase):
         self.assertTrue(set(EXPECTED_TOOLS).issubset(registered))
 
     def test_native_preview_images_are_returned_as_mcp_image_content(self):
-        from mcp.types import ImageContent, TextContent
+        try:
+            from mcp.types import ImageContent, TextContent
+        except ImportError:
+            self.skipTest("The optional MCP SDK is not installed in this desktop-only test environment.")
         from hyperfame.modules.headless_mcp.server import _tool_response_content
 
         blocks = _tool_response_content({
