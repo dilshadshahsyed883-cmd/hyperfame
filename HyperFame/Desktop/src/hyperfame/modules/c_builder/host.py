@@ -260,6 +260,7 @@ class CBuilderHost(QWidget):
         inspector = QFormLayout()
         inspector.addRow("Timeline start", self.clip_start)
         inspector.addRow("Track", self.clip_track)
+        self.clip_track.show()
         inspector.addRow("Duration", self.clip_duration)
         inspector.addRow("Source in", self.clip_source_in)
         inspector.addRow("Playback speed", self.clip_speed)
@@ -1999,6 +2000,7 @@ class CBuilderHost(QWidget):
                 project_assets.append(asset.to_dict())
             self._save_active_project()
             self._refresh_timeline()
+            self._select_scene_by_id(clip.clip_id)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Scenes", str(exc))
 
