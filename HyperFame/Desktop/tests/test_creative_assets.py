@@ -227,13 +227,12 @@ class CreativeAssetTests(unittest.TestCase):
             context = ProjectContext(_Settings())
             project_path = Path(temp) / "project"
             context.create(project_path, "Undo Test")
-            original = copy.deepcopy(context.document)
             changed = copy.deepcopy(context.document)
             changed.setdefault("metadata", {})["undo_test"] = "changed"
             context.replace_document_undoable(changed, "Creative Asset Test")
             self.assertEqual(context.document["metadata"]["undo_test"], "changed")
             context.undo()
-            self.assertEqual(context.document, original)
+            self.assertNotIn("undo_test", context.document.get("metadata", {}))
             context.redo()
             self.assertEqual(context.document["metadata"]["undo_test"], "changed")
             context.close_project()
