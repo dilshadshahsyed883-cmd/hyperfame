@@ -5,8 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QComboBox, QLabel, QMessageBox, QStackedWidget,
-    QTabWidget, QVBoxLayout, QWidget,
+    QLabel, QMessageBox, QPushButton, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from hyperfame.core.render_jobs import RenderJobStore
@@ -42,8 +41,8 @@ class StudioWorkspace(QWidget):
         self.gpu_worker = GPUWorkerWorkspace(settings, project_context=project_context, parent=self, render_jobs=self.render_jobs)
 
         # Keep the main production workflow focused on the planner and preview.
-        # Export offers three independent destinations: local FFmpeg, official
-        # HyperFrames, or a worker-compatible ZIP for manual website upload.
+        # Export Queue contains five direct tabs, all sharing the active project
+        # context and the same render-job queue.
         self.workspace_tabs = QTabWidget(self)
         self.workspace_tabs.setDocumentMode(True)
         self.workspace_tabs.addTab(self.c_builder, "1. Timeline Planner")
@@ -54,8 +53,32 @@ class StudioWorkspace(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.workspace_tabs)
 
+    def _build_external_action_page(
+        self, title: str, description: str, button_text: str, callback
+    ) -> QWidget:
+        """Create a small action page for an external editor destination."""
+        page = QWidget(self)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(12)
+
+        heading = QLabel(title)
+        heading.setStyleSheet("font-size: 16px; font-weight: 700;")
+        layout.addWidget(heading)
+
+        details = QLabel(description)
+        details.setWordWrap(True)
+        layout.addWidget(details)
+
+        action = QPushButton(button_text)
+        action.setMinimumHeight(38)
+        action.clicked.connect(callback)
+        layout.addWidget(action)
+        layout.addStretch(1)
+        return page
+
     def _build_export_panel(self) -> QWidget:
-        """Show render engines and external-editor actions in one dropdown."""
+        """Show all five export destinations as visible tabs."""
         page = QWidget(self)
         layout = QVBoxLayout(page)
         layout.setContentsMargins(14, 14, 14, 14)
@@ -65,56 +88,55 @@ class StudioWorkspace(QWidget):
         heading.setStyleSheet("font-size: 18px; font-weight: 700;")
         layout.addWidget(heading)
 
-        self.engine_selector = QComboBox()
-        self.engine_selector.setMinimumHeight(36)
-        self.engine_selector.addItem("Local Render (FFmpeg)", "ffmpeg")
-        self.engine_selector.addItem("HyperFrames Engine", "hyperframes")
-        self.engine_selector.addItem("Prepare GPU ZIP", "gpu_zip")
-        self.engine_selector.insertSeparator(3)
-        self.engine_selector.addItem("Open in CapCut", "capcut")
-        self.engine_selector.addItem("Open in Scene Builder", "scene_builder")
-        layout.addWidget(self.engine_selector)
-
-        self.engine_pages = QStackedWidget(page)
-        self.engine_pages.addWidget(self.ai_video_studio.export_widget)
-        self.engine_pages.addWidget(self.hyperframes)
-        self.engine_pages.addWidget(self.gpu_worker)
-        layout.addWidget(self.engine_pages, 1)
+        self.engine_tabs = QTabWidget(page)
+        self.engine_tabs.setDocumentMode(True)
+        self.engine_tabs.setMovable(False)
+        self.engine_tabs.setUsesScrollButtons(True)
+        self.engine_tabs.addTab(self.ai_video_studio.export_widget, "Local Render")
+        self.engine_tabs.addTab(self.hyperframes, "HyperFrames Engine")
+        self.engine_tabs.addTab(self.gpu_worker, "Prepare ZIP")
+        self.engine_tabs.addTab(
+            self._build_external_action_page(
+                "Open in CapCut",
+                "Create a CapCut draft from the active HyperFame timeline and open it in CapCut. Source media remains unchanged.",
+                "Create and Open CapCut Draft",
+                self._open_in_capcut,
+            ),
+            "Open in CapCut",
+        )
+        self.engine_tabs.addTab(
+            self._build_external_action_page(
+                "Open in Scene Builder",
+                "Export the active project to Scene Builder Concat JSON, then launch Scene Builder or open the export folder.",
+                "Export and Open in Scene Builder",
+                self._open_in_scene_builder,
+            ),
+            "Open in Scene Builder",
+        )
+        layout.addWidget(self.engine_tabs, 1)
 
         saved_engine = str(self.settings.get("export.selected_engine", "ffmpeg") or "ffmpeg")
         saved_index = {"ffmpeg": 0, "hyperframes": 1, "gpu_zip": 2, "gpu_worker": 2}.get(saved_engine, 0)
-        self._last_render_index = saved_index
-        self.engine_selector.setCurrentIndex(saved_index)
-        self.engine_pages.setCurrentIndex(saved_index)
-        self.engine_selector.currentIndexChanged.connect(self._on_engine_selection_changed)
+        self.engine_tabs.setCurrentIndex(saved_index)
+        self.engine_tabs.currentChanged.connect(self._on_engine_tab_changed)
 
         self.render_jobs_panel = RenderJobsPanel(self.render_jobs, page)
         self.render_jobs_panel.cancelRequested.connect(self._cancel_render_job)
         layout.addWidget(self.render_jobs_panel)
         return page
 
-    def _on_engine_selection_changed(self, index: int) -> None:
-        key = self.engine_selector.itemData(index)
-        if key == "capcut":
-            self._restore_render_selection()
+    def _on_engine_tab_changed(self, index: int) -> None:
+        # The first three tabs are render destinations and persist as the
+        # selected engine. The final two tabs execute their existing editor
+        # hand-off workflows when opened; their page buttons allow rerunning.
+        engine_keys = {0: "ffmpeg", 1: "hyperframes", 2: "gpu_zip"}
+        key = engine_keys.get(index)
+        if key is not None:
+            self.settings.set("export.selected_engine", key)
+        elif index == 3:
             self._open_in_capcut()
-            return
-        if key == "scene_builder":
-            self._restore_render_selection()
+        elif index == 4:
             self._open_in_scene_builder()
-            return
-        if key not in {"ffmpeg", "hyperframes", "gpu_zip"}:
-            self._restore_render_selection()
-            return
-
-        self._last_render_index = index
-        self.engine_pages.setCurrentIndex(index)
-        self.settings.set("export.selected_engine", str(key))
-
-    def _restore_render_selection(self) -> None:
-        self.engine_selector.blockSignals(True)
-        self.engine_selector.setCurrentIndex(self._last_render_index)
-        self.engine_selector.blockSignals(False)
 
     def _open_in_capcut(self) -> None:
         if not self.project_context.is_open:
