@@ -349,6 +349,7 @@ class CreativeAssetsPanel(QWidget):
 
     def _refresh_caption_sources(self):
         self.caption_source.clear()
+        self.caption_clip_source.clear()
         if not getattr(self.project_context, "is_open", False):
             return
         try:
@@ -536,8 +537,9 @@ class CreativeAssetsPanel(QWidget):
 
     def _save_custom_caption(self):
         preset_id = self._selected_caption_preset()
-        if not preset_id:
-            self._show_error("Select a built-in caption style first.")
+        clip_id = self.caption_clip_source.currentData()
+        if not preset_id and not clip_id:
+            self._show_error("Select a built-in caption style or an existing text clip.")
             return
         name, accepted = QInputDialog.getText(self, "Save Caption Preset", "Preset name:")
         if not accepted:
