@@ -1095,6 +1095,32 @@ class MainWindow(QMainWindow):
         self.settings_data["clip_selection_percentage"] = int(value)
         save_settings(self.settings_data)
 
+    def save_groq_key_from_settings(self):
+        value = self.groq_api_key_input.text().strip()
+        if not value:
+            QMessageBox.warning(self, "API key required", "Enter your Groq API key before saving.")
+            return
+        try:
+            save_groq_key(value)
+            self.refresh_engine_status()
+            QMessageBox.information(self, "Saved", "Groq API key was encrypted and saved successfully.")
+        except Exception as exc:
+            QMessageBox.critical(self, "Could not save key", str(exc))
+
+    def remove_groq_key_from_settings(self):
+        answer = QMessageBox.question(
+            self, "Remove Groq key",
+            "Remove the saved Groq API key from this computer?",
+        )
+        if answer == QMessageBox.Yes:
+            try:
+                save_groq_key("")
+                self.groq_api_key_input.clear()
+                self.refresh_engine_status()
+                QMessageBox.information(self, "Removed", "Saved Groq API key removed.")
+            except Exception as exc:
+                QMessageBox.critical(self, "Could not remove key", str(exc))
+
     def make_settings(self):
         page, lay = self.page_shell("Settings", "Application preferences and live engine checks.")
 
@@ -1169,13 +1195,43 @@ class MainWindow(QMainWindow):
         refresh = QPushButton("Refresh checks")
         refresh.clicked.connect(self.refresh_engine_status)
         controls.addWidget(refresh)
-        configure = QPushButton("Configure API Key")
-        configure.setObjectName("Primary")
-        configure.clicked.connect(self.open_groq_settings)
-        controls.addWidget(configure)
         status_layout.addLayout(controls)
         status_layout.addWidget(label("Groq key storage uses Windows DPAPI. A saved key is not connection-tested until an API request succeeds.", "Muted"))
         lay.addWidget(status_panel)
+
+        # Keep Groq configuration directly in General, beside the existing AI Studio controls.
+        groq_panel, groq_layout = panel("Groq API")
+        groq_layout.addWidget(label(
+            "Configure the API key used for transcription and AI Video Studio services.",
+            "Muted",
+        ))
+        key_row = QHBoxLayout()
+        key_row.addWidget(label("API key", "Muted"))
+        self.groq_api_key_input = QLineEdit()
+        self.groq_api_key_input.setEchoMode(QLineEdit.Password)
+        self.groq_api_key_input.setPlaceholderText("gsk_...")
+        self.groq_api_key_input.setText(load_groq_key())
+        key_row.addWidget(self.groq_api_key_input, 1)
+        show_key = QCheckBox("Show")
+        show_key.toggled.connect(
+            lambda checked: self.groq_api_key_input.setEchoMode(
+                QLineEdit.Normal if checked else QLineEdit.Password
+            )
+        )
+        key_row.addWidget(show_key)
+        save_key = QPushButton("Save API Key")
+        save_key.setObjectName("Primary")
+        save_key.clicked.connect(self.save_groq_key_from_settings)
+        key_row.addWidget(save_key)
+        remove_key = QPushButton("Remove")
+        remove_key.clicked.connect(self.remove_groq_key_from_settings)
+        key_row.addWidget(remove_key)
+        groq_layout.addLayout(key_row)
+        groq_layout.addWidget(label(
+            "Encrypted with Windows DPAPI. The key is never stored in project.json.",
+            "Muted",
+        ))
+        lay.addWidget(groq_panel)
         lay.addStretch()
         self.refresh_engine_status()
         return page
