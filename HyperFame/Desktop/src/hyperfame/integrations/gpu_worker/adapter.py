@@ -149,6 +149,8 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
         if native_original is not None and not isinstance(native_original, dict):
             raise GPUCompatibilityError(f"Clip {clip.clip_id} has invalid retained native Concat data.")
         effects = properties.get("videoEffects", [])
+        if not effects and isinstance(native_original, dict):
+            effects = native_original.get("videoEffects", [])
         if not isinstance(effects, list):
             raise GPUCompatibilityError(f"Clip {clip.clip_id} videoEffects must be a list.")
         clip_look_ids = {
