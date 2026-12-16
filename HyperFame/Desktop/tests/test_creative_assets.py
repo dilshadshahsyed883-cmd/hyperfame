@@ -172,8 +172,10 @@ class CreativeAssetTests(unittest.TestCase):
                 sound = import_user_sound_to_mine(input_wav)
                 self.assertEqual(sound["name"], "user-sound")
                 timeline = TimelineDocument(fps=30.0, duration=0.0, tracks=[], clips=[])
+                project_root = root / "project"
+                project_root.mkdir()
                 context = _FakeProjectContext(
-                    root / "project",
+                    project_root,
                     {"metadata": {}, "assets": [], "timeline": timeline.to_dict()},
                 )
                 clip_id = add_mine_sound_to_timeline(context, sound["id"])
