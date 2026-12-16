@@ -130,3 +130,24 @@ This implementation status is based on committed source inspection. It is not a 
 This branch update records implementation and automated checks, not production readiness or completion of all acceptance criteria.
 
 
+
+
+## Creative Assets — Issue #9
+
+### Added on \`agent/creative-assets\`
+- Source-backed Creative Assets catalogue with enforced counts for 56 sound effects, 37 font families / 52 font files / 37 licenses, 32 general text presets, 9 GPU caption presets, 21 filter looks, 10 LUTs and 56 transparent overlays.
+- SHA-256 asset manifest generation, including synthesized WAV hashes and license/source metadata.
+- Offline SFX browser, deterministic upstream waveform synthesis, persistent favorites, user WAV Mine library and project-owned sound copies.
+- Render-only transition-SFX manifest projection with reserved ID and project-local cache validation; source project data is not mutated during projection.
+- Bundled font installation with the upstream Inter/Hanken/Noto script fallback stack; custom TTF/OTF fonts are supported for local preview and explicitly rejected by GPU preflight when not portable.
+- General text preset import/title creation, nine GPU caption styles, staged non-destructive SRT preview, SRT/word-timing export, GPU caption request/artifact validation, custom caption preset CRUD and apply-to-selected/all actions.
+- Native non-destructive Adjust + LUT grading stages, independent LUT intensity, selective clear that preserves manual effects, and a separate read-only view of the 21 source filter looks.
+- Project-owned PNG overlays on a dedicated top video track.
+- Shared project undo/redo support for Creative Assets edits and regression tests.
+
+### Remaining issue #9 limitations
+- The four combined preset labels (Cinematic, Sports Vibrant, Dark Documentary and Natural HD) are known, but their exact LUT/filter recipes are not present in the pinned source files. They are listed but Apply remains disabled until the exact values are supplied.
+- Browser preview does not emulate the GPU Adjust/LUT renderer; final render remains authoritative.
+- User-installed custom fonts are local-preview only; GPU rendering reports a compatibility error rather than substituting a bundled face.
+- Remote asset shelves are optional and are not required for offline operation.
+- Regression tests have been added; execution status is pending CI.
