@@ -150,6 +150,8 @@ def _font_catalogue(root: Path) -> tuple[list[dict[str, Any]], dict[str, str], s
             token = "NotoSansCJK"
         license_name = f"LICENSE-{token}.txt"
         license_path = font_root / license_name
+        if not license_path.is_file():
+            raise AssetSourceUnavailable(f"Bundled font license notice is missing: {license_name}")
         rows.append({
             "id": "font." + re.sub(r"[^a-z0-9]+", "-", family.casefold()).strip("-"),
             "family": family,
@@ -353,15 +355,23 @@ def build_asset_manifest() -> dict[str, Any]:
                        {"category": sound["category"], "duration_seconds": sound["duration_seconds"],
                         "default_gain": sound["default_gain"], "source_url": sound["source_url"]})
         else:
+            from .service import _builtin_sound_bytes
+            payload = _builtin_sound_bytes(sound)
             records.append({
                 "kind": "sound", "id": sound["id"], "name": sound["name"],
-                "source_path": sound["source_path"], "size_bytes": None, "sha256": None,
+                "source_path": sound["source_path"], "size_bytes": len(payload),
+                "sha256": hashlib.sha256(payload).hexdigest(),
                 "license": "CC0-1.0", "metadata": {
                     "category": sound["category"], "duration_seconds": sound["duration_seconds"],
                     "default_gain": sound["default_gain"], "synthesis": "deterministic-rust-compatible-v1",
                 },
             })
 
+    add_record(
+        "license", "sfx-upstream-license", "Sound Effects License Notices",
+        "upstream/src/crates/concat-api/src/sfx_assets/UPSTREAM-LICENSES.md",
+        "CC0-1.0", {"covers": "50 bundled sound effects"},
+    )
     for family in catalogue["fonts"]:
         for font in family["files"]:
             add_record("font", f'{family["id"]}:{font["file"]}', family["family"],
@@ -386,6 +396,11 @@ def build_asset_manifest() -> dict[str, Any]:
     for lut in catalogue["cinematic_luts"]:
         add_record("cinematic-lut", lut["id"], lut["name"], lut["source_path"],
                    lut["license"], {"filename": lut["file"]})
+    add_record(
+        "overlay-catalog", "overlay-catalog-v1", "Transparent Overlay Catalogue",
+        "upstream/src/crates/concat-project/overlay-assets/catalog.json",
+        "CC0-1.0", {"overlay_count": len(catalogue["overlays"])},
+    )
     for overlay in catalogue["overlays"]:
         add_record("overlay", overlay["id"], overlay["name"], overlay["source_path"],
                    overlay["license"], {"category": overlay["category"],
