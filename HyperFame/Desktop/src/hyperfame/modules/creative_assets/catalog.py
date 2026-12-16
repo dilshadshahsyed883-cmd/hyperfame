@@ -146,6 +146,10 @@ def _font_catalogue(root: Path) -> tuple[list[dict[str, Any]], dict[str, str], s
         variants = dict(weights)
         variants.update(italics.get(family, {}))
         files = sorted(set(variants.values()))
+        for filename in files:
+            face_path = font_root / filename
+            if face_path.is_symlink() or not face_path.is_file():
+                raise AssetSourceUnavailable(f"Bundled font file is missing or unsafe: {filename}")
         token = re.sub(r"[^A-Za-z0-9]", "", family)
         if family == "Noto Sans CJK SC":
             token = "NotoSansCJK"
@@ -244,13 +248,16 @@ def _luts(root: Path) -> list[dict[str, Any]]:
     rows = []
     folder = root / "upstream/src/crates/concat-effects/cinematic-luts"
     for ident, name, filename in pattern.findall(source):
+        lut_path = folder / filename
+        if lut_path.is_symlink() or not lut_path.is_file():
+            raise AssetSourceUnavailable(f"Cinematic LUT source file is missing or unsafe: {filename}")
         rows.append({
             "id": ident,
             "name": name,
             "file": filename,
             "source_path": f"upstream/src/crates/concat-effects/cinematic-luts/{filename}",
             "license": "AGPL-3.0-or-later (upstream Scene Builder source)",
-            "path_exists": (folder / filename).is_file(),
+            "path_exists": True,
         })
     if len(rows) != 10:
         raise AssetSourceUnavailable(f"Expected 10 embedded cinematic LUTs; found {len(rows)}.")
@@ -267,7 +274,7 @@ def _overlays(root: Path) -> list[dict[str, Any]]:
         ident = item.get("id")
         filename = f"{ident}.png"
         path = base / filename
-        if not isinstance(ident, str) or not path.is_file():
+        if not isinstance(ident, str) or path.is_symlink() or not path.is_file():
             raise AssetSourceUnavailable(f"Overlay catalogue entry has no PNG: {ident!r}.")
         result.append({
             **item,
