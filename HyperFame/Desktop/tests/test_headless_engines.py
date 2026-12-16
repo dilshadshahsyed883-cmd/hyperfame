@@ -628,3 +628,58 @@ def test_agent_one_registry_and_headless_services_contract():
     assert services.capabilities == registered
     assert services.providers["export_preview"].available is True
     services.providers["export_preview"].close()
+
+
+def test_remaining_hyperframes_narration_gpu_and_powershell_dispatch_paths(monkeypatch, tmp_path):
+    from hyperfame.modules.headless_engines import hyperframes
+
+    root = tmp_path / "dispatch-project"
+    create_project(root, "Dispatch Coverage")
+    services = {}
+    calls = []
+
+    def record(name):
+        def handler(*args, **kwargs):
+            calls.append(name)
+            return {"success": True, "tool": name}
+        return handler
+
+    for attr in (
+        "synchronize", "context", "catalog", "add", "check", "media_operation",
+        "media_audit", "render_status", "render_cancel",
+    ):
+        monkeypatch.setattr(hyperframes, attr, record(attr))
+    monkeypatch.setattr(service, "create_captions", record("create_captions"))
+    monkeypatch.setattr(service, "_narration_transcribe", record("_narration_transcribe"))
+    monkeypatch.setattr(service, "_narration_sections", record("_narration_sections"))
+    monkeypatch.setattr(narration, "normalization_preview", record("normalization_preview"))
+    monkeypatch.setattr(service, "_powershell_execute", record("_powershell_execute"))
+    runtime = service._runtime(services)
+    monkeypatch.setattr(runtime.jobs, "status", lambda job: {"jobId": job, "state": "running"})
+    monkeypatch.setattr(runtime.jobs, "cancel", lambda job: {"jobId": job, "state": "cancelled"})
+
+    path = str(root)
+    assert service.dispatch("hyperframes_project", {"path": path}, services)["tool"] == "synchronize"
+    assert service.dispatch("hyperframes_context", {"path": path}, services)["tool"] == "context"
+    assert service.dispatch("hyperframes_catalog", {"query": "text"}, services)["tool"] == "catalog"
+    assert service.dispatch("hyperframes_add", {"path": path, "name": "title"}, services)["tool"] == "add"
+    assert service.dispatch("hyperframes_check", {"path": path}, services)["tool"] == "check"
+    assert service.dispatch("hyperframes_media", {"path": path, "operation": "inspect"}, services)["tool"] == "media_operation"
+    assert service.dispatch("hyperframes_captions", {"path": path, "transcript": "transcript.json"}, services)["tool"] == "create_captions"
+    assert service.dispatch("hyperframes_media_audit", {"path": path}, services)["tool"] == "media_audit"
+    assert service.dispatch("hyperframes_render_status", {"jobId": "render-1"}, services)["tool"] == "render_status"
+    assert service.dispatch("hyperframes_render_cancel", {"jobId": "render-1"}, services)["tool"] == "render_cancel"
+
+    assert service.dispatch("narration_transcribe", {"path": path}, services)["tool"] == "_narration_transcribe"
+    assert service.dispatch("narration_sections", {"path": path}, services)["tool"] == "_narration_sections"
+    assert service.dispatch("narration_status", {"path": path, "jobId": "narration-1"}, services)["jobId"] == "narration-1"
+    assert service.dispatch("narration_normalization_preview", {"path": path, "sourceClipId": "clip-1"}, services)["success"] is True
+    assert service.dispatch("narration_cancel", {"path": path, "jobId": "narration-1"}, services)["state"] == "cancelled"
+
+    assert service.dispatch("gpu_zip_status", {"path": path}, services)["state"] == "idle"
+    assert service.dispatch("gpu_zip_cancel", {"path": path}, services)["state"] == "idle"
+    assert service.dispatch("powershell_execute", {"command": "Get-Date"}, services)["tool"] == "_powershell_execute"
+    assert service.dispatch("powershell_status", {"jobId": "powershell-1"}, services)["state"] == "running"
+    assert service.dispatch("powershell_stop", {"jobId": "powershell-1"}, services)["state"] == "cancelled"
+
+    assert len(calls) == 14
