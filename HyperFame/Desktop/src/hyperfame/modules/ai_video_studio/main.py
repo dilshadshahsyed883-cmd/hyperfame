@@ -595,7 +595,7 @@ class MainWindow(QMainWindow):
 
     def retry_failed_transcripts(self):
         thread = getattr(self, "transcript_recovery_thread", None)
-        if thread is not None and thread.isRunning():
+        if getattr(self, "transcript_recovery_starting", False) or (thread is not None and thread.isRunning()):
             return
         row = self.queue_table.currentRow() if hasattr(self, "queue_table") else -1
         if 0 <= row < len(getattr(self, "queue_jobs", [])):
@@ -643,6 +643,7 @@ class MainWindow(QMainWindow):
         self.cancel_transcript_retry_button.setEnabled(True)
         self.transcript_recovery_progress.setValue(0)
         self.transcript_recovery_status.setText(f"Starting transcript recovery · {project.name}")
+        self.transcript_recovery_starting = True
         self.transcript_recovery_thread = QThread(self)
         self.transcript_recovery_worker = TranscriptRecoveryWorker(project, api_key, model, language)
         self.transcript_recovery_worker.moveToThread(self.transcript_recovery_thread)
@@ -655,9 +656,10 @@ class MainWindow(QMainWindow):
         self.transcript_recovery_thread.finished.connect(self.transcript_recovery_worker.deleteLater)
         self.transcript_recovery_thread.finished.connect(self._clear_transcript_recovery_refs)
         self.transcript_recovery_thread.finished.connect(self.transcript_recovery_thread.deleteLater)
-        self.transcript_recovery_thread.start()
+        QTimer.singleShot(0, self.transcript_recovery_thread.start)
 
     def _clear_transcript_recovery_refs(self):
+        self.transcript_recovery_starting = False
         self.transcript_recovery_thread = None
         self.transcript_recovery_worker = None
 
