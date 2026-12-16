@@ -163,6 +163,22 @@ def _track(timeline: TimelineDocument, kind: str, name: str, requested: str | No
     return found
 
 
+def _overlay_track(timeline: TimelineDocument, requested: str | None = None) -> TimelineTrack:
+    if requested:
+        return _track(timeline, "video", "Overlays", requested)
+    existing = next(
+        (item for item in timeline.tracks
+         if item.kind == "video" and item.name.casefold() == "overlays" and not item.locked),
+        None,
+    )
+    if existing is not None:
+        return existing
+    order = max((item.order for item in timeline.tracks), default=-1) + 1
+    track = TimelineTrack(name="Overlays", kind="video", order=order)
+    timeline.tracks.append(track)
+    return track
+
+
 def _commit(context, root: Path, document: dict[str, Any], timeline: TimelineDocument | None = None) -> None:
     if timeline is not None:
         document["timeline"] = timeline.to_dict()
@@ -409,7 +425,7 @@ def add_overlay_to_timeline(
         },
     )
     timeline = _timeline(document)
-    lane = _track(timeline, "video", "Overlays", track_id)
+    lane = _overlay_track(timeline, track_id)
     clip_start = timeline.duration if start is None else float(start)
     clip_duration = float(duration)
     if not math.isfinite(clip_start) or clip_start < 0 or not math.isfinite(clip_duration) or clip_duration <= 0:
