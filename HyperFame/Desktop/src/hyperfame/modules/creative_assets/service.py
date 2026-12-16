@@ -512,6 +512,11 @@ def import_user_font_to_library(source_file: str | Path, family_name: str, licen
     family = str(family_name).strip()
     if not family or len(family) > 128 or any(ord(char) < 32 or ord(char) == 127 for char in family):
         raise CreativeAssetError("Font family name must contain 1–128 printable characters.")
+    catalogue = build_catalogue()
+    reserved = {item["family"].casefold() for item in catalogue["fonts"]}
+    reserved.update(str(name).casefold() for name in catalogue["font_aliases"])
+    if family.casefold() in reserved:
+        raise CreativeAssetError("This family name is reserved by a bundled font or alias; custom font names must be distinct.")
     note = str(license_note or "user-provided; license not verified").strip()
     if len(note) > 256:
         raise CreativeAssetError("Font license note must be 256 characters or fewer.")
