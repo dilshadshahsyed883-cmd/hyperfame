@@ -2919,6 +2919,16 @@ class CBuilderHost(QWidget):
                         self.scene_cards.setCurrentRow(card_row)
                         del blocker
                         break
+                if hasattr(self, "editor_table"):
+                    for editor_row in range(self.editor_table.rowCount()):
+                        editor_item = self.editor_table.item(editor_row, 0)
+                        if editor_item and editor_item.data(Qt.ItemDataRole.UserRole) == clip_id:
+                            editor_blocker = QSignalBlocker(self.editor_table)
+                            self.editor_table.selectRow(editor_row)
+                            self.editor_table.setCurrentCell(editor_row, 0)
+                            del editor_blocker
+                            break
+                self._load_clip_inspector()
                 return
 
     def _add_keyframe(self) -> None:
