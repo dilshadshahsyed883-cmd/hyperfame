@@ -30,7 +30,8 @@ _NATIVE_CLIP_FIELDS = {
 _EDITOR_ONLY_PROPERTIES = {
     "generated_by", "cue_index", "creative_asset_id", "license", "overlay",
     "creative_color_grading", "caption_cue", "caption_preset_id",
-    "caption_source_clip_id",
+    "caption_source_clip_id", "concat_native_clip", "concat_native_kind",
+    "concat_native_media_id",
 }
 
 
@@ -143,13 +144,16 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
                 f"Clip {clip.clip_id} contains properties not mapped to the Concat worker: {names}."
             )
 
+        native_original = properties.get("concat_native_clip")
+        if native_original is not None and not isinstance(native_original, dict):
+            raise GPUCompatibilityError(f"Clip {clip.clip_id} has invalid retained native Concat data.")
         path = None
         if clip.kind == "text":
             if clip.track_id and next(
                 (item for item in timeline.tracks if item.track_id == clip.track_id), None
             ).kind != "text":
                 raise GPUCompatibilityError(f"Text clip {clip.clip_id} must be on a text track.")
-            native_text = properties.get("text")
+            native_text = properties.get("text") or (native_original.get("text") if isinstance(native_original, dict) else None)
             if isinstance(native_text, str):
                 native_text = {"content": native_text, "fontFamily": "Hanken Grotesk", "fontSize": 0.05}
             if not isinstance(native_text, dict) or not isinstance(native_text.get("content"), str):
@@ -166,9 +170,14 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
                     f"Font '{font_family}' on text clip {clip.clip_id} is not in the pinned GPU font set. "
                     "Install a supported bundled font or choose a portable family; silent substitution is disabled."
                 )
-            if not 0.005 <= float(native_text.get("fontSize", 0.05)) <= 1.0:
+            try:
+                font_size = float(native_text.get("fontSize", 0.05))
+                font_weight = float(native_text.get("fontWeight", 600))
+            except (TypeError, ValueError):
+                raise GPUCompatibilityError(f"Text clip {clip.clip_id} has invalid font metrics.")
+            if not math.isfinite(font_size) or not 0.005 <= font_size <= 1.0:
                 raise GPUCompatibilityError(f"Text clip {clip.clip_id} font size is outside native bounds.")
-            if not 100 <= float(native_text.get("fontWeight", 600)) <= 900:
+            if not math.isfinite(font_weight) or not 100 <= font_weight <= 900:
                 raise GPUCompatibilityError(f"Text clip {clip.clip_id} font weight is outside native bounds.")
         else:
             asset = assets.get(clip.asset_id)
@@ -223,9 +232,15 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
         }
         if clip.kind != "text":
             converted["mediaId"] = clip.asset_id
+        if isinstance(native_original, dict):
+            for key in _NATIVE_CLIP_FIELDS:
+                if key in native_original:
+                    converted[key] = deepcopy(native_original[key])
         for key in _NATIVE_CLIP_FIELDS:
             if key in properties:
                 converted[key] = deepcopy(properties[key])
+        if clip.kind == "text" and "text" not in converted:
+            converted["text"] = deepcopy(native_text)
         clips.append(converted)
 
     manifest = {
