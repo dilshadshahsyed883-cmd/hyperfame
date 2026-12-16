@@ -246,13 +246,13 @@ RUNTIME="$RUNTIMES/$RUNTIME_KEY"
 if [[ -e "$RUNTIME" || -L "$RUNTIME" ]]; then
   [[ -d "$RUNTIME" && ! -L "$RUNTIME" && "$(stat -c '%U:%a' "$RUNTIME")" == root:755 ]] || fail 'Unsafe cached runtime'
   if [[ -f "$RUNTIME/.verified" && ! -L "$RUNTIME/.verified" && "$(stat -c '%U:%a' "$RUNTIME/.verified")" == root:644 && "$(cat "$RUNTIME/.verified")" == "$RUNTIME_KEY" ]]; then
-    [[ -z "$(find "$RUNTIME" -xdev \( -type l -o ! -user root -o -perm /022 \) -print -quit)" ]] || fail 'Cached runtime writable or untrusted'
+    [[ -z "$(find "$RUNTIME" -xdev ! -type l \( ! -user root -o -perm /022 \) -print -quit)" ]] || fail 'Cached runtime writable or untrusted'
     [[ -r "$RUNTIME/bin/python" && -x "$RUNTIME/bin/python" ]] || fail 'Cached runtime interpreter unreadable'
     echo 'DEPENDENCIES=REUSED'
   else
     # Recover only this exact root-owned, unverified cache left by an interrupted first install.
     [[ ! -e "$RUNTIME/.verified" && ! -L "$RUNTIME/.verified" ]] || fail 'Invalid cached runtime marker'
-    [[ -z "$(find "$RUNTIME" -xdev \( -type l -o ! -user root \) -print -quit)" ]] || fail 'Unverified runtime contains untrusted files'
+    [[ -z "$(find "$RUNTIME" -xdev ! -type l \( ! -user root \) -print -quit)" ]] || fail 'Unverified runtime contains untrusted files'
     rm -rf -- "$RUNTIME"
     echo 'DEPENDENCIES=INCOMPLETE_CACHE_REMOVED'
   fi
