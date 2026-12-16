@@ -62,15 +62,37 @@ def is_current_sync(workspace: str | Path, project_document: dict[str, Any]) -> 
         if not (workspace_root / composition_path).is_file():
             return False
         assets = manifest.get("assets", [])
-        if not isinstance(assets, list):
+        project_assets = project_document.get("assets", [])
+        if not isinstance(assets, list) or not isinstance(project_assets, list):
             return False
+        timeline = TimelineDocument.from_dict(project_document.get("timeline", {}))
+        referenced_ids = {
+            clip.asset_id for clip in timeline.clips
+            if clip.kind != "text" and not (clip.kind == "overlay" and "text" in clip.properties)
+        }
+        project_asset_map = {
+            str(item.get("asset_id")): item for item in project_assets
+            if isinstance(item, dict) and item.get("asset_id")
+        }
+        manifest_asset_map = {
+            str(item.get("asset_id")): item for item in assets
+            if isinstance(item, dict) and item.get("asset_id")
+        }
+        if set(project_asset_map) < referenced_ids or set(manifest_asset_map) != referenced_ids:
+            return False
+        project_root = workspace_root.parent.parent
+        for asset_id in referenced_ids:
+            item = manifest_asset_map[asset_id]
+            expected_source = _asset_source(project_asset_map[asset_id], project_root)
+            if Path(str(item.get("source") or "")).expanduser().resolve() != expected_source.resolve():
+                return False
+            if not _manifest_asset_is_current(workspace_root, item):
+                return False
         return (
             manifest.get("schema_version") == SYNC_SCHEMA_VERSION
             and manifest.get("native_project_sha256") == _project_fingerprint(project_document)
-            and all(isinstance(item, dict) and _manifest_asset_is_current(workspace_root, item)
-                    for item in assets)
         )
-    except (OSError, ValueError, TypeError):
+    except (HyperFramesSyncError, OSError, ValueError, TypeError, KeyError):
         return False
 
 def _safe_filename(value: str) -> str:
