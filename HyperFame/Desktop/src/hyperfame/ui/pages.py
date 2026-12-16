@@ -935,10 +935,9 @@ def build_settings_page(automation_panel=None, ai_settings_panel=None, hyperfram
     else:
         general_layout.addWidget(muted("AI Video Studio settings are unavailable because the module did not load."))
 
-    # Keep Groq configuration visible when the optional AI Studio settings panel is unavailable.
-    # The integrated AI Studio panel already contains Groq controls when it loads successfully.
-    if ai_settings_panel is None or ai_settings_panel.findChild(QLineEdit) is None:
-        general_layout.addWidget(_build_groq_settings_panel(page))
+    # Groq credentials have their own dedicated General section.
+    # Do not infer that a random QLineEdit means the Groq controls are present.
+    general_layout.addWidget(_build_groq_settings_panel(page))
 
     general_layout.addWidget(SectionHeading(
         "HyperFrames",
