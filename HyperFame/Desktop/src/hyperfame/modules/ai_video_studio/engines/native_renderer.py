@@ -299,7 +299,7 @@ def render_native_project(
                 f"max(0,min(1,({end:.8f}-t)/{transition_duration:.8f})),1))"
             )
             opacity = f"({opacity})*({fade})"
-            alpha_opacity = f"({alpha_opacity})*(if(lt(T,{start+transition_duration:.8f}),max(0,min(1,(T-{start:.8f})/{transition_duration:.8f})),if(gt(T,{end-transition_duration:.8f}),max(0,min(1,({end:.8f}-T)/{transition_duration:.8f})),1))"
+            alpha_opacity = f"({alpha_opacity})*(if(lt(T,{start+transition_duration:.8f}),max(0,min(1,(T-{start:.8f})/{transition_duration:.8f})),if(gt(T,{end-transition_duration:.8f}),max(0,min(1,({end:.8f}-T)/{transition_duration:.8f})),1)))"
         elif transition in {"push", "wipe"}:
             unsupported.append(f"{clip.label or clip.clip_id}: {transition} rendered as a cut")
 
