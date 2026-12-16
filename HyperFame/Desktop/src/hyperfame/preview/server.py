@@ -119,7 +119,7 @@ def _native_preview_html(document: dict[str, Any], asset_urls: dict[str, str]) -
         and any(
             isinstance(effect, dict)
             and (effect.get("id") == "concat.adjust" or str(effect.get("id", "")).startswith("concat.lut-"))
-            for effect in clip.properties.get("videoEffects", [])
+            for effect in (clip.properties.get("videoEffects", []) or [])
         )
         for clip in timeline.clips
     )
@@ -142,7 +142,7 @@ def _native_preview_html(document: dict[str, Any], asset_urls: dict[str, str]) -
 body{display:flex;flex-direction:column}.stage-wrap{flex:1;min-height:0;display:grid;place-items:center;padding:16px}
 #stage{position:relative;width:min(100%,calc((100vh - 100px)*16/9));aspect-ratio:16/9;background:#050608;overflow:hidden;border:1px solid #30384a;border-radius:8px;container-type:size}
 .layer{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}.layer[hidden]{display:none}
-.layer-text{position:absolute;left:50%;top:50%;display:block;text-align:center;padding:0;font-weight:700;white-space:pre-wrap;max-width:88%;transform:translate(-50%,-50%)}
+.layer-text{position:absolute;left:50%;top:50%;display:block;width:max-content;height:auto;text-align:center;padding:0;font-weight:700;white-space:pre-wrap;max-width:88%;transform:translate(-50%,-50%)}
 /*HYPERFAME_FONT_FACES*/
 #empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:#9ba4b8;padding:30px}
 .controls{display:flex;align-items:center;gap:12px;padding:12px 16px;background:#151a24;border-top:1px solid #30384a}
