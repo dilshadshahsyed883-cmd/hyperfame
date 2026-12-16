@@ -130,11 +130,14 @@ def _font_catalogue(root: Path) -> list[dict[str, Any]]:
     for node in tree.body:
         if isinstance(node, ast.Assign):
             for target in node.targets:
-                if isinstance(target, ast.Name) and target.id in {"FACES", "ITALIC_FACES"}:
+                if isinstance(target, ast.Name) and target.id in {"FACES", "ITALIC_FACES", "ALIASES", "DEFAULT_FAMILY"}:
                     assignments[target.id] = ast.literal_eval(node.value)
     faces = assignments.get("FACES", {})
     italics = assignments.get("ITALIC_FACES", {})
-    if not isinstance(faces, dict) or not isinstance(italics, dict):
+    aliases = assignments.get("ALIASES", {})
+    default_family = assignments.get("DEFAULT_FAMILY", "Hanken Grotesk")
+    if (not isinstance(faces, dict) or not isinstance(italics, dict)
+            or not isinstance(aliases, dict) or not isinstance(default_family, str)):
         raise AssetSourceUnavailable("The upstream bundled-font map is malformed.")
     font_root = root / "upstream/src/crates/concat-text/fonts"
     rows = []
@@ -170,7 +173,7 @@ def _font_catalogue(root: Path) -> list[dict[str, Any]]:
         raise AssetSourceUnavailable(
             f"Bundled font audit changed: expected 37 families/52 files, found {len(rows)}/{file_count}."
         )
-    return rows
+    return rows, aliases, default_family
 
 
 def _preset_metadata(path: Path) -> dict[str, Any]:
@@ -260,11 +263,14 @@ def build_catalogue() -> dict[str, Any]:
     """Build the source-backed inventory used by the native Studio panel."""
     root = source_root()
     general_text, caption_presets = _text_presets(root)
+    fonts, font_aliases, default_font_family = _font_catalogue(root)
     return {
         "source_repository": SOURCE_REPOSITORY,
         "source_revision": _source_revision(root),
         "sounds": _rust_sound_rows(root),
-        "fonts": _font_catalogue(root),
+        "fonts": fonts,
+        "font_aliases": font_aliases,
+        "default_font_family": default_font_family,
         "text_presets": general_text,
         "caption_presets": caption_presets,
         "color_looks": _looks(root),
@@ -294,6 +300,31 @@ def build_catalogue() -> dict[str, Any]:
             "overlays": 56,
         },
     }
+
+
+def resolve_gpu_font_family(family: str) -> str | None:
+    """Resolve only documented bundled faces and upstream aliases.
+
+    Cabinet Grotesk is the legacy Concat TextStyle default and resolves to
+    the worker's documented Hanken Grotesk default. Unknown custom families
+    are rejected rather than silently substituted.
+    """
+    if not isinstance(family, str) or len(family) > 256:
+        return None
+    normalized = family.strip().strip('"').strip("'").strip().casefold()
+    if not normalized:
+        return None
+    catalogue = build_catalogue()
+    canonical = {item["family"].casefold(): item["family"] for item in catalogue["fonts"]}
+    if normalized in canonical:
+        return canonical[normalized]
+    aliases = {str(key).casefold(): str(value) for key, value in catalogue["font_aliases"].items()}
+    if normalized in aliases:
+        target = aliases[normalized]
+        return canonical.get(target.casefold())
+    if normalized == "cabinet grotesk":
+        return catalogue["default_font_family"]
+    return None
 
 
 def build_asset_manifest() -> dict[str, Any]:
