@@ -26,8 +26,7 @@ content. The module uses Agent 1's shared `projects`, `workspace`, and
 optimistic concurrency. It returns the names actually registered and appends
 them to the shared capability list. It does not modify Agent 1's registry
 implementation. The hook is wired into `headless_mcp.server.create_registry()` immediately
-after Agent 1's core registration. The shared stdio server therefore exposes
-75 unique tools: 29 core tools plus these 46 production tools. Both modules use
+after Agent 1's core registration. The shared stdio server exposes 109 unique tools: 30 core tools, 33 available headless-engine tools, and these 46 production tools. Both modules use
 the same registry, project sessions, workspace authorization and revision
 service; there is no second MCP server or project store.
 
@@ -154,8 +153,8 @@ They do not claim perceptual analysis, preview verification, stabilization
 rendering, or GPU verification. Clip stabilization stores a renderer-neutral
 request; it does not process pixels.
 
-All 46 assigned Agent 2 tool names are registered in the shared 75-tool MCP
-server (29 Agent 1 core tools plus 46 production tools).
+All 46 assigned Agent 2 tool names are registered in the shared 109-tool MCP
+server (30 core tools, 33 available headless-engine tools and 46 production tools).
 Template bundles use the existing Concat-to-HyperFame bridge and are kept in
 the per-user `Templates` library; unsupported or malformed bundles are
 skipped by discovery and rejected during instantiation.
@@ -196,13 +195,15 @@ The two C Builder tools now have a native Python adapter in
 - Uses an atomic journal and project backup to roll back interrupted media
   moves; inspection attempts recovery before returning a new inventory.
 
-Known C Builder gaps: the complete upstream Rust `ProjectPackage` directory
-semantics have not yet been ported. The current adapter supports the ordered
-`concat.cbuilder.project` v1 manifest fields for sections and supporting
-placements, plus the legacy MP3/JSON folder workflow. Project intro, planning
-profile, video-speed rules, typography, captions, sound-effect placements and
-the full learned-intelligence/music-source pipeline remain incomplete. This
-is a directory-based project package; ZIP import is not claimed.
+Known C Builder gaps: full upstream Rust `ProjectPackage` semantics are not yet
+ported. The adapter supports ordered sections and supporting placements, plus
+the legacy MP3/JSON folder workflow. It now parses project analysis, planning
+profiles, video-speed rules, typography, captions and sound-effect placements.
+Supported planning fields are mapped to native preferences; fields such as
+`ratioBySeconds`, pins, media selection and interior curve anchors are retained
+and reported as not translated. Project-intro semantics and the full
+learned-intelligence/music-source pipeline remain incomplete. This is a
+directory-based project package; ZIP import is not claimed.
 
 ## Revision and transaction model
 
@@ -226,6 +227,7 @@ is a directory-based project package; ZIP import is not claimed.
 - Media files are referenced, not modified, by timeline edits.
 - C Builder source archival is implemented with collision-safe destinations,
   a project backup and an atomic recovery journal.
-- Remaining work is full upstream ProjectPackage metadata parity (project intro,
-  planning profile, video-speed rules, typography, captions and sound effects),
-  remaining preset families and broader source-semantic parity.
+- Remaining work includes project-intro semantics, translating planning fields
+  not yet mapped to native preferences, remaining preset families and broader
+  source-semantic parity. Video speeds, typography, captions and sound-effect
+  placements are parsed and applied to the native timeline.
