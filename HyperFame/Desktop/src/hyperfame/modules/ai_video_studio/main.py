@@ -77,13 +77,23 @@ class RenderWorker(QObject):
 
     def run(self):
         try:
-            from .engines.video_renderer import render_project_video
-            result = render_project_video(
-                self.project_folder,
-                output_file=self.output_file,
-                burn_subtitles=self.burn_subtitles,
-                progress=lambda event: self.progress.emit(event),
-            )
+            project_root = Path(self.project_folder).expanduser().resolve()
+            native_project_file = project_root / "hyperfame.project.json"
+            if native_project_file.is_file():
+                from .engines.native_renderer import render_native_project
+                result = render_native_project(
+                    project_root,
+                    output_file=self.output_file,
+                    progress=lambda event: self.progress.emit(event),
+                )
+            else:
+                from .engines.video_renderer import render_project_video
+                result = render_project_video(
+                    project_root,
+                    output_file=self.output_file,
+                    burn_subtitles=self.burn_subtitles,
+                    progress=lambda event: self.progress.emit(event),
+                )
             self.finished.emit(result)
         except Exception as exc:
             self.failed.emit(str(exc))
