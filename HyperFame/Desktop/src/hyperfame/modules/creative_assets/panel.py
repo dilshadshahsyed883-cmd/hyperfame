@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtGui import QFont, QFontDatabase
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
     QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMessageBox,
@@ -37,6 +37,7 @@ from .service import (
 from .captions import (
     CaptionPresetStore,
     apply_srt_cues,
+    apply_builtin_caption_preset,
     apply_custom_caption_preset,
     capture_caption_preset_from_clip,
     update_custom_caption_preset_from_clip,
@@ -57,6 +58,7 @@ class CreativeAssetsPanel(QWidget):
         self.project_context = project_context
         self.catalogue = None
         self.caption_store = CaptionPresetStore()
+        self.staged_srt_cues = []
         self.player = QSoundEffect(self) if QSoundEffect is not None else None
         self.status = QLabel("Creative Assets are loading…")
         self.status.setWordWrap(True)
@@ -77,9 +79,17 @@ class CreativeAssetsPanel(QWidget):
         heading.setStyleSheet("font-size: 18px; font-weight: 700;")
         layout.addWidget(heading)
         layout.addWidget(self.status)
+        self.undo_button = QPushButton("Undo")
+        self.redo_button = QPushButton("Redo")
+        self.undo_button.clicked.connect(self.project_context.undo)
+        self.redo_button.clicked.connect(self.project_context.redo)
+        self.undo_button.setEnabled(False)
+        self.redo_button.setEnabled(False)
+        self.project_context.undo_stack.canUndoChanged.connect(self.undo_button.setEnabled)
+        self.project_context.undo_stack.canRedoChanged.connect(self.redo_button.setEnabled)
         self.manifest_button = QPushButton("Generate SHA-256 Asset Manifest")
         self.manifest_button.clicked.connect(self._generate_manifest)
-        layout.addLayout(self._button_row(self.manifest_button))
+        layout.addLayout(self._button_row(self.undo_button, self.redo_button, self.manifest_button))
         layout.addWidget(self.tabs, 1)
 
         self.project_context.projectChanged.connect(self._refresh_project_state)
@@ -145,7 +155,15 @@ class CreativeAssetsPanel(QWidget):
         page = QWidget()
         layout = QVBoxLayout(page)
         self.caption_list = QListWidget()
+        self.caption_list.currentItemChanged.connect(self._preview_selected_caption_preset)
+        layout.addWidget(QLabel("Nine source GPU caption styles"))
         layout.addWidget(self.caption_list, 1)
+        self.caption_style_preview = QLabel("Select a caption style for a non-destructive preview.")
+        self.caption_style_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.caption_style_preview.setMinimumHeight(72)
+        self.caption_style_preview.setWordWrap(True)
+        layout.addWidget(self.caption_style_preview)
+
         source_group = QGroupBox("GPU Caption Source")
         source_layout = QFormLayout(source_group)
         self.caption_source = QComboBox()
@@ -160,39 +178,64 @@ class CreativeAssetsPanel(QWidget):
         source_layout.addRow("Audio / video clip", self.caption_source)
         source_layout.addRow("Language", self.caption_language)
         layout.addWidget(source_group)
+
+        self.caption_target_list = QListWidget()
+        self.caption_target_list.setMaximumHeight(150)
+        target_group = QGroupBox("Existing Text / Caption Clips — check targets")
+        target_layout = QVBoxLayout(target_group)
+        target_layout.addWidget(self.caption_target_list)
+        self.caption_apply_builtin_selected = QPushButton("Apply Built-in to Selected")
+        self.caption_apply_builtin_all = QPushButton("Apply Built-in to All")
+        self.caption_apply_builtin_selected.clicked.connect(self._apply_builtin_selected)
+        self.caption_apply_builtin_all.clicked.connect(self._apply_builtin_all)
+        target_layout.addLayout(self._button_row(
+            self.caption_apply_builtin_selected, self.caption_apply_builtin_all,
+        ))
+        layout.addWidget(target_group)
+
+        self.srt_preview_list = QListWidget()
+        self.srt_preview_list.setMaximumHeight(120)
+        layout.addWidget(QLabel("SRT staging preview — no project changes until Apply"))
+        layout.addWidget(self.srt_preview_list)
         self.caption_gpu_button = QPushButton("Save GPU Caption Request")
-        self.caption_import_button = QPushButton("Import SRT")
+        self.caption_import_button = QPushButton("Load SRT for Preview")
+        self.caption_apply_srt_button = QPushButton("Apply Preview to Timeline")
         self.caption_export_button = QPushButton("Export SRT")
         self.caption_words_export_button = QPushButton("Export Word Timing JSON")
         self.caption_gpu_button.clicked.connect(self._configure_gpu_captions)
-        self.caption_import_button.clicked.connect(self._import_srt)
+        self.caption_import_button.clicked.connect(self._preview_srt)
+        self.caption_apply_srt_button.clicked.connect(self._apply_staged_srt)
         self.caption_export_button.clicked.connect(self._export_srt)
         self.caption_words_export_button.clicked.connect(self._export_word_timings)
         layout.addLayout(self._button_row(
             self.caption_gpu_button, self.caption_import_button,
-            self.caption_export_button, self.caption_words_export_button,
+            self.caption_apply_srt_button, self.caption_export_button,
+            self.caption_words_export_button,
         ))
 
         custom_group = QGroupBox("My Caption Presets")
         custom_layout = QVBoxLayout(custom_group)
         self.caption_clip_source = QComboBox()
-        custom_layout.addWidget(QLabel("Capture / apply style from a text clip"))
+        custom_layout.addWidget(QLabel("Capture / update style from a text clip"))
         custom_layout.addWidget(self.caption_clip_source)
         self.custom_caption_list = QListWidget()
         custom_layout.addWidget(self.custom_caption_list)
         self.caption_save_custom = QPushButton("Save Clip Style")
         self.caption_update_custom = QPushButton("Update Selected")
-        self.caption_apply_custom = QPushButton("Apply to Clip")
+        self.caption_apply_custom = QPushButton("Apply Custom to Selected")
+        self.caption_apply_custom_all = QPushButton("Apply Custom to All")
         self.caption_rename_custom = QPushButton("Rename")
         self.caption_delete_custom = QPushButton("Delete")
         self.caption_save_custom.clicked.connect(self._save_custom_caption)
         self.caption_update_custom.clicked.connect(self._update_custom_caption)
         self.caption_apply_custom.clicked.connect(self._apply_custom_caption)
+        self.caption_apply_custom_all.clicked.connect(self._apply_custom_caption_all)
         self.caption_rename_custom.clicked.connect(self._rename_custom_caption)
         self.caption_delete_custom.clicked.connect(self._delete_custom_caption)
         custom_layout.addLayout(self._button_row(
             self.caption_save_custom, self.caption_update_custom,
-            self.caption_apply_custom, self.caption_rename_custom, self.caption_delete_custom,
+            self.caption_apply_custom, self.caption_apply_custom_all,
+            self.caption_rename_custom, self.caption_delete_custom,
         ))
         layout.addWidget(custom_group)
         return page
@@ -405,6 +448,7 @@ class CreativeAssetsPanel(QWidget):
     def _refresh_caption_sources(self):
         self.caption_source.clear()
         self.caption_clip_source.clear()
+        self.caption_target_list.clear()
         if not getattr(self.project_context, "is_open", False):
             return
         try:
@@ -420,6 +464,11 @@ class CreativeAssetsPanel(QWidget):
             elif clip.kind == "text":
                 label = clip.label or clip.clip_id
                 self.caption_clip_source.addItem(f"{label}  •  text", clip.clip_id)
+                target = QListWidgetItem(label)
+                target.setData(Qt.ItemDataRole.UserRole, clip.clip_id)
+                target.setFlags(target.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                target.setCheckState(Qt.CheckState.Unchecked)
+                self.caption_target_list.addItem(target)
 
     def _refresh_project_state(self, *_args):
         self._refresh_caption_sources()
@@ -588,6 +637,67 @@ class CreativeAssetsPanel(QWidget):
         except Exception as exc:
             self._show_error(str(exc))
 
+    def _preview_selected_caption_preset(self, current, _previous=None):
+        if current is None:
+            return
+        preset_id = current.data(Qt.ItemDataRole.UserRole)
+        try:
+            preset = builtin_caption_preset(preset_id)
+            style = preset["style"]
+            family = style.get("fontFamily", "Hanken Grotesk")
+            size = max(10, min(54, round(float(style.get("fontSize", 0.05)) * 600)))
+            font = QFont(family)
+            font.setPointSize(size)
+            font.setWeight(int(max(100, min(900, style.get("fontWeight", 600)))))
+            self.caption_style_preview.setFont(font)
+            self.caption_style_preview.setText(preset.get("sample") or "Sample caption")
+            color = str(style.get("color") or "#ffffff")
+            background = str(style.get("background") or "#171b26")
+            self.caption_style_preview.setStyleSheet(
+                f"color:{color};background:{background};padding:12px;"
+                f"border-radius:{max(0, round(float(style.get('backgroundRadius', 0))*80))}px;"
+            )
+        except Exception as exc:
+            self.caption_style_preview.setText(f"Preview unavailable: {exc}")
+
+    def _checked_caption_clip_ids(self):
+        result = []
+        for index in range(self.caption_target_list.count()):
+            item = self.caption_target_list.item(index)
+            if item.checkState() == Qt.CheckState.Checked:
+                result.append(item.data(Qt.ItemDataRole.UserRole))
+        return result
+
+    def _all_caption_clip_ids(self):
+        return [
+            self.caption_target_list.item(index).data(Qt.ItemDataRole.UserRole)
+            for index in range(self.caption_target_list.count())
+        ]
+
+    def _apply_builtin_selected(self):
+        preset_id = self._selected_caption_preset()
+        clip_ids = self._checked_caption_clip_ids()
+        if not preset_id or not clip_ids:
+            self._show_error("Select a built-in caption style and check one or more text clips.")
+            return
+        try:
+            applied = apply_builtin_caption_preset(self.project_context, preset_id, clip_ids)
+            self._show_success(f"Applied built-in caption style to {len(applied)} selected clips.")
+        except Exception as exc:
+            self._show_error(str(exc))
+
+    def _apply_builtin_all(self):
+        preset_id = self._selected_caption_preset()
+        clip_ids = self._all_caption_clip_ids()
+        if not preset_id or not clip_ids:
+            self._show_error("Select a built-in caption style and ensure the project has text clips.")
+            return
+        try:
+            applied = apply_builtin_caption_preset(self.project_context, preset_id, clip_ids)
+            self._show_success(f"Applied built-in caption style to all {len(applied)} text clips.")
+        except Exception as exc:
+            self._show_error(str(exc))
+
     def _selected_caption_preset(self):
         return self._selected_item_data(self.caption_list)
 
@@ -609,15 +719,34 @@ class CreativeAssetsPanel(QWidget):
         except Exception as exc:
             self._show_error(str(exc))
 
-    def _import_srt(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Import SRT captions", "", "SubRip subtitles (*.srt)")
+    def _preview_srt(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Load SRT captions for preview", "", "SubRip subtitles (*.srt)")
         if not path:
             return
         try:
             cues = parse_srt_file(path)
+            self.staged_srt_cues = cues
+            self.srt_preview_list.clear()
+            for cue in cues:
+                start = cue["start_ms"] / 1000.0
+                end = cue["end_ms"] / 1000.0
+                item = QListWidgetItem(f'{start:0.3f}s–{end:0.3f}s  •  {cue["text"]}')
+                item.setData(Qt.ItemDataRole.UserRole, cue["index"])
+                self.srt_preview_list.addItem(item)
+            self._show_success(
+                f"Staged {len(cues)} SRT cues. The project and undo history are unchanged until Apply."
+            )
+        except Exception as exc:
+            self._show_error(str(exc))
+
+    def _apply_staged_srt(self):
+        if not self.staged_srt_cues:
+            self._show_error("Load an SRT file and preview its cues first.")
+            return
+        try:
             preset_id = self._selected_caption_preset() or "cuda-caption.classic-subtitle"
-            clip_ids = apply_srt_cues(self.project_context, cues, preset_id=preset_id)
-            self._show_success(f"Imported {len(clip_ids)} SRT cues as editable text clips.")
+            clip_ids = apply_srt_cues(self.project_context, self.staged_srt_cues, preset_id=preset_id)
+            self._show_success(f"Applied {len(clip_ids)} staged SRT cues as editable text clips.")
         except Exception as exc:
             self._show_error(str(exc))
 
@@ -681,13 +810,28 @@ class CreativeAssetsPanel(QWidget):
 
     def _apply_custom_caption(self):
         selected = self._selected_item_data(self.custom_caption_list)
-        clip_id = self.caption_clip_source.currentData()
-        if not selected or not clip_id:
-            self._show_error("Select a custom preset and a text clip.")
+        clip_ids = self._checked_caption_clip_ids()
+        if not clip_ids:
+            clip_id = self.caption_clip_source.currentData()
+            clip_ids = [clip_id] if clip_id else []
+        if not selected or not clip_ids:
+            self._show_error("Select a custom preset and one or more text clips.")
             return
         try:
-            applied = apply_custom_caption_preset(self.project_context, selected, [clip_id])
-            self._show_success(f"Applied custom caption style to {len(applied)} text clip.")
+            applied = apply_custom_caption_preset(self.project_context, selected, clip_ids)
+            self._show_success(f"Applied custom caption style to {len(applied)} selected clips.")
+        except Exception as exc:
+            self._show_error(str(exc))
+
+    def _apply_custom_caption_all(self):
+        selected = self._selected_item_data(self.custom_caption_list)
+        clip_ids = self._all_caption_clip_ids()
+        if not selected or not clip_ids:
+            self._show_error("Select a custom preset and ensure the project has text clips.")
+            return
+        try:
+            applied = apply_custom_caption_preset(self.project_context, selected, clip_ids)
+            self._show_success(f"Applied custom caption style to all {len(applied)} text clips.")
         except Exception as exc:
             self._show_error(str(exc))
 
