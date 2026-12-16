@@ -78,7 +78,7 @@ def is_current_sync(workspace: str | Path, project_document: dict[str, Any]) -> 
             str(item.get("asset_id")): item for item in assets
             if isinstance(item, dict) and item.get("asset_id")
         }
-        if set(project_asset_map) < referenced_ids or set(manifest_asset_map) != referenced_ids:
+        if not referenced_ids.issubset(project_asset_map) or set(manifest_asset_map) != referenced_ids:
             return False
         project_root = workspace_root.parent.parent
         for asset_id in referenced_ids:
