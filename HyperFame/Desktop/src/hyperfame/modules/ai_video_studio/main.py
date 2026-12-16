@@ -20,6 +20,7 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 
 APP_DIR = Path(__file__).resolve().parent
 
+from hyperfame.core.storage import safe_storage_name, storage_root, unique_storage_path
 from .services.secure_settings import load_groq_key, save_groq_key, load_settings, save_settings
 
 STYLE = """
@@ -291,7 +292,7 @@ class MainWindow(QMainWindow):
         p, pl = panel("Project details")
         self.project_name = QLineEdit("Untitled Video Project")
         self.folder = QLineEdit()
-        self.folder.setPlaceholderText("Automatically detected project folder in Downloads")
+        self.folder.setPlaceholderText("Automatically created inside Zip and Project Folder")
         self.folder.setReadOnly(False)
         browse = QPushButton("Browse")
         browse.clicked.connect(self.choose_folder)
@@ -299,7 +300,7 @@ class MainWindow(QMainWindow):
         folderrow.addWidget(self.folder, 1)
         folderrow.addWidget(browse)
         pl.addWidget(label("Project name", "Muted")); pl.addWidget(self.project_name)
-        pl.addWidget(label("Project folder · auto-detected in Downloads", "Muted")); pl.addLayout(folderrow)
+        pl.addWidget(label("Project folder · HyperFame shared storage", "Muted")); pl.addLayout(folderrow)
         self.project_folder_status = label("A matching folder will be reused; otherwise a new folder will be created.", "Muted")
         pl.addWidget(self.project_folder_status)
         self.project_name.textChanged.connect(self.update_project_folder_from_name)
@@ -336,14 +337,13 @@ class MainWindow(QMainWindow):
 
     def project_path_from_name(self):
         name = re.sub(r'[<>:"/\\|?*]+', "_", self.project_name.text().strip()).strip(" .") or "Untitled Video Project"
-        downloads = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Downloads"
-        downloads.mkdir(parents=True, exist_ok=True)
+        storage = storage_root()
         # Windows folder matching is case-insensitive; normalize explicitly on every OS.
         target = name.casefold()
-        for child in downloads.iterdir():
+        for child in storage.iterdir():
             if child.is_dir() and child.name.casefold() == target:
                 return child
-        return downloads / name
+        return storage / name
 
     def update_project_folder_from_name(self, *_args):
         path = self.project_path_from_name()
@@ -421,7 +421,7 @@ class MainWindow(QMainWindow):
         if not self.folder.text().strip():
             self.update_project_folder_from_name()
         if not self.folder.text().strip():
-            QMessageBox.information(self, "Project folder required", "Enter a project name so its Downloads folder can be detected or created.")
+            QMessageBox.information(self, "Project folder required", "Enter a project name so its shared HyperFame storage folder can be created.")
             return
         from pathlib import Path
         import json
@@ -875,7 +875,10 @@ class MainWindow(QMainWindow):
         if not preview_file.is_file():
             self.on_pipeline_failed(f"Preview render was not created: {preview_file}")
             return
-        final_file = preview_file.parent / "final_video.mp4"
+        project_root = preview_file.parent.parent
+        final_file = unique_storage_path(
+            f"{safe_storage_name(project_root.name)}-ffmpeg.mp4"
+        )
         self.pipeline_overall_status.setText("Preview ready · waiting for export confirmation")
         clip_report = result.get("clip_extraction") or {}
         failures = clip_report.get("failures") or []
@@ -938,7 +941,7 @@ class MainWindow(QMainWindow):
         self.render_progress.setRange(0, 100)
         self.render_progress.setValue(0)
         p2l.addWidget(self.render_progress)
-        self.render_output_label = label("Output: Exports/final_video.mp4", "Muted")
+        self.render_output_label = label("Output: Desktop / HyperFame / Zip and Project Folder", "Muted")
         p2l.addWidget(self.render_output_label)
         lay.addWidget(p2)
         lay.addStretch()
@@ -982,7 +985,10 @@ class MainWindow(QMainWindow):
         self.render_button.setEnabled(True)
         self.render_progress.setRange(0, 100); self.render_progress.setValue(100)
         preview_file = Path(result.get("output_file", self.preview_output))
-        final_file = preview_file.parent / "final_video.mp4"
+        project_root = preview_file.parent.parent
+        final_file = unique_storage_path(
+            f"{safe_storage_name(project_root.name)}-ffmpeg.mp4"
+        )
 
         def completed(accepted, exported_path=None):
             if accepted:
@@ -1031,9 +1037,10 @@ class MainWindow(QMainWindow):
             try:
                 player.stop()
                 final_file.parent.mkdir(parents=True, exist_ok=True)
-                if final_file.exists(): final_file.unlink()
+                if final_file.exists():
+                    raise FileExistsError(f"Refusing to overwrite existing export: {final_file}")
                 preview_file.replace(final_file)
-                manifest = final_file.parent / "render_manifest.json"
+                manifest = preview_file.parent / "render_manifest.json"
                 if manifest.is_file():
                     data = json.loads(manifest.read_text(encoding="utf-8"))
                     data["output_file"] = str(final_file)

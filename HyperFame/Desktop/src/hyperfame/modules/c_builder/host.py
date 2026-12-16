@@ -20,6 +20,7 @@ from hyperfame.core.keyframes import KEYFRAME_PROPERTIES, INTERPOLATIONS, normal
 from hyperfame.core.media_library import MediaAsset
 from hyperfame.core.project import PROJECT_FILENAME, create_project, load_project, save_project
 from hyperfame.core.settings import SettingsStore
+from hyperfame.core.storage import safe_storage_name, storage_root, unique_storage_path
 from hyperfame.preview.server import PreviewServer
 import hyperfame.ui.browser_preview as browser_preview_module
 from hyperfame.core.timeline import TimelineClip, TimelineDocument
@@ -328,7 +329,7 @@ class CBuilderHost(QWidget):
         self.project_name.setText(str(document.get("title", self.project_root.name)))
         state = document.get("metadata", {}).get("c_builder", {})
         saved_preferences = CBuilderPreferences.from_dict(state.get("preferences", {}))
-        self.output_folder.setText(str(state.get("output_folder") or saved_preferences.output_folder or "exports"))
+        self.output_folder.setText(str(storage_root()))
         self.project_status.setText(f"{document.get('title', self.project_root.name)}\\n{self.project_root}")
         self._restore_planner_controls()
         self._refresh_timeline()
@@ -496,13 +497,9 @@ class CBuilderHost(QWidget):
         self.project_name = QLineEdit()
         self.project_name.setPlaceholderText("Project name")
         form.addRow("Project name / metadata", self.project_name)
-        self.output_folder = QLineEdit("exports")
-        output_browse = QPushButton("Browse…")
-        output_browse.clicked.connect(self._browse_output_folder)
-        output_row = QHBoxLayout()
-        output_row.addWidget(self.output_folder, 1)
-        output_row.addWidget(output_browse)
-        form.addRow("Render output folder", output_row)
+        self.output_folder = QLineEdit(str(storage_root()))
+        self.output_folder.setReadOnly(True)
+        form.addRow("Render output location", self.output_folder)
 
         self.video_percent = QDoubleSpinBox()
         self.video_percent.setRange(0, 100)
@@ -1068,7 +1065,9 @@ class CBuilderHost(QWidget):
             return
         try:
             payload = build_timeline_payload(self.project)
-            suggested = self.project_root / "timeline.json"
+            suggested = unique_storage_path(
+                f"{safe_storage_name(self.project.get('title') or self.project_root.name)}-timeline.json"
+            )
             filename, _ = QFileDialog.getSaveFileName(
                 self, "Export HyperFame Timeline JSON", str(suggested),
                 "HyperFame Timeline JSON (*.json)"
@@ -1159,7 +1158,7 @@ class CBuilderHost(QWidget):
         self.preferences = CBuilderPreferences.from_dict(state.get("preferences", {}))
         p = self.preferences
         self.project_name.setText(str(self.project.get("title", self.project_root.name) if self.project else ""))
-        self.output_folder.setText(str(state.get("output_folder") or p.output_folder or "exports"))
+        self.output_folder.setText(str(storage_root()))
         self.video_percent.setValue(p.video_percent)
         self.image_percent.setValue(p.image_percent)
         self.opening_video_percent.setValue(p.opening_video_percent)
@@ -1251,7 +1250,9 @@ class CBuilderHost(QWidget):
             QMessageBox.information(self, "Native Concat Export", "Open a HyperFame project first.")
             return
         bridge = self.project.get("metadata", {}).get("concat_bridge", {})
-        suggested = self.project_root / "concat-export.json"
+        suggested = unique_storage_path(
+            f"{safe_storage_name(self.project.get('title') or self.project_root.name)}-concat-export.json"
+        )
         filename, _ = QFileDialog.getSaveFileName(
             self, "Export native Concat project", str(suggested),
             "Native Concat project (concat.json *.json)"
@@ -1974,8 +1975,11 @@ class CBuilderHost(QWidget):
     def _export_srt(self) -> None:
         try:
             cues = self._read_cues_from_table()
+            suggested = unique_storage_path(
+                f"{safe_storage_name(self.project.get('title') if self.project else 'HyperFame')}-captions.srt"
+            )
             filename, _ = QFileDialog.getSaveFileName(
-                self, "Export SRT captions", "captions.srt", "SubRip subtitles (*.srt)"
+                self, "Export SRT captions", str(suggested), "SubRip subtitles (*.srt)"
             )
             if not filename:
                 return
@@ -2018,7 +2022,7 @@ class CBuilderHost(QWidget):
             max_consecutive_image=self.max_consecutive_image.value(),
             repeat_limit=self.repeat_limit.value(),
             random_seed=self.random_seed.value(),
-            output_folder=self.output_folder.text().strip() or "exports",
+            output_folder=str(storage_root()),
             captions_enabled=self.captions_enabled.isChecked(),
             caption_font=self.font_family.currentText().strip() or "Arial",
             caption_size=self.font_size.value(),
@@ -2356,7 +2360,7 @@ class CBuilderHost(QWidget):
                 self.preview_preferences.to_dict()
             )
             self.project["metadata"]["c_builder"]["output_folder"] = (
-                self.preview_preferences.output_folder.strip() or "exports"
+                str(storage_root())
             )
             try:
                 self._save_active_project()
@@ -2427,7 +2431,7 @@ class CBuilderHost(QWidget):
             self.project["title"] = self.project_name.text().strip() or self.project.get("title", "Untitled Project")
             state = self.project.setdefault("metadata", {}).setdefault("c_builder", {})
             state["preferences"] = preferences.to_dict()
-            state["output_folder"] = preferences.output_folder.strip() or "exports"
+            state["output_folder"] = str(storage_root())
             self._save_active_project()
             self.preferences = preferences
             self._refresh_timeline()
@@ -2737,7 +2741,7 @@ class CBuilderHost(QWidget):
             self.project["title"] = self.project_name.text().strip() or self.project.get("title", "Untitled Project")
             state = self.project.setdefault("metadata", {}).setdefault("c_builder", {})
             state["preferences"] = preferences.to_dict()
-            state["output_folder"] = preferences.output_folder.strip() or "exports"
+            state["output_folder"] = str(storage_root())
             self._save_active_project()
             self.plan_status.setText("Project name, planning settings and output folder saved.")
         except (OSError, ValueError) as exc:

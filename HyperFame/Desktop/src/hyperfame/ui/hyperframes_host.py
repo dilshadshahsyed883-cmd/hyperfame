@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
-    QFileDialog,
     QFormLayout,
     QGridLayout,
     QGroupBox,
@@ -30,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from hyperfame.core.project import PROJECT_FILENAME, load_project
 from hyperfame.core.settings import SettingsStore
+from hyperfame.core.storage import safe_storage_name, unique_storage_path
 from hyperfame.integrations.hyperframes.feature import HyperFramesFeature
 from hyperfame.integrations.hyperframes.project_sync import sync_project
 from hyperfame.integrations.hyperframes.render_config import HyperFramesRenderConfig
@@ -405,28 +405,13 @@ class HyperFramesWorkspace(QWidget):
         try:
             project = self._selected_hf_project()
             render_format = self.hf_format.currentText()
-            render_directory = project / "renders"
-            render_directory.mkdir(parents=True, exist_ok=True)
+            project_name = safe_storage_name(
+                (self.current_project or {}).get("title") or self.current_project_root.name
+            )
             if render_format in {"png-sequence", "hls"}:
-                output = QFileDialog.getExistingDirectory(
-                    self, "Choose render output directory", str(render_directory)
-                )
+                output = str(unique_storage_path(f"{project_name}-hyperframes-{render_format}"))
             else:
-                filters = {
-                    "mp4": "MP4 Video (*.mp4)",
-                    "webm": "WebM Video (*.webm)",
-                    "mov": "QuickTime MOV (*.mov)",
-                    "gif": "Animated GIF (*.gif)",
-                }
-                output, _ = QFileDialog.getSaveFileName(
-                    self, "Render HyperFrames project",
-                    str(render_directory / f"video.{render_format}"),
-                    filters[render_format],
-                )
-                if output and Path(output).suffix.lower() != f".{render_format}":
-                    output = f"{output}.{render_format}"
-            if not output:
-                return
+                output = str(unique_storage_path(f"{project_name}-hyperframes.{render_format}"))
             if self.process.state() != QProcess.ProcessState.NotRunning:
                 QMessageBox.information(self, "HyperFrames", "A HyperFrames process is already running.")
                 return

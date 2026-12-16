@@ -9,7 +9,6 @@ from typing import Callable
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
-    QFileDialog,
     QLabel,
     QMessageBox,
     QProgressBar,
@@ -20,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from hyperfame.core.settings import SettingsStore
+from hyperfame.core.storage import safe_storage_name, unique_storage_path
 from .bundle import prepare_project_bundle
 
 
@@ -161,15 +161,8 @@ class GPUWorkerPage(QWidget):
 
         root = Path(root)
         project_snapshot = copy.deepcopy(project)
-        default_name = str(project.get("title", root.name)).strip().replace("/", "-") + "-gpu.zip"
-        default_path = root / "exports" / default_name
-        destination, _ = QFileDialog.getSaveFileName(
-            self, "Prepare original-format GPU ZIP", str(default_path), "ZIP archives (*.zip)"
-        )
-        if not destination:
-            return
-        if not destination.lower().endswith(".zip"):
-            destination += ".zip"
+        default_name = f"{safe_storage_name(project.get('title') or root.name)}-gpu.zip"
+        destination = unique_storage_path(default_name)
 
         self.progress_bar.setValue(0)
         self.progress_label.setText("Converting and packaging project…")

@@ -6,6 +6,8 @@ import subprocess
 import threading
 from pathlib import Path
 
+from hyperfame.core.storage import safe_storage_name, unique_storage_path
+
 IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tif', '.tiff'}
 
 
@@ -150,7 +152,11 @@ def render_project_video(project_folder, output_file=None, burn_subtitles=False,
     export_dir = project / 'Exports'
     work_dir = export_dir / '.render_work'
     work_dir.mkdir(parents=True, exist_ok=True)
-    output = Path(output_file).expanduser().resolve() if output_file else export_dir / 'final_video.mp4'
+    output = (
+        Path(output_file).expanduser().resolve()
+        if output_file
+        else unique_storage_path(f"{safe_storage_name(project.name)}-ffmpeg.mp4")
+    )
     output.parent.mkdir(parents=True, exist_ok=True)
 
     image_source = project / 'Ratio_Studio_Images'

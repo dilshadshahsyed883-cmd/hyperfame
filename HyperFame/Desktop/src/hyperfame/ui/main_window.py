@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from hyperfame.core.project_context import ProjectContext
 from hyperfame.core.settings import SettingsStore
 from hyperfame.core.project import ProjectError
+from hyperfame.core.storage import new_project_directory, storage_root
 from hyperfame.ui.pages import build_logs_page, build_projects_page, build_settings_page
 from hyperfame.ui.studio_workspace import StudioWorkspace
 from hyperfame.ui.theme import APP_STYLESHEET
@@ -33,6 +34,7 @@ class MainWindow(QMainWindow):
     def __init__(self, settings=None) -> None:
         super().__init__()
         self.settings = settings if settings is not None else SettingsStore()
+        self.storage_root = storage_root()
         self.project_context = ProjectContext(self.settings, self)
         self._pages: dict[str, QWidget] = {}
         self._nav_buttons: dict[str, QPushButton] = {}
@@ -245,7 +247,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Open Project", str(exc))
 
     def open_project(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Open HyperFame Project", str(Path.home()))
+        folder = QFileDialog.getExistingDirectory(self, "Open HyperFame Project", str(self.storage_root))
         if not folder:
             return
         try:
@@ -258,9 +260,7 @@ class MainWindow(QMainWindow):
         title, ok = QInputDialog.getText(self, "New HyperFame Project", "Project name:")
         if not ok or not title.strip():
             return
-        folder = QFileDialog.getExistingDirectory(self, "Choose project folder", str(Path.home()))
-        if not folder:
-            return
+        folder = new_project_directory(title.strip())
         try:
             self.project_context.create(folder, title.strip())
             self.navigate("Studio")
