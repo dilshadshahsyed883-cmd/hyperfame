@@ -197,8 +197,10 @@ def remove_clip(
     removed = deepcopy(clip)
     timeline.clips.remove(clip)
     if ripple:
+        # Ripple is a composition-wide edit: keep video, audio, captions and
+        # overlays synchronized when closing the removed time range.
         for other in timeline.clips:
-            if other.track_id == removed.track_id and other.start >= removed.end:
+            if other.start >= removed.end - 0.000001:
                 other.start = max(0.0, other.start - removed.duration)
     _refresh_duration(timeline)
     timeline.validate()
