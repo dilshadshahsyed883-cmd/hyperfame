@@ -24,7 +24,7 @@ verify_web_release() {
   [[ "$approved_tree" == "$main_tree" ]] ||
     fail 'Web source changed; approve a fresh Web CI-verified main SHA'
   git -C "$repo" diff --quiet --no-ext-diff "$approved" "$main_tip" -- \
-    ':(glob)HyperFame/.github/workflows/hyperfame-web-*.yml' ||
+    ':(glob).github/workflows/hyperfame-web-*.yml' ||
     fail 'Web workflow changed; approve a fresh Web CI-verified main SHA'
   printf 'HYPERFAME_WEB_SOURCE_VERIFIED=PASS\nWEB_TREE=%s\nAPPROVED_SHA=%s\nMAIN_SHA=%s\n' \
     "$approved_tree" "$approved" "$main_tip"
