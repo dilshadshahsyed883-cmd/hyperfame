@@ -206,6 +206,10 @@ class CBuilderHost(QWidget):
             row.addWidget(browse)
             media_form.addRow(title, row)
         media_layout.addLayout(media_form)
+        media_filters = QHBoxLayout()
+        media_filters.addWidget(self.media_filter)
+        media_filters.addWidget(self.media_search, 1)
+        media_layout.addLayout(media_filters)
         media_actions = QHBoxLayout()
         media_actions.addWidget(self.scan_button)
         add_media = QPushButton("Add Selected Media to Timeline")
@@ -458,6 +462,7 @@ class CBuilderHost(QWidget):
             self.json_inventory_status.setText("Media inventory is scanned automatically when a project opens.")
             self.json_timeline_status.setText("No timeline loaded.")
             self.import_timeline_json_button.setEnabled(False)
+            self._refresh_json_editor()
             return
         self.json_project_status.setText(
             f"{self.project.get('title', self.project_root.name)}\n{self.project_root}"
