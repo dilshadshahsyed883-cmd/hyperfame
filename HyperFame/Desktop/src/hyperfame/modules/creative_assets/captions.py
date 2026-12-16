@@ -657,6 +657,47 @@ def add_title_clip(
     return clip.clip_id
 
 
+def apply_builtin_caption_preset(context, preset_id: str, clip_ids: list[str]) -> list[str]:
+    """Apply a shipped caption style to selected text clips in one undoable edit."""
+    if not clip_ids:
+        raise CreativeAssetError("Select at least one text clip.")
+    preset = builtin_caption_preset(preset_id)
+    add_font_to_project(context, preset["style"].get("fontFamily", "Hanken Grotesk"))
+    root, document = _open_project(context)
+    timeline = _timeline(document)
+    wanted = set(clip_ids)
+    applied = []
+    for clip in timeline.clips:
+        if clip.clip_id not in wanted:
+            continue
+        if clip.kind != "text":
+            raise CreativeAssetError(f"Clip {clip.clip_id} is not a text/caption clip.")
+        properties = deepcopy(clip.properties or {})
+        current = properties.get("text", {})
+        if not isinstance(current, dict):
+            raise CreativeAssetError(f"Text clip {clip.clip_id} has invalid TextStyle data.")
+        words = current.get("karaokeWords", [])
+        if preset["style"].get("karaoke") and not words:
+            raise CreativeAssetError(
+                "This karaoke style needs real word timestamps. Generate GPU captions first."
+            )
+        style = deepcopy(preset["style"])
+        style["content"] = current.get("content", clip.label)
+        style["karaokeWords"] = words
+        style["karaokeWord"] = current.get("karaokeWord")
+        properties["text"] = style
+        properties["offsetX"] = float(preset["position"].get("offsetX", 0.0))
+        properties["offsetY"] = float(preset["position"].get("offsetY", 0.35))
+        properties["caption_preset_id"] = preset_id
+        clip.opacity = float(style.get("opacity", clip.opacity))
+        clip.properties = properties
+        applied.append(clip.clip_id)
+    if set(applied) != wanted:
+        raise CreativeAssetError("Some selected IDs are not text/caption clips.")
+    _commit(context, root, document, timeline, "Apply Built-in Caption Preset")
+    return applied
+
+
 def capture_caption_preset_from_clip(context, clip_id: str, name: str) -> dict[str, Any]:
     """Capture editable style, transform and keyframes from any native text clip."""
     if context is None or not getattr(context, "is_open", False):
