@@ -527,7 +527,7 @@ class AIStudioHost(QWidget):
             result = original_retry_transcripts(*_args, **kwargs)
             thread = getattr(controller, "transcript_recovery_thread", None)
             worker = getattr(controller, "transcript_recovery_worker", None)
-            if thread is not None and thread is not previous and worker is not None and thread.isRunning():
+            if thread is not None and thread is not previous and worker is not None:
                 root = str(getattr(worker, "project_folder", self.project_context.root or ""))
                 job_id = self.render_jobs.create(
                     "groq", "transcript recovery", root,
