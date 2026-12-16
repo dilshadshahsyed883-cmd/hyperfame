@@ -1318,6 +1318,8 @@ def _record_narration_progress(job_id: str, event: dict) -> None:
 
 def _finish_narration_job(job_id: str, future) -> None:
     try:
+        if future.cancelled():
+            raise InterruptedError("Cancelled before the transcription worker started.")
         result = future.result()
         summary = result.get("transcription_summary", {}) if isinstance(result, dict) else {}
         failed = int(summary.get("failed", 0))
