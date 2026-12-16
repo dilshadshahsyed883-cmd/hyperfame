@@ -39,7 +39,7 @@ class HyperFameNginxAdoptionTests(unittest.TestCase):
         self.assertIn(f"server_name {MODULE.DOMAIN};", updated)
         self.assertIn(f"return 308 https://{MODULE.DOMAIN}$request_uri;", updated)
         self.assertEqual(updated.count("server_name "), 2)
-        self.assertEqual(updated.count("proxy_pass http://127.0.0.1:18873;"), 1)
+        self.assertEqual(updated.count("proxy_pass http://127.0.0.1:18878;"), 1)
         self.assertNotIn("try_files", updated)
         self.assertIn("listen 80;", updated)
         self.assertIn("listen 443 ssl;", updated)
@@ -52,7 +52,7 @@ class HyperFameNginxAdoptionTests(unittest.TestCase):
     def test_rejects_unexpected_existing_proxy_or_include(self):
         with self.assertRaisesRegex(RuntimeError, "UNEXPECTED_EXISTING_PROXY_OR_INCLUDE"):
             MODULE.transform_existing_site(SAMPLE.replace(
-                "try_files $uri $uri/ =404;", "proxy_pass http://127.0.0.1:18873;"
+                "try_files $uri $uri/ =404;", "proxy_pass http://127.0.0.1:18878;"
             ), self.proxy)
 
     def test_rejects_unexpected_server_block_count(self):
