@@ -33,6 +33,13 @@ POWERSHELL = (
 )
 
 
+def _hidden_subprocess_options() -> dict[str, int]:
+    """Prevent Windows console tools from opening a visible console window."""
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NO_WINDOW}
+    return {}
+
+
 def _audit_url(url: str) -> str:
     """Keep credentials and query tokens out of the local audit trail."""
     try:
@@ -79,6 +86,7 @@ def _run_ps(command: str, timeout: int = DEFAULT_TIMEOUT) -> dict[str, Any]:
             errors="replace",
             timeout=timeout,
             shell=False,
+            **_hidden_subprocess_options(),
         )
         stdout = result.stdout[-MAX_OUTPUT:]
         stderr = result.stderr[-MAX_OUTPUT:]
