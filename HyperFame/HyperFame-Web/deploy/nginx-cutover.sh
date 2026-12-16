@@ -39,6 +39,18 @@ private_admin_page() {
       --resolve "$HOST:443:127.0.0.1" "https://$HOST/auth/login" 2>/dev/null || true)"
   [[ "$code" == 200 ]]
 }
+wait_for_https() {
+  local attempt
+  # Nginx reloads are graceful; old workers can briefly serve the previous
+  # default certificate. Retry the SNI + application checks before rollback.
+  for attempt in {1..15}; do
+    if site_reachable && anonymous_denied && private_admin_page; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
 readiness() {
   [[ "$SHA" =~ ^[a-f0-9]{40}$ ]] || fail "EXACT_SHA_REQUIRED"
   [[ -L "$CURRENT" ]] || fail "HYPERFAME_RELEASE_NOT_SELECTED"
@@ -164,9 +176,7 @@ PY
   LINK_CREATED=1
   nginx_valid || fail "NGINX_CONFIG_TEST_FAILED"
   systemctl reload nginx || fail "NGINX_RELOAD_FAILED"
-  site_reachable || fail "HYPERFAME_HTTPS_HEALTH_FAILED"
-  anonymous_denied || fail "HYPERFAME_ANONYMOUS_DENIAL_FAILED"
-  private_admin_page || fail "HYPERFAME_HTTPS_LOGIN_UNAVAILABLE"
+  wait_for_https || fail "HYPERFAME_HTTPS_HEALTH_FAILED"
   AFTER="$(status_code 'https://app.scenebuilder.online/')"
   [[ "$BEFORE" == "$AFTER" ]] || fail "EXISTING_SITE_HTTP_CHANGED"
   DIGEST="$(sha256sum "$AVAILABLE" | cut -d' ' -f1)"
