@@ -3,6 +3,10 @@ from __future__ import annotations
 import asyncio
 from importlib import import_module
 
+import pytest
+
+pytest.importorskip("mcp")
+
 
 def test_chatgpt_mcp_server_exposes_native_and_windows_tools(monkeypatch, tmp_path):
     monkeypatch.setenv("HYPERFAME_MCP_ROOTS", str(tmp_path))
@@ -16,6 +20,7 @@ def test_chatgpt_mcp_server_exposes_native_and_windows_tools(monkeypatch, tmp_pa
     native_names = set(module.HEADLESS_MCP_TOOL_NAMES)
 
     assert len(module.HEADLESS_MCP_TOOL_NAMES) >= 109
+    assert len(names) >= len(module.HEADLESS_MCP_TOOL_NAMES) + 46
     assert native_names.issubset(available)
     assert {"run_powershell", "get_system_info"}.issubset(available)
     assert len(names) == len(available)
