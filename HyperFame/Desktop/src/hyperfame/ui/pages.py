@@ -801,39 +801,62 @@ def build_render_page() -> QWidget:
 
 
 def build_settings_page(automation_panel=None, ai_settings_panel=None, hyperframes_settings_panel=None) -> QWidget:
+    """Show all application settings in General and automation settings separately."""
     page, layout = _root()
-    layout.addWidget(page_header("Settings", "Application configuration and integration controls."))
+    layout.addWidget(page_header(
+        "Settings",
+        "Application preferences and automation configuration.",
+    ))
     tabs = QTabWidget()
+    tabs.setDocumentMode(True)
+    tabs.setMovable(False)
 
+    # General is the single home for every non-automation setting.
     general = QWidget()
     general_layout = QVBoxLayout(general)
     general_layout.setContentsMargins(16, 16, 16, 16)
-    general_layout.addWidget(SectionHeading("Project system", "One active project is shared by every Studio tool."))
+    general_layout.setSpacing(14)
+
+    general_layout.addWidget(SectionHeading(
+        "Project system",
+        "One active project is shared by every Studio tool.",
+    ))
     general_layout.addWidget(muted(
         "Project metadata is stored in hyperfame.project.json. Preview cache is stored in the "
         "per-user application data directory, outside the repository and project source assets."
     ))
-    general_layout.addWidget(SectionHeading("Optional engines", "Optional integrations do not block the base application."))
-    general_layout.addWidget(muted(
-        "HyperFrames is the official optional composition/render engine. The GPU Worker remains a "
-        "remote service and retains the original Concat ZIP upload contract."
+
+    general_layout.addWidget(SectionHeading(
+        "AI Video Studio",
+        "Production preferences and settings for the AI Video Studio module.",
     ))
+    if ai_settings_panel is not None:
+        general_layout.addWidget(ai_settings_panel)
+    else:
+        general_layout.addWidget(muted("AI Video Studio settings are unavailable because the module did not load."))
+
+    general_layout.addWidget(SectionHeading(
+        "HyperFrames",
+        "Optional composition and rendering engine preferences. The GPU Worker remains a remote service "
+        "and retains the original Concat ZIP upload contract.",
+    ))
+    if hyperframes_settings_panel is not None:
+        general_layout.addWidget(hyperframes_settings_panel)
+    else:
+        general_layout.addWidget(muted("HyperFrames settings are unavailable because the engine panel did not load."))
+
     general_layout.addStretch(1)
     tabs.addTab(general, "General")
 
-    if hyperframes_settings_panel is not None:
-        tabs.addTab(hyperframes_settings_panel, "HyperFrames")
-
-    if ai_settings_panel is not None:
-        tabs.addTab(ai_settings_panel, "AI Video Studio")
-
     if automation_panel is not None:
-        tabs.addTab(automation_panel, "Automation Control")
+        tabs.addTab(automation_panel, "Automation Controls")
     else:
         unavailable = QWidget()
         unavailable_layout = QVBoxLayout(unavailable)
-        unavailable_layout.addWidget(muted("PowerShell MCP controls are loaded when the Studio production module is initialized."))
-        tabs.addTab(unavailable, "Automation Control")
+        unavailable_layout.addWidget(muted(
+            "PowerShell MCP automation controls are loaded when the Studio production module is initialized."
+        ))
+        tabs.addTab(unavailable, "Automation Controls")
 
     panel = Panel()
     panel.layout_box.addWidget(tabs)
