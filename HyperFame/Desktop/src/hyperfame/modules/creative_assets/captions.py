@@ -243,8 +243,18 @@ def _validate_custom_preset(preset: dict[str, Any]) -> dict[str, Any]:
         raise CreativeAssetError("Caption preset style, transform and keyframes have invalid types.")
     if len(keyframes) > 2048:
         raise CreativeAssetError("Caption preset supports at most 2048 keyframes.")
+    word_group = preset.get("word_group")
+    if word_group is not None and (
+        not isinstance(word_group, dict) or set(word_group) != {"min", "max"}
+        or type(word_group["min"]) is not int or type(word_group["max"]) is not int
+        or not 1 <= word_group["min"] <= word_group["max"] <= 20
+    ):
+        raise CreativeAssetError("Caption preset word grouping must satisfy 1 <= min <= max <= 20.")
     try:
-        json.dumps({"style": style, "transform": transform, "keyframes": keyframes}, allow_nan=False)
+        json.dumps({
+            "style": style, "transform": transform,
+            "keyframes": keyframes, "word_group": word_group,
+        }, allow_nan=False)
     except (TypeError, ValueError) as exc:
         raise CreativeAssetError(f"Caption preset contains invalid data: {exc}") from exc
     return {
