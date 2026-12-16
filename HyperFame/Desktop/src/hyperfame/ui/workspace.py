@@ -172,7 +172,7 @@ class SharedWorkspace(QWidget):
         self.preview_subtitle = QLabel("A CINEMATIC DOCUMENTARY")
         self.preview_subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview_subtitle.setStyleSheet(
-            "font-size: 8pt; letter-spacing: 2px; color: #b9aaf3; background: transparent;"
+            "font-size: 8pt; letter-spacing: 2px; color: #bfdbfe; background: transparent;"
         )
         canvas_layout.addWidget(self.preview_heading)
         canvas_layout.addWidget(self.preview_subtitle)
@@ -229,7 +229,7 @@ class SharedWorkspace(QWidget):
         title.setStyleSheet("font-size: 34pt; font-weight: 800; letter-spacing: 4px; color: #f4f0ff; background: transparent;")
         subtitle = QLabel(self.preview_subtitle.text())
         subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        subtitle.setStyleSheet("font-size: 12pt; letter-spacing: 3px; color: #b9aaf3; background: transparent;")
+        subtitle.setStyleSheet("font-size: 12pt; letter-spacing: 3px; color: #bfdbfe; background: transparent;")
         canvas_layout.addWidget(title)
         canvas_layout.addWidget(subtitle)
         layout.addWidget(canvas, 1)
