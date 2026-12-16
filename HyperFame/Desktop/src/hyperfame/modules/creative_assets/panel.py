@@ -689,7 +689,7 @@ class CreativeAssetsPanel(QWidget):
             size = max(10, min(54, round(float(style.get("fontSize", 0.05)) * 600)))
             font = QFont(family)
             font.setPointSize(size)
-            font.setWeight(int(max(100, min(900, style.get("fontWeight", 600)))))
+            font.setWeight(QFont.Weight(int(max(100, min(900, style.get("fontWeight", 600))))))
             self.caption_style_preview.setFont(font)
             self.caption_style_preview.setText(preset.get("sample") or "Sample caption")
             color = str(style.get("color") or "#ffffff")
