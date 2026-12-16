@@ -15,7 +15,7 @@ from hyperfame.core.settings import application_data_dir
 from hyperfame.core.timeline import TimelineClip, TimelineDocument, TimelineTrack
 
 from .catalog import build_catalogue
-from .service import CreativeAssetError, _commit, _open_project, _timeline, _track
+from .service import CreativeAssetError, _commit, _open_project, _timeline, _track, add_font_to_project
 
 
 _TIMESTAMP = re.compile(r"(?:(\d{1,2}):)?(\d{2}):(\d{2})[,.](\d{1,3})")
@@ -339,6 +339,7 @@ def apply_srt_cues(
     if not cues:
         raise CreativeAssetError("The SRT file contains no caption cues.")
     preset = builtin_caption_preset(preset_id)
+    add_font_to_project(context, preset["style"].get("fontFamily", "Hanken Grotesk"))
     root, document = _open_project(context)
     timeline = _timeline(document)
     lane = _track(timeline, "text", "Captions", track_id)
@@ -385,6 +386,7 @@ def configure_gpu_caption_request(
     language: str | None = None,
 ) -> dict[str, Any]:
     preset = builtin_caption_preset(preset_id)
+    add_font_to_project(context, preset["style"].get("fontFamily", "Hanken Grotesk"))
     root, document = _open_project(context)
     timeline = _timeline(document)
     source_clip = _caption_source_clip(timeline, source_clip_id)
@@ -417,11 +419,15 @@ def configure_gpu_caption_request(
         "style": gpu_style,
         "position": gpu_position,
     }
+    saved_style = deepcopy(preset["style"])
+    saved_style.pop("content", None)
+    saved_style.pop("karaokeWords", None)
+    saved_style.pop("karaokeWord", None)
     settings = {
         "version": 1,
         "presetId": preset_id,
         "generateOnGpu": True,
-        "style": preset["style"],
+        "style": saved_style,
         "position": position,
         "sourceClipId": source_clip.clip_id,
     }
@@ -447,6 +453,7 @@ def apply_gpu_caption_artifact(context, artifact: dict[str, Any]) -> list[str]:
             or timeline_start_ms < 0 or not isinstance(cues, list) or not cues or len(cues) > 100000):
         raise CreativeAssetError("GPU caption artifact has an invalid source, start time or cue list.")
     preset = builtin_caption_preset(preset_id)
+    add_font_to_project(context, preset["style"].get("fontFamily", "Hanken Grotesk"))
     root, document = _open_project(context)
     timeline = _timeline(document)
     source_clip = _caption_source_clip(timeline, source_clip_id)
@@ -536,9 +543,10 @@ def export_project_srt(context, clip_ids: list[str] | None = None) -> str:
     for clip in timeline.clips:
         if wanted and clip.clip_id not in wanted:
             continue
-        if clip.kind != "text" or not clip.properties.get("caption_cue"):
+        properties = clip.properties or {}
+        if clip.kind != "text" or not properties.get("caption_cue"):
             continue
-        style = clip.properties.get("text", {})
+        style = properties.get("text", {})
         text = style.get("content", "") if isinstance(style, dict) else ""
         cues.append({
             "start_ms": round(clip.start * 1000),
@@ -605,6 +613,7 @@ def add_title_clip(
     if style.get("maxWidth", 0) in (0, 0.0):
         style["maxWidth"] = 0.88
 
+    add_font_to_project(context, style.get("fontFamily", "Hanken Grotesk"))
     root, document = _open_project(context)
     timeline = _timeline(document)
     lane = _track(timeline, "text", "Titles", track_id)
