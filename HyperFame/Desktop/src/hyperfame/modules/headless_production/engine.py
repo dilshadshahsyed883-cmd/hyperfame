@@ -1421,6 +1421,11 @@ class HeadlessProductionService:
         if not isinstance(settings, dict) or not settings:
             raise HeadlessProductionError("Color grading requires a non-empty settings object.")
 
+        if preset_id not in {"concat.adjust", "concat.curves"} and not preset_id.startswith("concat.lut-"):
+            raise HeadlessProductionError(f"Unsupported native colour-grade preset: {preset_id}")
+        if not re.fullmatch(r"concat\.[a-z0-9-]+", preset_id):
+            raise HeadlessProductionError("Invalid native colour-grade preset ID.")
+
         parameter_rows: list[dict[str, Any]] = []
         manifest_path = Path(__file__).with_name("data") / "effects" / f"{preset_id}.toml"
         if manifest_path.is_file():
@@ -2142,12 +2147,12 @@ def _tool_schema(name: str) -> dict[str, Any]:
         properties.update({
             "operations": {
                 "type": "array",
-                "description": "Ordered native edit operations. Bulk actions: bulk_animation, bulk_transition, bulk_effects, bulk_adjustment and bulk_canvas. Bulk actions accept either clipIds or a target filter with kind, trackId, start and/or end. Headless mode has no GUI selection; do not use selectedOnly.",
+                "description": "Ordered native edit operations. Bulk actions: bulk_animation, bulk_transition, bulk_effects, bulk_adjustment, bulk_color_grade and bulk_canvas. bulk_color_grade supports concat.adjust, concat.curves and concat.lut-*; curve coordinates use flat keys such as luma.0.x and luma.0.y. Bulk actions accept clipIds or a target filter with kind, trackId, start and/or end. Headless mode has no GUI selection; do not use selectedOnly.",
                 "minItems": 1,
                 "maxItems": 1024,
                 "items": {
                     "type": "object",
-                    "description": "One native edit operation. Use action for the operation name; bulk actions additionally use mode, clipIds or target, and settings.",
+                    "description": "One native edit operation. Use action for the operation name; bulk actions additionally use mode, clipIds or target, and settings. bulk_color_grade applies manifest-validated colour settings to image/video clips.",
                     "properties": {
                         "action": {"type": "string"},
                         "mode": {"type": "string"},
