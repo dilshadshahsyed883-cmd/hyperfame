@@ -33,13 +33,19 @@ class StudioWorkspace(QWidget):
         self.browser_preview = BrowserPreviewPanel(project_context, self.hyperframes, self)
         self.gpu_worker = GPUWorkerWorkspace(settings, project_context=project_context, parent=self, render_jobs=self.render_jobs)
 
+        # The user's production workflow has three visible stages. Supporting tools
+        # remain inside Planner so the main navigation stays focused and compact.
+        self.planner_stage = QTabWidget(self)
+        self.planner_stage.setDocumentMode(True)
+        self.planner_stage.addTab(self.c_builder, "Timeline Planner")
+        self.planner_stage.addTab(self.ai_video_studio.studio_widget, "Production Tools")
+        self.planner_stage.addTab(self.creative_assets, "Creative Assets")
+
         self.workspace_tabs = QTabWidget(self)
         self.workspace_tabs.setDocumentMode(True)
-        self.workspace_tabs.addTab(self.ai_video_studio.studio_widget, "Production")
-        self.workspace_tabs.addTab(self.c_builder, "Scenes & Media")
-        self.workspace_tabs.addTab(self.creative_assets, "Creative Assets")
-        self.workspace_tabs.addTab(self.browser_preview, "Browser Preview")
-        self.workspace_tabs.addTab(self._build_export_panel(), "Render & Export")
+        self.workspace_tabs.addTab(self.planner_stage, "1. Timeline Planner")
+        self.workspace_tabs.addTab(self.browser_preview, "2. Preview")
+        self.workspace_tabs.addTab(self._build_export_panel(), "3. Export & Queue")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
