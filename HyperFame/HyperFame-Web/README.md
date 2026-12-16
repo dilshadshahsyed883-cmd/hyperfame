@@ -33,13 +33,21 @@ Run locally with `python run.py`. The default listener is loopback at `127.0.0.1
 
 ## Deployment
 
-The included manual release helper expects the repository-level CI workflows `hyperfame-web-foundation-ci.yml` and `hyperfame-web-admin-security-ci.yml`. The destination repository currently has no workflows configured, so that guarded release path will remain blocked until those checks are added and verified. This migration deliberately does not create or modify files outside `hyperfame-web/`.
+The web application lives at `HyperFame/HyperFame-Web/`. Its required CI workflows live at `.github/workflows/`:
+
+- `hyperfame-web-foundation-ci.yml`: application, route, uploader and Nginx contract tests.
+- `hyperfame-web-admin-security-ci.yml`: standalone administrator authentication and release-gate tests.
+- `hyperfame-web-deploy.yml`: manual validation only; it does **not** deploy to production.
+
+The guarded release helper verifies an exact first-parent commit on `main`, the unchanged `HyperFame/HyperFame-Web/` source tree and successful main-push runs of both required CI workflows. GitHub Actions never deploys to the VPS.
+
+The confirmed public origin is `https://hyperfame.scenebuilder.online/`. The DNS A record was configured to the VPS address, but DNS alone does not prove that the application, HTTPS routing or administrator login is live. The one-time private admin bootstrap now writes this HTTPS origin into the private environment file.
 
 `deploy/hyperfame-web.service.example` is an inert systemd template. Review its service account, working directory, private environment file, writable data paths and port before installation.
 
-`deploy/nginx-site.example.conf` is a template only. Replace the example hostname and TLS certificate placeholders with authorized deployment values, then validate Nginx before enabling it. Keep FastAPI on loopback behind HTTPS termination.
+`deploy/nginx-site.example.conf` is a template for a **new** virtual host only. The previously audited VPS had an existing HyperFame placeholder site, so do not run the new-site cutover there. First run the read-only `deploy/nginx-adopt-existing.py audit` on the VPS. After a CI-verified loopback release is staged, adoption requires the exact SHA-256 reported by that audit: `activate <release-sha> <audited-site-sha256>`. This deliberately fails closed if the existing hostname, file ownership, layout or fingerprint differs.
 
-Use scripts in `deploy/` only after reviewing their target paths and host assumptions. This migration does not provision a production host, DNS name, credentials, database or external-service account.
+Use scripts in `deploy/` only after reviewing their target paths and host assumptions. Production activation remains a manual VPS operation; no Scene Builder/VPS1 service, database, OAuth store or existing site may be modified.
 
 ## External integrations
 
