@@ -68,7 +68,7 @@ class StudioWorkspace(QWidget):
         self.engine_selector = QComboBox()
         self.engine_selector.addItem("AI Video Studio / FFmpeg", "ffmpeg")
         self.engine_selector.addItem("Official HyperFrames (optional)", "hyperframes")
-        self.engine_selector.addItem("Remote GPU Worker", "gpu_worker")
+        self.engine_selector.addItem("Remote GPU Worker · Prepare ZIP & Render", "gpu_worker")
         layout.addWidget(self.engine_selector)
 
         self.engine_pages = QStackedWidget()
@@ -112,8 +112,8 @@ class StudioWorkspace(QWidget):
             self.engine_capability.setText(message)
         else:
             self.engine_capability.setText(
-                "Remote GPU Worker uses the original Concat contract: 1920×1080, 30 fps, SDR. "
-                "The local adapter and remote /api/validate reject unsupported media or clip properties before rendering."
+                "Prepare a ZIP with the pinned original Scene Builder Concat packager, validate it with the connected worker, then use Upload & Render. "
+                "The original worker contract supports 1920×1080, 30 fps, SDR; unsupported media or clip properties are rejected before rendering."
             )
     def _cancel_render_job(self, job_id: str) -> None:
         job = self.render_jobs.get(job_id)
