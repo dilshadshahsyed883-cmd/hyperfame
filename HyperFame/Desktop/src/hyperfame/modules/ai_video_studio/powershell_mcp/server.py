@@ -1480,6 +1480,16 @@ def hyperfame_narration_cancel_transcription_job(job_id: str) -> dict:
 
 
 
+
+# Register the native HyperFame Headless registry on this same FastMCP endpoint.
+# The authenticated ChatGPT tunnel already launches this module, so no second
+# tunnel or separate connection is needed.
+from hyperfame.modules.headless_mcp.fastmcp_bridge import register_native_tools as _register_native_tools
+
+HEADLESS_MCP_TOOL_NAMES = _register_native_tools(mcp)
+_audit("native_headless_mcp_registered", {"tool_count": len(HEADLESS_MCP_TOOL_NAMES)})
+
+
 def main() -> None:
     mcp.run(transport="stdio")
 
