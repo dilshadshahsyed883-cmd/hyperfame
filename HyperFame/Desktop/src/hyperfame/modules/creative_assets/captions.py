@@ -574,3 +574,60 @@ def export_word_timings_json(context, clip_ids: list[str] | None = None) -> str:
             "words": words if isinstance(words, list) else [],
         })
     return json.dumps({"version": 1, "cues": cues}, ensure_ascii=False, indent=2)
+
+
+def add_title_clip(
+    context,
+    text: str,
+    preset_id: str,
+    *,
+    start: float = 0.0,
+    duration: float = 5.0,
+    track_id: str | None = None,
+) -> str:
+    """Create an editable native text clip from a shipped text preset."""
+    if not isinstance(text, str) or not text.strip() or len(text) > 8192:
+        raise CreativeAssetError("Title text must contain 1–8192 characters.")
+    catalogue = build_catalogue()
+    preset = next((item for item in catalogue["text_presets"] if item["id"] == preset_id), None)
+    if preset is None:
+        raise CreativeAssetError(f"Unknown text preset: {preset_id}")
+    raw = _parse_toml(preset["raw"])
+    style = _default_text_style()
+    source_style = raw.get("style", {})
+    if not isinstance(source_style, dict):
+        raise CreativeAssetError(f"Text preset style is malformed: {preset_id}")
+    style.update(source_style)
+    style["content"] = text.strip()
+    style["karaokeWords"] = []
+    style["karaokeWord"] = None
+    style["backgroundFit"] = True
+    if style.get("maxWidth", 0) in (0, 0.0):
+        style["maxWidth"] = 0.88
+
+    root, document = _open_project(context)
+    timeline = _timeline(document)
+    lane = _track(timeline, "text", "Titles", track_id)
+    clip_start = float(start)
+    clip_duration = float(duration)
+    if not math.isfinite(clip_start) or clip_start < 0 or not math.isfinite(clip_duration) or clip_duration <= 0:
+        raise CreativeAssetError("Title clip start and duration must be valid positive timeline values.")
+    clip = TimelineClip(
+        asset_id="text:" + uuid.uuid4().hex,
+        track_id=lane.track_id,
+        start=clip_start,
+        duration=clip_duration,
+        kind="text",
+        opacity=float(style.get("opacity", 1.0)),
+        label=text[:120],
+        properties={
+            "text": style,
+            "offsetX": float(raw.get("offsetX", 0.0)),
+            "offsetY": float(raw.get("offsetY", 0.0)),
+            "caption_preset_id": preset_id,
+        },
+    )
+    timeline.clips.append(clip)
+    timeline.duration = max(timeline.duration, clip.end)
+    _commit(context, root, document, timeline)
+    return clip.clip_id
