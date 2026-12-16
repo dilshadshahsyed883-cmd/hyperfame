@@ -175,8 +175,18 @@ class CreativeAssetsPanel(QWidget):
         self.caption_language.addItem("Spanish", "es")
         self.caption_language.addItem("French", "fr")
         self.caption_language.addItem("German", "de")
+        self.caption_word_group_enabled = QCheckBox("Enable word grouping")
+        self.caption_word_group_min = QSpinBox()
+        self.caption_word_group_min.setRange(1, 20)
+        self.caption_word_group_min.setValue(1)
+        self.caption_word_group_max = QSpinBox()
+        self.caption_word_group_max.setRange(1, 20)
+        self.caption_word_group_max.setValue(4)
         source_layout.addRow("Audio / video clip", self.caption_source)
         source_layout.addRow("Language", self.caption_language)
+        source_layout.addRow(self.caption_word_group_enabled)
+        source_layout.addRow("Minimum words", self.caption_word_group_min)
+        source_layout.addRow("Maximum words", self.caption_word_group_max)
         layout.addWidget(source_group)
 
         self.caption_target_list = QListWidget()
@@ -708,9 +718,16 @@ class CreativeAssetsPanel(QWidget):
             self._show_error("Select one of the nine GPU caption styles and an audio/video source clip.")
             return
         try:
+            word_group = None
+            if self.caption_word_group_enabled.isChecked():
+                word_group = {
+                    "min": self.caption_word_group_min.value(),
+                    "max": self.caption_word_group_max.value(),
+                }
             request = configure_gpu_caption_request(
                 self.project_context, source_id, preset_id,
                 language=self.caption_language.currentData(),
+                word_group=word_group,
             )
             self._show_success(
                 f'GPU caption request saved for source clip {request["sourceClipId"]}. '
@@ -783,12 +800,23 @@ class CreativeAssetsPanel(QWidget):
             return
         try:
             clip_id = self.caption_clip_source.currentData()
+            word_group = None
+            if self.caption_word_group_enabled.isChecked():
+                word_group = {
+                    "min": self.caption_word_group_min.value(),
+                    "max": self.caption_word_group_max.value(),
+                }
             if clip_id:
-                saved = capture_caption_preset_from_clip(self.project_context, clip_id, name)
+                saved = capture_caption_preset_from_clip(
+                    self.project_context, clip_id, name, word_group=word_group
+                )
             else:
                 preset = builtin_caption_preset(preset_id)
                 saved = self.caption_store.save(
-                    name, {"style": preset["style"], "transform": preset["position"], "keyframes": []}
+                    name, {
+                        "style": preset["style"], "transform": preset["position"],
+                        "keyframes": preset.get("keyframes", []), "word_group": word_group,
+                    }
                 )
             self._refresh_custom_caption_presets()
             self._show_success(f'Saved custom caption preset: {saved["name"]}')
