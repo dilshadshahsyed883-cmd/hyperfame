@@ -60,6 +60,7 @@ class CreativeAssetsPanel(QWidget):
         self.catalogue = None
         self.caption_store = CaptionPresetStore()
         self.staged_srt_cues = []
+        self._registered_font_paths = set()
         self.player = QSoundEffect(self) if QSoundEffect is not None else None
         self.status = QLabel("Creative Assets are loading…")
         self.status.setWordWrap(True)
@@ -485,7 +486,20 @@ class CreativeAssetsPanel(QWidget):
                 self.caption_target_list.addItem(target)
 
     def _refresh_project_state(self, *_args):
+        self._register_project_fonts()
         self._refresh_caption_sources()
+
+    def _register_project_fonts(self):
+        if not getattr(self.project_context, "is_open", False):
+            return
+        for asset in self.project_context.document.get("assets", []):
+            if asset.get("media_type") != "font":
+                continue
+            path = str(asset.get("path") or "")
+            if not path or path in self._registered_font_paths:
+                continue
+            if QFontDatabase.addApplicationFont(path) >= 0:
+                self._registered_font_paths.add(path)
 
     def _selected_item_data(self, widget):
         item = widget.currentItem()
@@ -590,11 +604,7 @@ class CreativeAssetsPanel(QWidget):
                 family = value
                 asset_ids = add_font_to_project(self.project_context, family)
                 gpu_note = " Script fallback fonts and their license notices were included."
-            assets = self.project_context.document.get("assets", [])
-            for asset_id in asset_ids:
-                asset = next((item for item in assets if item.get("asset_id") == asset_id), None)
-                if asset:
-                    QFontDatabase.addApplicationFont(asset.get("path", ""))
+            self._register_project_fonts()
             self._show_success(f"Installed {family} into this project.{gpu_note}")
         except Exception as exc:
             self._show_error(str(exc))
