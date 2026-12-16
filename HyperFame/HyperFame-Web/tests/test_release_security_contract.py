@@ -185,6 +185,7 @@ class ExactMainCIGateTests(unittest.TestCase):
             def verify(payload):
                 return verifier.verified(payload,sha,workflow)
             self.assertTrue(verify({"workflow_runs":[run]}))
+            self.assertTrue(verify({"workflow_runs":[dict(run,event="workflow_dispatch")]}))
             self.assertFalse(verify({"workflow_runs":[]}))
             for field, value in (("head_sha","b"*40),("event","pull_request"),
                                  ("status","in_progress"),("conclusion","failure"),
