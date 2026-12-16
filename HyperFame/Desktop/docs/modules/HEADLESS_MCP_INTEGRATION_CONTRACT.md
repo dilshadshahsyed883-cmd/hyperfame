@@ -226,7 +226,7 @@ The source catalogue and Headless implementation are in Scene Builder's `upstrea
 
 - Transport-neutral `ToolRegistry` with duplicate-name rejection, discovery and JSON-schema argument validation.
 - Shared `HeadlessServices`, `ProjectService`, `WorkspaceService`, `MediaService`, and `RevisionService`.
-- All 29 Agent-1 tool names registered with implemented handlers and JSON object input schemas.
+- All 29 assigned Agent-1 tool names registered with implemented handlers and JSON object input schemas, plus the read-only HyperFame `media_inventory` extension.
 - Optional stdio MCP transport in `hyperfame.modules.headless_mcp.server`.
 - Headless execution imports no PySide6 modules.
 - Workspace roots are explicit and narrow; filesystem operations reject traversal, symlinks/reparse points, multiple hard links, overwrites and independent project-manifest changes.
@@ -239,7 +239,7 @@ The source catalogue and Headless implementation are in Scene Builder's `upstrea
 - GitHub Actions workflow: `.github/workflows/headless-mcp.yml`.
 - Python compile check: passed on Ubuntu and Windows (Python 3.11).
 - MCP SDK server registration and initialization-options smoke test: passed on both platforms.
-- Acceptance tests: 14 tests passed on Ubuntu and Windows (Python 3.11).
+- Acceptance tests cover the 29 assigned Agent-1 tools plus the HyperFame media inventory extension, project lifecycle, filesystem safety, media probing/import, revision-bound inventory paging, duplicate verification and GUI-free imports.
 - The tests cover exact 29-tool discovery, schema rejection, project lifecycle and revisions, recent history, recoverable deletion, filesystem operations and authorization, continuation cursors, media probing/import, and GUI-free imports.
 
 **Known limitations:**
