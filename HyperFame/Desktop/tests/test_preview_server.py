@@ -91,7 +91,10 @@ def test_hyperframes_sync_manifest_matches_current_project(tmp_path):
     workspace = project_root / ".hyperfame" / "hyperframes"
     workspace.mkdir(parents=True)
     document = {"title": "Current", "assets": [], "timeline": {"clips": []}}
-    manifest = {"native_project_sha256": _project_fingerprint(document)}
+    manifest = {
+        "schema_version": 2,
+        "native_project_sha256": _project_fingerprint(document),
+    }
     (workspace / "hyperfame-sync.json").write_text(json.dumps(manifest), encoding="utf-8")
 
     assert is_current_sync(workspace, document)
@@ -208,3 +211,5 @@ def test_hyperframes_sync_exports_bulk_image_animation_as_seekable_css(tmp_path)
     assert "85.000000%" in html
     assert "scale(1.180000,1.180000)" in html
     assert "animation-fill-mode:both" in html
+    manifest = json.loads(result.manifest_file.read_text(encoding="utf-8"))
+    assert manifest["schema_version"] == 2
