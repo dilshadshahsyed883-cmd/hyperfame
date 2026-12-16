@@ -800,7 +800,7 @@ def build_render_page() -> QWidget:
     return page
 
 
-def build_settings_page(automation_panel=None, ai_settings_panel=None) -> QWidget:
+def build_settings_page(automation_panel=None, ai_settings_panel=None, hyperframes_settings_panel=None) -> QWidget:
     page, layout = _root()
     layout.addWidget(page_header("Settings", "Application configuration and integration controls."))
     tabs = QTabWidget()
@@ -820,6 +820,9 @@ def build_settings_page(automation_panel=None, ai_settings_panel=None) -> QWidge
     ))
     general_layout.addStretch(1)
     tabs.addTab(general, "General")
+
+    if hyperframes_settings_panel is not None:
+        tabs.addTab(hyperframes_settings_panel, "HyperFrames")
 
     if ai_settings_panel is not None:
         tabs.addTab(ai_settings_panel, "AI Video Studio")
