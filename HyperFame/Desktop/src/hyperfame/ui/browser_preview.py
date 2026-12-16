@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import shutil
 import uuid
 from pathlib import Path
@@ -518,10 +519,13 @@ class BrowserPreviewPanel(QWidget):
         self._fallback_message = ""
         resume_at = max(0.0, self._resume_time)
         self._resume_time = 0.0
+        # Serialize the browser state explicitly. Qt WebEngine's conversion of
+        # JavaScript objects varies across PySide/Qt versions; a JSON string is
+        # stable and prevents the playback poller from silently discarding it.
         self._run_js(
-            "(() => { const p=window.hyperfamePreview; if(!p)return 0; "
-            f"p.seek({resume_at}); return p.state().duration; }})()",
-            self._set_duration,
+            "(() => { const p=window.hyperfamePreview; if(!p)return ''; "
+            f"p.seek({resume_at}); return JSON.stringify(p.state()); }})()",
+            self._update_playback,
         )
 
     def _run_js(self, script: str, callback=None) -> None:
@@ -559,13 +563,34 @@ class BrowserPreviewPanel(QWidget):
         if self._view is None or self._active_mode == "hyperframes":
             return
         self._run_js(
-            "(() => { const p=window.hyperfamePreview; if(p)return p.state(); "
-            "const v=document.querySelector('video'); return v?{current:v.currentTime||0,"
-            "duration:Number.isFinite(v.duration)?v.duration:0,playing:!v.paused,selectedClip:null}:null; })()",
+            "(() => { const p=window.hyperfamePreview; "
+            "if(p)return JSON.stringify(p.state()); "
+            "const v=document.querySelector('video'); "
+            "return v?JSON.stringify({current:v.currentTime||0,"
+            "duration:Number.isFinite(v.duration)?v.duration:0,"
+            "playing:!v.paused,selectedClip:null}):''; })()",
             self._update_playback,
         )
 
     def _update_playback(self, state) -> None:
+        # QWebEngine may return JavaScript objects as QVariantMap, QJSValue, or
+        # strings depending on the Qt/PySide build. The preview now requests
+        # JSON explicitly, but accept the other representations defensively.
+        if isinstance(state, str):
+            try:
+                state = json.loads(state)
+            except (TypeError, ValueError):
+                return
+        elif not isinstance(state, dict):
+            try:
+                state = state.toVariant() if hasattr(state, "toVariant") else state
+            except Exception:
+                return
+            if isinstance(state, str):
+                try:
+                    state = json.loads(state)
+                except (TypeError, ValueError):
+                    return
         if not isinstance(state, dict):
             return
         media_errors = state.get("mediaErrors", [])
