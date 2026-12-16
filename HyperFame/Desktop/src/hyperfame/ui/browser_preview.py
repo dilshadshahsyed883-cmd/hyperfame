@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from hyperfame.core.media_library import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, MediaAsset
+from hyperfame.core.timeline import TimelineDocument
 from hyperfame.preview.server import PreviewServer
 
 try:
@@ -198,6 +199,67 @@ class BrowserPreviewPanel(QWidget):
         if not enabled:
             self.replace_media_button.setEnabled(False)
 
+
+    @staticmethod
+    def _clip_for_playhead(document: dict | None, current_time: float) -> dict | None:
+        """Resolve the active topmost visual clip from the native timeline.
+
+        Keep selection in Python rather than trusting a WebEngine JavaScript
+        object conversion. This makes Replace Media use the same playhead
+        position shown by the single, app-owned transport.
+        """
+        if not isinstance(document, dict):
+            return None
+        try:
+            timeline = TimelineDocument.from_dict(document.get("timeline", {}))
+        except (TypeError, ValueError, KeyError):
+            return None
+
+        tracks = {track.track_id: track for track in timeline.tracks}
+        visual_clips = sorted(
+            (clip for clip in timeline.clips if clip.kind in {"video", "image"}),
+            key=lambda clip: (
+                clip.start,
+                tracks[clip.track_id].order,
+                clip.clip_id,
+            ),
+        )
+        clip_numbers = {clip.clip_id: index + 1 for index, clip in enumerate(visual_clips)}
+        try:
+            playhead = max(0.0, float(current_time))
+        except (TypeError, ValueError):
+            return None
+        active = [
+            clip for clip in visual_clips
+            if tracks[clip.track_id].visible
+            and clip.start <= playhead < clip.end
+        ]
+        if not active:
+            return None
+        # Match the preview compositor's stacking order: higher track order
+        # appears above lower tracks; later clips win within the same track.
+        active.sort(key=lambda clip: (
+            tracks[clip.track_id].order,
+            clip.start,
+            clip.clip_id,
+        ))
+        clip = active[-1]
+        asset = next(
+            (
+                item for item in document.get("assets", [])
+                if isinstance(item, dict) and item.get("asset_id") == clip.asset_id
+            ),
+            {},
+        )
+        return {
+            "id": clip.clip_id,
+            "assetId": clip.asset_id,
+            "number": clip_numbers.get(clip.clip_id),
+            "label": clip.label or f"Clip {clip_numbers.get(clip.clip_id, '')}",
+            "assetName": str(asset.get("filename") or asset.get("name") or clip.label or "Media"),
+            "kind": clip.kind,
+        }
+
     def _set_selected_clip(self, clip: dict | None) -> None:
         self._current_clip = clip if isinstance(clip, dict) else None
         if not self._current_clip:
@@ -336,7 +398,8 @@ class BrowserPreviewPanel(QWidget):
                 "rendered-output": "FFmpeg rendered output",
                 "native": "Native scene composition",
             }.get(self.server.mode, "Project preview")
-            self.status.setText(f"{mode} · starting")
+            display_mode = "FFmpeg rendered output" if self.server.mode == "rendered-output" else "Native composition preview"
+            self.status.setText(f"{display_mode} · starting")
         except Exception as exc:
             self._active_mode = "unavailable"
             self.status.setText(f"Preview error: {exc}")
@@ -379,7 +442,8 @@ class BrowserPreviewPanel(QWidget):
         if self._active_mode == "hyperframes":
             self.status.setText("Official HyperFrames Studio · ready")
             return
-        self.status.setText("Preview ready")
+        mode = "FFmpeg rendered output" if self._active_mode == "rendered-output" else "Native composition preview"
+        self.status.setText(f"{mode} · ready")
         resume_at = max(0.0, self._resume_time)
         self._resume_time = 0.0
         self._run_js(
@@ -439,7 +503,8 @@ class BrowserPreviewPanel(QWidget):
             return
         self._duration = duration
         self._current_time = current
-        self._set_selected_clip(state.get("selectedClip"))
+        selected = self._clip_for_playhead(self.project_context.document, current) if self._active_mode == "native" else None
+        self._set_selected_clip(selected)
         self.seek_slider.blockSignals(True)
         self.seek_slider.setValue(round(current / duration * 1000) if duration else 0)
         self.seek_slider.blockSignals(False)

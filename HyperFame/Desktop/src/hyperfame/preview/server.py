@@ -206,11 +206,11 @@ body{display:flex;flex-direction:column}.stage-wrap{flex:1;min-height:0;display:
 .layer-text{position:absolute;left:50%;top:50%;display:block;width:max-content;height:auto;text-align:center;padding:0;font-weight:700;white-space:pre-wrap;max-width:88%;transform:translate(-50%,-50%)}
 /*HYPERFAME_FONT_FACES*/
 #empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:#9ba4b8;padding:30px}
-.controls{display:flex;align-items:center;gap:12px;padding:12px 16px;background:#151a24;border-top:1px solid #30384a}
+.controls{display:none}
 button{background:#282f40;color:#f4f5fa;border:1px solid #424c62;border-radius:7px;padding:8px 14px;cursor:pointer}
 button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-color:#8b72ff}
 #clock{font-variant-numeric:tabular-nums;color:#c4c9d6;min-width:100px;text-align:right}
-#status{padding:5px 16px;color:#9ba4b8;font-size:12px;background:#111620}
+#status{display:none}
 </style></head><body>
 <div class="stage-wrap"><div id="stage"><div id="empty">Preparing project preview…</div></div></div>
 <div class="controls"><button id="play">Play</button><input id="seek" type="range" min="0" max="1000" value="0"><span id="clock">00:00 / 00:00</span></div>
