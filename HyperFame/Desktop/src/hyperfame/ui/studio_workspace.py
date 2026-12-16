@@ -10,7 +10,6 @@ from hyperfame.core.render_jobs import RenderJobStore
 from hyperfame.core.settings import SettingsStore
 from hyperfame.modules.ai_video_studio.host import AIStudioHost
 from hyperfame.modules.c_builder.host import CBuilderHost
-from hyperfame.modules.creative_assets.panel import CreativeAssetsPanel
 from hyperfame.ui.browser_preview import BrowserPreviewPanel
 from hyperfame.ui.gpu_worker_host import GPUWorkerWorkspace
 from hyperfame.ui.hyperframes_host import HyperFramesWorkspace
@@ -28,22 +27,16 @@ class StudioWorkspace(QWidget):
 
         self.ai_video_studio = AIStudioHost(project_context, settings, self, render_jobs=self.render_jobs)
         self.c_builder = CBuilderHost(settings, project_context=project_context, parent=self)
-        self.creative_assets = CreativeAssetsPanel(settings, project_context, self)
         self.hyperframes = HyperFramesWorkspace(settings, project_context=project_context, parent=self, render_jobs=self.render_jobs)
         self.browser_preview = BrowserPreviewPanel(project_context, self.hyperframes, self)
         self.gpu_worker = GPUWorkerWorkspace(settings, project_context=project_context, parent=self, render_jobs=self.render_jobs)
 
-        # The user's production workflow has three visible stages. Supporting tools
-        # remain inside Planner so the main navigation stays focused and compact.
-        self.planner_stage = QTabWidget(self)
-        self.planner_stage.setDocumentMode(True)
-        self.planner_stage.addTab(self.c_builder, "Timeline Planner")
-        self.planner_stage.addTab(self.ai_video_studio.studio_widget, "Production Tools")
-        self.planner_stage.addTab(self.creative_assets, "Creative Assets")
-
+        # Keep the planner as one focused workspace. Production Tools and Creative
+        # Assets are not separate UI tabs; their backend/MCP capabilities remain
+        # available where required by production and export workflows.
         self.workspace_tabs = QTabWidget(self)
         self.workspace_tabs.setDocumentMode(True)
-        self.workspace_tabs.addTab(self.planner_stage, "1. Timeline Planner")
+        self.workspace_tabs.addTab(self.c_builder, "1. Timeline Planner")
         self.workspace_tabs.addTab(self.browser_preview, "2. Preview")
         self.workspace_tabs.addTab(self._build_export_panel(), "3. Export & Queue")
 
