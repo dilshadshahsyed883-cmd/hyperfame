@@ -374,7 +374,7 @@ def apply_srt_cues(
     })
     creative.pop("gpu_caption_request", None)
     creative.pop("caption_preset", None)
-    _commit(context, root, document, timeline)
+    _commit(context, root, document, timeline, "Import SRT Captions")
     return [clip.clip_id for clip in clips]
 
 
@@ -446,7 +446,7 @@ def configure_gpu_caption_request(
     creative = metadata.setdefault("creative_assets", {})
     creative["caption_preset"] = settings
     creative["gpu_caption_request"] = request
-    _commit(context, root, document)
+    _commit(context, root, document, label="Configure GPU Caption Request")
     return request
 
 
@@ -543,7 +543,7 @@ def apply_gpu_caption_artifact(context, artifact: dict[str, Any]) -> list[str]:
         "clip_ids": [clip.clip_id for clip in clips],
     })
     creative.pop("gpu_caption_request", None)
-    _commit(context, root, document, timeline)
+    _commit(context, root, document, timeline, "Apply GPU Captions")
     return [clip.clip_id for clip in clips]
 
 
@@ -653,7 +653,7 @@ def add_title_clip(
     )
     timeline.clips.append(clip)
     timeline.duration = max(timeline.duration, clip.end)
-    _commit(context, root, document, timeline)
+    _commit(context, root, document, timeline, "Add Title Clip")
     return clip.clip_id
 
 
@@ -734,7 +734,7 @@ def apply_custom_caption_preset(context, preset_id: str, clip_ids: list[str]) ->
     if set(applied) != wanted:
         missing = wanted - set(applied)
         raise CreativeAssetError("Some selected IDs are not text clips: " + ", ".join(sorted(missing)))
-    _commit(context, root, document, timeline)
+    _commit(context, root, document, timeline, "Apply Custom Caption Preset")
     return applied
 
 
