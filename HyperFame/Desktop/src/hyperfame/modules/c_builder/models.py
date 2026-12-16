@@ -17,7 +17,7 @@ class CBuilderPreferences:
     intro_mode: str = "automatic"
     intro_duration: float = 0.0
     intro_min_seconds: float = 2.0
-    intro_max_seconds: float = 30.0
+    intro_max_seconds: float = 3600.0
     intro_asset_id: str = ""
     intro_narration_asset_id: str = ""
     intro_music_asset_id: str = ""
@@ -31,9 +31,9 @@ class CBuilderPreferences:
     image_max_seconds: float = 5.0
     video_min_seconds: float = 2.5
     video_max_seconds: float = 4.0
-    max_consecutive_video: int = 2
+    max_consecutive_video: int = 3
     max_consecutive_image: int = 0
-    repeat_limit: int = 0
+    repeat_limit: int = 3
     random_seed: int = 1
     output_folder: str = "exports"
     captions_enabled: bool = True
