@@ -152,8 +152,10 @@ The build requires the Rust toolchain and the same native prerequisites used by 
 
 ## Known integration gaps
 
-1. Packaged builds must include the platform-matched original `concat-mcp` executable. If neither a binary nor a usable Cargo build environment exists, the 11 native export/preview tools remain hidden rather than advertising placeholders.
-2. The three Live-only HyperFrames tools remain excluded by design.
+1. Agent 1's current central `server.create_registry()` registers its own tools; Agent 1 must call this module's `register_tools(registry, services)` hook to expose Agent 3's 44 tools through the shared stdio server. This branch intentionally does not modify the central server or registry.
+2. Packaged builds must include the platform-matched original `concat-mcp` executable. If neither a binary nor a usable Cargo build environment exists, the 11 native export/preview tools remain hidden rather than advertising placeholders.
+3. The proxy lifecycle is covered by a fake stdio MCP server in CI; a real native render smoke test still requires building and packaging the pinned Rust executable with the target platform's FFmpeg/ONNX runtime dependencies.
+4. The three Live-only HyperFrames tools remain excluded by design.
 3. GPU ZIP cancellation terminates the package subprocess; the original synchronous packer remains unchanged and is not modified to add internal cancellation hooks.
 4. Narration cancellation cannot abort an already-running Groq HTTP request; it is observed before or after the call.
 5. narration_sections currently discovers explicitly tagged narration audio and reuses local transcript sidecars. A persistent failed-source retry ledger is not yet implemented; retry_failed currently re-runs the selected source list and benefits from local transcript reuse.
