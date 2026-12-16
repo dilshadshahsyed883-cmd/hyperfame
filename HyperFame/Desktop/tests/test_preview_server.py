@@ -5,8 +5,8 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from hyperfame.preview.server import PreviewServer
-from hyperfame.integrations.hyperframes.project_sync import is_current_sync, _project_fingerprint
+from hyperfame.preview.server import PreviewServer, _preview_keyframes
+from hyperfame.integrations.hyperframes.project_sync import is_current_sync, _project_fingerprint, sync_project
 
 
 def _project(root):
@@ -131,3 +131,80 @@ def test_native_preview_contains_selected_object_keyframe_animation(tmp_path, mo
         assert "ease-out" in html
     finally:
         server.stop()
+
+
+def test_native_preview_normalizes_bulk_animation_keyframe_map():
+    frames = _preview_keyframes({
+        "keyframes": {
+            "scale": [
+                {"at": 0.0, "value": 1.0, "interpolation": "linear"},
+                {"at": 0.85, "value": 1.18, "interpolation": "ease-in-out"},
+            ]
+        }
+    }, 2.0)
+
+    assert [row["property"] for row in frames] == [
+        "scale_x", "scale_y", "scale_x", "scale_y"
+    ]
+    assert [row["time"] for row in frames] == [0.0, 0.0, 1.7, 1.7]
+    assert all(row["interpolation"] in {"linear", "ease-in-out"} for row in frames)
+
+
+def test_hyperframes_sync_exports_bulk_image_animation_as_seekable_css(tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    source = media / "still.png"
+    source.write_bytes(b"image-fixture")
+    document = {
+        "title": "Animated Still",
+        "project_id": "animation-preview-test",
+        "settings": {"width": 1920, "height": 1080, "fps": 30},
+        "assets": [{
+            "asset_id": "image-asset",
+            "filename": "still.png",
+            "media_type": "image",
+            "path": str(source),
+            "relative_path": "media/still.png",
+        }],
+        "timeline": {
+            "version": 1,
+            "fps": 30,
+            "duration": 2,
+            "tracks": [{
+                "track_id": "image-track",
+                "name": "Images",
+                "kind": "image",
+                "order": 0,
+            }],
+            "clips": [{
+                "clip_id": "animated-image",
+                "asset_id": "image-asset",
+                "track_id": "image-track",
+                "start": 0,
+                "duration": 2,
+                "kind": "image",
+                "source_in": 0,
+                "playback_rate": 1,
+                "volume": 1,
+                "opacity": 1,
+                "label": "Animated still",
+                "properties": {
+                    "keyframes": {
+                        "scale": [
+                            {"at": 0.0, "value": 1.0, "interpolation": "linear"},
+                            {"at": 0.85, "value": 1.18, "interpolation": "ease-in-out"},
+                        ]
+                    }
+                },
+            }],
+        },
+    }
+
+    result = sync_project(tmp_path, document)
+    html = result.composition_file.read_text(encoding="utf-8")
+
+    assert "data-start=\"0.000000\" data-duration=\"2.000000\"" in html
+    assert "@keyframes hf-motion-" in html
+    assert "85.000000%" in html
+    assert "scale(1.180000,1.180000)" in html
+    assert "animation-fill-mode:both" in html
