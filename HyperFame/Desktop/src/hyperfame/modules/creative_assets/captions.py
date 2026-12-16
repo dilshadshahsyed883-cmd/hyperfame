@@ -175,9 +175,18 @@ def builtin_caption_preset(preset_id: str) -> dict[str, Any]:
         "offsetY": float(raw.get("offsetY", 0.35)),
         "safeMargin": 0.08,
     }
+    transform = raw.get("transform", {})
+    if not isinstance(transform, dict):
+        transform = {}
+    position["offsetX"] = float(transform.get("offsetX", raw.get("offsetX", 0.0)))
+    position["offsetY"] = float(transform.get("offsetY", raw.get("offsetY", 0.35)))
+    keyframes = raw.get("keys", raw.get("keyframes", []))
+    if not isinstance(keyframes, list):
+        raise CreativeAssetError(f"Caption preset keyframes are malformed: {preset_id}")
     return {
         "id": preset_id, "name": preset["name"], "style": style,
-        "position": position, "sample": str(raw.get("sample") or preset["name"]),
+        "position": position, "keyframes": keyframes,
+        "sample": str(raw.get("sample") or preset["name"]),
     }
 
 
@@ -647,8 +656,11 @@ def add_title_clip(
         label=text[:120],
         properties={
             "text": style,
-            "offsetX": float(raw.get("offsetX", 0.0)),
-            "offsetY": float(raw.get("offsetY", 0.0)),
+            "offsetX": float(raw.get("transform", {}).get("offsetX", raw.get("offsetX", 0.0))),
+            "offsetY": float(raw.get("transform", {}).get("offsetY", raw.get("offsetY", 0.0))),
+            "scale": float(raw.get("transform", {}).get("scale", raw.get("scale", 1.0))),
+            "rotation": float(raw.get("transform", {}).get("rotation", raw.get("rotation", 0.0))),
+            "keys": raw.get("keys", raw.get("keyframes", [])),
             "caption_preset_id": preset_id,
         },
     )
@@ -688,7 +700,9 @@ def apply_builtin_caption_preset(context, preset_id: str, clip_ids: list[str]) -
         style["karaokeWord"] = current.get("karaokeWord")
         properties["text"] = style
         properties["offsetX"] = float(preset["position"].get("offsetX", 0.0))
+        properties["offsetX"] = float(preset["position"].get("offsetX", 0.0))
         properties["offsetY"] = float(preset["position"].get("offsetY", 0.35))
+        properties["keys"] = deepcopy(preset.get("keyframes", []))
         properties["caption_preset_id"] = preset_id
         clip.opacity = float(style.get("opacity", clip.opacity))
         clip.properties = properties
@@ -722,7 +736,7 @@ def capture_caption_preset_from_clip(context, clip_id: str, name: str, *, word_g
         "rotation": float(properties.get("rotation", 0.0)),
         "opacity": float(clip.opacity),
     }
-    keyframes = properties.get("keyframes", [])
+    keyframes = properties.get("keys", properties.get("keyframes", []))
     if not isinstance(keyframes, list):
         raise CreativeAssetError("Selected text clip has invalid keyframe data.")
     return CaptionPresetStore().save(
@@ -777,7 +791,7 @@ def apply_custom_caption_preset(context, preset_id: str, clip_ids: list[str]) ->
                 properties[key] = float(transform[key])
         if "opacity" in transform:
             clip.opacity = float(transform["opacity"])
-        properties["keyframes"] = deepcopy(preset.get("keyframes", []))
+        properties["keys"] = deepcopy(preset.get("keyframes", []))
         properties["caption_preset_id"] = preset_id
         clip.properties = properties
         applied.append(clip.clip_id)
