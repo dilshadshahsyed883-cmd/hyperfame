@@ -1,7 +1,3 @@
 [submodule "HyperFame/Desktop/vendor/HyperFrames"]
 	path = HyperFame/Desktop/vendor/HyperFrames
 	url = https://github.com/heygen-com/hyperframes.git
-
-[submodule "Source/Scene-Builder"]
-	path = Source/Scene-Builder
-	url = https://github.com/dilshadshahsyed883-cmd/scenebuilder.git
