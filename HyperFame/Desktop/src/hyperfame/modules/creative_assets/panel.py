@@ -32,6 +32,7 @@ from .service import (
     clear_color_grading,
     import_user_sound_to_mine,
     list_mine_sounds,
+    remove_mine_sound,
     write_asset_manifest,
 )
 from .captions import (
@@ -113,13 +114,16 @@ class CreativeAssetsPanel(QWidget):
         self.sound_add_button = QPushButton("Add to Timeline")
         self.sound_favorite_button = QPushButton("Favorite")
         self.sound_import_button = QPushButton("Import WAV to Mine")
+        self.sound_remove_mine_button = QPushButton("Remove from Mine")
         self.sound_preview_button.clicked.connect(self._preview_sound)
         self.sound_add_button.clicked.connect(self._add_selected_sound)
         self.sound_favorite_button.clicked.connect(self._toggle_sound_favorite)
         self.sound_import_button.clicked.connect(self._import_mine_sound)
+        self.sound_remove_mine_button.clicked.connect(self._remove_selected_mine_sound)
         layout.addLayout(self._button_row(
             self.sound_preview_button, self.sound_add_button,
             self.sound_favorite_button, self.sound_import_button,
+            self.sound_remove_mine_button,
         ))
         return page
 
@@ -552,6 +556,23 @@ class CreativeAssetsPanel(QWidget):
             sound = import_user_sound_to_mine(path)
             self._populate_lists()
             self._show_success(f'Added to Mine: {sound["name"]}')
+        except Exception as exc:
+            self._show_error(str(exc))
+
+    def _remove_selected_mine_sound(self):
+        selected = self._selected_item_data(self.sound_list)
+        if not selected or selected[0] != "mine":
+            self._show_error("Select a Mine sound to remove from the global library.")
+            return
+        try:
+            removed = remove_mine_sound(selected[1])
+            self._populate_lists()
+            if removed:
+                self._show_success(
+                    "Removed the WAV from Mine. Any project-owned copies remain available in their projects."
+                )
+            else:
+                self._show_error("That Mine sound is no longer present.")
         except Exception as exc:
             self._show_error(str(exc))
 
