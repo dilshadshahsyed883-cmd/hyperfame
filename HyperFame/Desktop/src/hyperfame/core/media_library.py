@@ -16,7 +16,7 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", "
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma"}
 IGNORED_DIRECTORIES = {
     ".git", ".venv", "venv", "__pycache__", "node_modules", "dist", "build",
-    ".hyperframes", "thumbnails", "cache",
+    ".hyperframes", "thumbnails", "cache", "capcut_draft", "scene_builder_export",
 }
 
 
