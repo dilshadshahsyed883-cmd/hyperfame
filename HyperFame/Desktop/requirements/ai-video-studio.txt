@@ -1,6 +1,7 @@
 -r base.txt
 edge-tts>=7.0,<9
 mutagen>=1.47,<2
+mutagen>=1.47,<2
 requests>=2.31,<3
 Pillow>=10.0,<13
 yt-dlp[default]>=2025.1.1
