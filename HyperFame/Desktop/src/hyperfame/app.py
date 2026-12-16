@@ -18,7 +18,7 @@ def main() -> int:
         QMessageBox.information(
             None,
             "HyperFame Studio",
-            "HyperFame Studio is already running for this Windows user.",
+            "HyperFame Studio is already running, or its single-instance lock is unavailable.",
         )
         return 0
 

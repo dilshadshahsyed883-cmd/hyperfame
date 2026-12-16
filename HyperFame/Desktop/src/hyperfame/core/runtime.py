@@ -25,7 +25,7 @@ class RuntimeManager:
         self.log_dir = self.data_dir / "logs"
         self.log_file = self.log_dir / "studio.log"
         self._lock = QLockFile(str(self.data_dir / "studio.lock"))
-        self._lock.setStaleLockTime(30_000)
+        self._lock.setStaleLockTime(0)
         self.logger = logging.getLogger("hyperfame")
         self._handler: RotatingFileHandler | None = None
         self._previous_sys_hook: Any = None
