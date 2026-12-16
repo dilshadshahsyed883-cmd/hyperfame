@@ -1477,7 +1477,7 @@ class HeadlessProductionService:
             ordered = sorted(points.items())
             if len(ordered) < 2:
                 raise HeadlessProductionError(f"{channel} curve requires at least two points.")
-            if any(set(point.values()) != {"x", "y"} for _, point in ordered):
+            if any(set(point.keys()) != {"x", "y"} for _, point in ordered):
                 raise HeadlessProductionError(f"Every {channel} curve point requires both x and y.")
             x_values = [point["x"] for _, point in ordered]
             if any(right <= left for left, right in zip(x_values, x_values[1:])):
