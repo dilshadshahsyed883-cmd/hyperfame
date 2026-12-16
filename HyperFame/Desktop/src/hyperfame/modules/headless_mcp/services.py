@@ -1416,7 +1416,7 @@ class MediaService:
         result["codecs"] = sorted({s.get("codec_name") for s in streams if isinstance(s, dict) and s.get("codec_name")})
         return result
 
-    def import_media(self, project_path: str, file: str, copy_to_project: bool = False,
+    def import_media(self, project_path: str, file: str, copy_to_project: bool = True,
                      provenance: dict[str, Any] | None = None) -> dict[str, Any]:
         session = self.projects._session(project_path)
         source = self.workspace.resolve(file)
