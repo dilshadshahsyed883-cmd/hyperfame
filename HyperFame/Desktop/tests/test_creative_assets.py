@@ -5,7 +5,7 @@ import struct
 import sys
 import tempfile
 import unittest
-import wave
+from unittest import mock
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication
@@ -120,7 +120,7 @@ class CreativeAssetTests(unittest.TestCase):
 
     def test_custom_caption_preset_crud_and_word_group_validation(self):
         with tempfile.TemporaryDirectory() as temp:
-            with unittest.mock.patch.object(captions, "application_data_dir", return_value=Path(temp)):
+            with mock.patch.object(captions, "application_data_dir", return_value=Path(temp)):
                 store = captions.CaptionPresetStore()
                 record = store.save(
                     "My Caption",
