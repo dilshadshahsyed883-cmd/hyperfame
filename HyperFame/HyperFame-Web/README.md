@@ -33,7 +33,7 @@ Run locally with `python run.py`. The default listener is loopback at `127.0.0.1
 
 ## Deployment
 
-The web application lives at `HyperFame/HyperFame-Web/`. Its required CI workflows live at `HyperFame/.github/workflows/`:
+The web application lives at `HyperFame/HyperFame-Web/`. Its required CI workflows live at `.github/workflows/`:
 
 - `hyperfame-web-foundation-ci.yml`: application, route, uploader and Nginx contract tests.
 - `hyperfame-web-admin-security-ci.yml`: standalone administrator authentication and release-gate tests.
