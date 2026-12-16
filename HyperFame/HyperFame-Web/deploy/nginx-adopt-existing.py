@@ -327,7 +327,7 @@ def main(argv: list[str]) -> int:
     if len(argv) == 1 and argv[0] == "audit":
         original = assert_known_site()
         print("SITE_SHA256=" + digest(original))
-        names = re.findall(r"(?m)^\\s*server_name\\s+([^;]+);", original.decode("utf-8"))
+        names = re.findall(r"(?m)^\s*server_name\s+([^;]+);", original.decode("utf-8"))
         print("SITE_SERVER_NAMES=" + ";".join(names))
         print("EXPECTED_SERVER_NAME=" + DOMAIN)
         print("DOMAIN_MATCH=" + str(bool(names) and all(name.strip() == DOMAIN for name in names)))
