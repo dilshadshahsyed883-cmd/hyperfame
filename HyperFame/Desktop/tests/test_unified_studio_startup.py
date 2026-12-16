@@ -29,7 +29,7 @@ def test_unified_studio_starts_without_optional_render_engines(tmp_path, monkeyp
         assert window._studio_workspace is not None
         workspace = window._studio_workspace
         assert [workspace.workspace_tabs.tabText(i) for i in range(workspace.workspace_tabs.count())] == [
-            "Production", "Scenes & Media", "Browser Preview", "Render & Export"
+            "Production", "Scenes & Media", "Creative Assets", "Browser Preview", "Render & Export"
         ]
         assert [workspace.engine_selector.itemData(i) for i in range(workspace.engine_selector.count())] == [
             "ffmpeg", "hyperframes", "gpu_worker"
