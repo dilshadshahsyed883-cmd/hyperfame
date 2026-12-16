@@ -123,7 +123,7 @@ def _rust_sound_rows(root: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def _font_catalogue(root: Path) -> list[dict[str, Any]]:
+def _font_catalogue(root: Path) -> tuple[list[dict[str, Any]], dict[str, str], str]:
     resolver = root / "cloud_render/scenebuilder/hybrid/fonts.py"
     tree = ast.parse(resolver.read_text(encoding="utf-8"))
     assignments: dict[str, Any] = {}
