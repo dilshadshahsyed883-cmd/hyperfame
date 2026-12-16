@@ -350,8 +350,9 @@ def apply_srt_cues(
         text = cue.get("text")
         if type(start_ms) is not int or type(end_ms) is not int or end_ms <= start_ms or not isinstance(text, str) or not text.strip():
             raise CreativeAssetError("SRT cue data is invalid.")
+        cue_with_position = dict(cue, offset_y=float(preset["position"].get("offsetY", 0.35)))
         clips.append(_new_text_clip(
-            cue, preset["style"], track_id=lane.track_id,
+            cue_with_position, preset["style"], track_id=lane.track_id,
             start_offset=float(start_offset), preset_id=preset_id,
         ))
     timeline.clips.extend(clips)
@@ -366,6 +367,7 @@ def apply_srt_cues(
         "clip_ids": [clip.clip_id for clip in clips],
     })
     creative.pop("gpu_caption_request", None)
+    creative.pop("caption_preset", None)
     _commit(context, root, document, timeline)
     return [clip.clip_id for clip in clips]
 
@@ -460,6 +462,11 @@ def apply_gpu_caption_artifact(context, artifact: dict[str, Any]) -> list[str]:
     expected_start = round(source_clip.start * 1000)
     if timeline_start_ms != expected_start:
         raise CreativeAssetError("GPU caption artifact source start no longer matches the active project.")
+    creative_before = document.get("metadata", {}).get("creative_assets", {})
+    pending = creative_before.get("gpu_caption_request") if isinstance(creative_before, dict) else None
+    if (not isinstance(pending, dict) or pending.get("sourceClipId") != source_clip_id
+            or pending.get("preset") != preset_id):
+        raise CreativeAssetError("GPU caption artifact does not match the pending project request.")
     lane = _track(timeline, "text", "Captions")
     clips = []
     previous_end = 0
@@ -568,9 +575,10 @@ def export_word_timings_json(context, clip_ids: list[str] | None = None) -> str:
     for clip in timeline.clips:
         if wanted and clip.clip_id not in wanted:
             continue
-        if clip.kind != "text" or not clip.properties.get("caption_cue"):
+        properties = clip.properties or {}
+        if clip.kind != "text" or not properties.get("caption_cue"):
             continue
-        style = clip.properties.get("text", {})
+        style = properties.get("text", {})
         if not isinstance(style, dict):
             continue
         words = style.get("karaokeWords", [])
@@ -640,3 +648,109 @@ def add_title_clip(
     timeline.duration = max(timeline.duration, clip.end)
     _commit(context, root, document, timeline)
     return clip.clip_id
+
+
+def capture_caption_preset_from_clip(context, clip_id: str, name: str) -> dict[str, Any]:
+    """Capture editable style, transform and keyframes from any native text clip."""
+    if context is None or not getattr(context, "is_open", False):
+        raise CreativeAssetError("Open a HyperFame project first.")
+    timeline = _timeline(context.document)
+    clip = next((item for item in timeline.clips if item.clip_id == clip_id), None)
+    if clip is None or clip.kind != "text":
+        raise CreativeAssetError("Choose an existing caption or independent text clip.")
+    properties = clip.properties or {}
+    style = properties.get("text", {})
+    if not isinstance(style, dict):
+        raise CreativeAssetError("Selected text clip has no editable native TextStyle.")
+    saved_style = deepcopy(style)
+    saved_style.pop("content", None)
+    saved_style.pop("karaokeWords", None)
+    saved_style.pop("karaokeWord", None)
+    transform = {
+        "offsetX": float(properties.get("offsetX", 0.0)),
+        "offsetY": float(properties.get("offsetY", 0.0)),
+        "scale": float(properties.get("scale", 1.0)),
+        "rotation": float(properties.get("rotation", 0.0)),
+        "opacity": float(clip.opacity),
+    }
+    keyframes = properties.get("keyframes", [])
+    if not isinstance(keyframes, list):
+        raise CreativeAssetError("Selected text clip has invalid keyframe data.")
+    return CaptionPresetStore().save(
+        name, {"style": saved_style, "transform": transform, "keyframes": keyframes}
+    )
+
+
+def apply_custom_caption_preset(context, preset_id: str, clip_ids: list[str]) -> list[str]:
+    """Apply a saved style and transform to selected independent text/caption clips."""
+    if not clip_ids:
+        raise CreativeAssetError("Select at least one text clip.")
+    preset = next((item for item in CaptionPresetStore().list() if item.get("id") == preset_id), None)
+    if preset is None:
+        raise CreativeAssetError(f"Custom caption preset not found: {preset_id}")
+    root, document = _open_project(context)
+    timeline = _timeline(document)
+    wanted = set(clip_ids)
+    applied = []
+    for clip in timeline.clips:
+        if clip.clip_id not in wanted:
+            continue
+        if clip.kind != "text":
+            raise CreativeAssetError(f"Clip {clip.clip_id} is not a text/caption clip.")
+        properties = deepcopy(clip.properties or {})
+        current = properties.get("text", {})
+        if not isinstance(current, dict):
+            raise CreativeAssetError(f"Text clip {clip.clip_id} has invalid style data.")
+        next_style = deepcopy(preset["style"])
+        next_style["content"] = current.get("content", clip.label)
+        next_style["karaokeWords"] = current.get("karaokeWords", [])
+        next_style["karaokeWord"] = current.get("karaokeWord")
+        properties["text"] = next_style
+        transform = preset.get("transform", {})
+        for key in ("offsetX", "offsetY", "scale", "rotation"):
+            if key in transform:
+                properties[key] = float(transform[key])
+        if "opacity" in transform:
+            clip.opacity = float(transform["opacity"])
+        properties["keyframes"] = deepcopy(preset.get("keyframes", []))
+        properties["caption_preset_id"] = preset_id
+        clip.properties = properties
+        applied.append(clip.clip_id)
+    if set(applied) != wanted:
+        missing = wanted - set(applied)
+        raise CreativeAssetError("Some selected IDs are not text clips: " + ", ".join(sorted(missing)))
+    _commit(context, root, document, timeline)
+    return applied
+
+
+def update_custom_caption_preset_from_clip(
+    context, preset_id: str, clip_id: str,
+) -> dict[str, Any]:
+    """Replace a saved custom preset with the current style of a text clip."""
+    if context is None or not getattr(context, "is_open", False):
+        raise CreativeAssetError("Open a HyperFame project first.")
+    timeline = _timeline(context.document)
+    clip = next((item for item in timeline.clips if item.clip_id == clip_id), None)
+    if clip is None or clip.kind != "text":
+        raise CreativeAssetError("Choose an existing caption or independent text clip.")
+    properties = clip.properties or {}
+    style = properties.get("text", {})
+    if not isinstance(style, dict):
+        raise CreativeAssetError("Selected text clip has no editable native TextStyle.")
+    saved_style = deepcopy(style)
+    saved_style.pop("content", None)
+    saved_style.pop("karaokeWords", None)
+    saved_style.pop("karaokeWord", None)
+    transform = {
+        "offsetX": float(properties.get("offsetX", 0.0)),
+        "offsetY": float(properties.get("offsetY", 0.0)),
+        "scale": float(properties.get("scale", 1.0)),
+        "rotation": float(properties.get("rotation", 0.0)),
+        "opacity": float(clip.opacity),
+    }
+    keyframes = properties.get("keyframes", [])
+    if not isinstance(keyframes, list):
+        raise CreativeAssetError("Selected text clip has invalid keyframe data.")
+    return CaptionPresetStore().update(
+        preset_id, {"style": saved_style, "transform": transform, "keyframes": keyframes}
+    )
