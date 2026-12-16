@@ -99,12 +99,39 @@ standalone Headless tools:
 - `bulk_transition`
 - `bulk_effects`
 - `bulk_adjustment`
+- `bulk_color_grade`
 - `bulk_canvas`
 
 Their provider hooks receive the operation and the in-memory candidate project
 and timeline. They must not persist independently; the batch service commits
 once after every operation validates.
 
+The `batch_edit` tool accepts a `bulk_color_grade` operation. For example:
+
+```json
+{
+  "action": "bulk_color_grade",
+  "mode": "apply",
+  "clipIds": ["<clip-id>"],
+  "presetId": "concat.adjust",
+  "settings": {
+    "temperature": 5600,
+    "tint": 8,
+    "saturation": 18,
+    "exposure": 0.5,
+    "contrast": 12,
+    "luma.0.x": 0,
+    "luma.0.y": 0,
+    "luma.1.x": 1,
+    "luma.1.y": 1
+  }
+}
+```
+
+Use `mode: "reset"` to remove all adjustment, curve and cinematic LUT effects
+from the targeted clips, or `mode: "remove"` with a `presetId` to remove one
+effect. Run the normal `batch_edit` dry-run first, then commit with its
+`candidateRevision`.
 ## Current implementation boundary
 
 Implemented in the first integration slice:
@@ -169,6 +196,15 @@ Random/favorites, particle catalogues, smart/unified motion and other catalogue
 selection modes still require the upstream providers. Canvas preset settings
 are preserved as editable native metadata; pixel-level rendering is not
 claimed.
+`bulk_color_grade` applies the manifest-backed `concat.adjust`, `concat.curves`
+or cinematic `concat.lut-*` controls to explicit image/video clip targets in
+the same revision-bound batch transaction. It validates numeric ranges from
+the bundled effect definitions, supports curve coordinates as flat keys
+(`luma.0.x`, `luma.0.y`, `luma.1.x`, `luma.1.y`; likewise `red`, `green`
+and `blue`), merges partial slider changes with the existing effect settings,
+and supports `remove` or `reset`. The native browser preview reports these
+effects as pending; this operation does not claim pixel-level preview or GPU
+render verification.
 
 ### C Builder Headless implementation
 
