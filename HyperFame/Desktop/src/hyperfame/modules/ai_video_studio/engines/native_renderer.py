@@ -353,7 +353,14 @@ def render_native_project(
             ) or props.get("content") or clip.label
             text_file = _write_text_file(work, clip.clip_id, str(text_value))
             font_file = str(style.get("fontFile") or style.get("fontfile") or "")
-            font_option = f":fontfile='{_filter_path(Path(font_file))}'" if font_file and Path(font_file).is_file() else ""
+            font_family = re.sub(
+                r"[^a-zA-Z0-9 _-]", "", str(style.get("fontFamily") or style.get("font") or "Sans")
+            ).strip() or "Sans"
+            font_option = (
+                f":fontfile='{_filter_path(Path(font_file))}'"
+                if font_file and Path(font_file).is_file()
+                else f":font='{font_family}'"
+            )
             raw_font_size = style.get(
                 "fontSizePx", style.get("size", style.get("fontSize", props.get("fontSize", 48)))
             )
