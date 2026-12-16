@@ -383,13 +383,15 @@ def build_asset_manifest() -> dict[str, Any]:
 
     def add_record(kind: str, ident: str, name: str, relative: str, license_name: str, metadata: dict[str, Any] | None = None) -> None:
         path = root / relative
+        if path.is_symlink() or not path.is_file():
+            raise AssetSourceUnavailable(f"Creative asset source file is missing or unsafe: {relative}")
         record = {
             "kind": kind,
             "id": ident,
             "name": name,
             "source_path": relative,
-            "size_bytes": path.stat().st_size if path.is_file() else None,
-            "sha256": _sha256(path) if path.is_file() else None,
+            "size_bytes": path.stat().st_size,
+            "sha256": _sha256(path),
             "license": license_name,
             "metadata": metadata or {},
         }
