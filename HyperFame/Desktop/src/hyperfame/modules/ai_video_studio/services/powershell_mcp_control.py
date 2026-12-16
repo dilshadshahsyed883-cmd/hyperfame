@@ -131,7 +131,7 @@ def make_server_block(name: str, python: str, cwd: str) -> str:
         f'args = ["-u", "-m", {json.dumps(MCP_MODULE)}]\n'
         f"cwd = {json.dumps(cwd, ensure_ascii=False)}\n"
         "enabled = true\n"
-        "startup_timeout_sec = 30\n"
+        "startup_timeout_sec = 120\n"
         'default_tools_approval_mode = "prompt"\n'
     )
 

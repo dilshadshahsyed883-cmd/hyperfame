@@ -79,3 +79,24 @@ The Headless MCP CI workflow checks:
 1. Native registry registration.
 2. Combined FastMCP tool discovery, including the existing Windows tools.
 3. A real read-only `concat_version` invocation through the combined server.
+
+
+## Timeout and long-operation handling
+
+- The Codex registration startup window is 120 seconds to allow the combined
+  native registry and Windows tools to initialize.
+- PowerShell commands default to 180 seconds. The default maximum is 600
+  seconds; operators can tune `POWERSHELL_MCP_TIMEOUT` and
+  `POWERSHELL_MCP_MAX_TIMEOUT` in the server environment.
+- Browser tool waits default to 150 seconds, and Playwright navigation,
+  snapshot, click and fill actions default to 60 seconds. These are configurable
+  with `POWERSHELL_MCP_BROWSER_TIMEOUT` and
+  `POWERSHELL_MCP_BROWSER_ACTION_TIMEOUT_MS`.
+- Long HyperFrames rendering, GPU ZIP preparation and narration already use
+  background job IDs with status/cancellation tools. Multi-step computer
+  workflows can use `run_verified_workflow_start`,
+  `run_verified_workflow_status` and `run_verified_workflow_cancel`; the
+  original synchronous workflow tool remains available.
+- An MCP host's own per-call deadline is client-side configuration and cannot
+  be raised by the server. Background job APIs avoid holding a single tool call
+  open while lengthy work continues.

@@ -30,7 +30,9 @@
       "UI inspection and interaction steps",
       "browser navigation, inspection, click and fill steps",
       "system diagnostics and OCR steps",
-      "confirmed file-operation steps"
+      "confirmed file-operation steps",
+      "run_verified_workflow_start (background execution with job status and cancellation)",
+      "run_verified_workflow_status and run_verified_workflow_cancel"
     ],
     "advanced_file_management": [
       "get_file_metadata",

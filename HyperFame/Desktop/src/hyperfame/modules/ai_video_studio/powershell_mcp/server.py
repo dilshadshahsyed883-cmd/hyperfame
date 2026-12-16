@@ -18,12 +18,27 @@ from urllib.parse import urlsplit, urlunsplit
 from io import BytesIO
 
 from mcp.server.fastmcp import FastMCP, Image
+from hyperfame.modules.headless_engines.jobs import JobManager
 
 from ..services.subprocess_utils import hidden_subprocess_options
 
 mcp = FastMCP("HyperFame MCP")
 
-DEFAULT_TIMEOUT = int(os.getenv("POWERSHELL_MCP_TIMEOUT", "45"))
+
+def _positive_env_int(name: str, default: int, maximum: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        value = default
+    return max(1, min(value, maximum))
+
+
+MAX_TIMEOUT = _positive_env_int("POWERSHELL_MCP_MAX_TIMEOUT", 600, 1800)
+DEFAULT_TIMEOUT = min(_positive_env_int("POWERSHELL_MCP_TIMEOUT", 180, 600), MAX_TIMEOUT)
+BROWSER_TIMEOUT_SECONDS = _positive_env_int("POWERSHELL_MCP_BROWSER_TIMEOUT", 150, 600)
+BROWSER_ACTION_TIMEOUT_MS = _positive_env_int(
+    "POWERSHELL_MCP_BROWSER_ACTION_TIMEOUT_MS", 60000, 120000
+)
 MAX_OUTPUT = int(os.getenv("POWERSHELL_MCP_MAX_OUTPUT", "30000"))
 AUDIT_LOG = Path(os.getenv(
     "POWERSHELL_MCP_AUDIT_LOG",
@@ -66,7 +81,7 @@ def _run_ps(command: str, timeout: int = DEFAULT_TIMEOUT) -> dict[str, Any]:
     if not command.strip():
         return {"success": False, "error": "Command cannot be empty."}
 
-    timeout = max(1, min(int(timeout), 300))
+    timeout = max(1, min(int(timeout), MAX_TIMEOUT))
     wrapped = (
         "$ErrorActionPreference = 'Stop'; "
         + command
@@ -696,14 +711,14 @@ def _browser_worker() -> None:
                 result = {"success": False, "error": "Browser is not running. Call browser_launch first."}
             elif operation == "navigate":
                 page = _BROWSER_STATE["page"]
-                response = page.goto(args["url"], wait_until="domcontentloaded", timeout=30000)
+                response = page.goto(args["url"], wait_until="domcontentloaded", timeout=BROWSER_ACTION_TIMEOUT_MS)
                 result = {
                     "success": True, "url": page.url, "title": page.title(),
                     "http_status": response.status if response else None,
                 }
             elif operation == "snapshot":
                 page = _BROWSER_STATE["page"]
-                body = page.locator("body").inner_text(timeout=10000)
+                body = page.locator("body").inner_text(timeout=BROWSER_ACTION_TIMEOUT_MS)
                 result = {"success": True, "url": page.url, "title": page.title(), "text": body[:30000],
                           "truncated": len(body) > 30000}
             elif operation == "click":
@@ -713,7 +728,7 @@ def _browser_worker() -> None:
                 if count != 1:
                     result = {"success": False, "error": "Selector must match exactly one element.", "matches": count}
                 else:
-                    locator.click(timeout=10000)
+                    locator.click(timeout=BROWSER_ACTION_TIMEOUT_MS)
                     result = {"success": True, "url": page.url, "title": page.title()}
             elif operation == "fill":
                 page = _BROWSER_STATE["page"]
@@ -722,7 +737,7 @@ def _browser_worker() -> None:
                 if count != 1:
                     result = {"success": False, "error": "Selector must match exactly one element.", "matches": count}
                 else:
-                    locator.fill(args["value"], timeout=10000)
+                    locator.fill(args["value"], timeout=BROWSER_ACTION_TIMEOUT_MS)
                     result = {"success": True, "characters_filled": len(args["value"])}
             elif operation == "screenshot":
                 page = _BROWSER_STATE["page"]
@@ -758,7 +773,11 @@ def _browser_worker() -> None:
             future.set_result({"success": False, "error": str(exc)})
 
 
-def _browser_call(operation: str, args: dict[str, Any] | None = None, timeout: int = 45) -> dict[str, Any]:
+def _browser_call(
+    operation: str,
+    args: dict[str, Any] | None = None,
+    timeout: int = BROWSER_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
     global _BROWSER_THREAD
     with _BROWSER_THREAD_LOCK:
         if _BROWSER_THREAD is None or not _BROWSER_THREAD.is_alive():
@@ -766,7 +785,7 @@ def _browser_call(operation: str, args: dict[str, Any] | None = None, timeout: i
             _BROWSER_THREAD.start()
     future: Future = Future()
     _BROWSER_QUEUE.put((operation, args or {}, future))
-    return future.result(timeout=timeout)
+    return future.result(timeout=max(1, min(int(timeout), 600)))
 
 
 @mcp.tool()
@@ -1161,9 +1180,15 @@ def extract_zip_archive(
         return {"success": False, "error": str(exc)}
 
 
-@mcp.tool()
-def run_verified_workflow(steps: list[dict[str, Any]], confirm_modifications: bool = False, stop_on_error: bool = True) -> dict:
-    """Run up to 12 allowlisted computer actions sequentially, verify each result, and stop on failure by default."""
+def _run_verified_workflow_impl(
+    steps: list[dict[str, Any]],
+    confirm_modifications: bool = False,
+    stop_on_error: bool = True,
+    *,
+    cancel_event=None,
+    progress=None,
+) -> dict:
+    """Run an allowlisted workflow, checking cancellation between individual steps."""
     if not steps or len(steps) > 12:
         return {"success": False, "error": "Provide between 1 and 12 workflow steps."}
     results = []
@@ -1180,6 +1205,8 @@ def run_verified_workflow(steps: list[dict[str, Any]], confirm_modifications: bo
         "create_zip_archive", "extract_zip_archive"
     }
     for index, step in enumerate(steps, start=1):
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Workflow cancellation requested between steps.")
         if not isinstance(step, dict):
             result = {"success": False, "error": "Each step must be an object."}
             action = "invalid"
@@ -1263,6 +1290,8 @@ def run_verified_workflow(steps: list[dict[str, Any]], confirm_modifications: bo
         ok = bool(result.get("success", False)) if isinstance(result, dict) else True
         results.append({"step": index, "action": action, "success": ok, "result": result})
         _audit("workflow_step", {"step": index, "action": action, "success": ok})
+        if progress is not None:
+            progress(completed=len(results), total=len(steps), currentStep=index, currentAction=action)
         if not ok and stop_on_error:
             break
     completed = sum(1 for item in results if item["success"])
@@ -1274,6 +1303,48 @@ def run_verified_workflow(steps: list[dict[str, Any]], confirm_modifications: bo
         "steps_succeeded": completed,
         "results": results,
     }
+
+
+_WORKFLOW_JOBS = JobManager()
+
+
+@mcp.tool()
+def run_verified_workflow(steps: list[dict[str, Any]], confirm_modifications: bool = False, stop_on_error: bool = True) -> dict:
+    """Run up to 12 allowlisted actions synchronously. For long workflows, use run_verified_workflow_start and poll its job status."""
+    return _run_verified_workflow_impl(steps, confirm_modifications, stop_on_error)
+
+
+@mcp.tool()
+def run_verified_workflow_start(
+    steps: list[dict[str, Any]],
+    confirm_modifications: bool = False,
+    stop_on_error: bool = True,
+) -> dict:
+    """Start up to 12 allowlisted actions in the background and return immediately with a job_id."""
+    if not steps or len(steps) > 12:
+        return {"success": False, "error": "Provide between 1 and 12 workflow steps."}
+    return _WORKFLOW_JOBS.start_callable(
+        "verified_workflow",
+        lambda cancel_event, progress: _run_verified_workflow_impl(
+            steps,
+            confirm_modifications,
+            stop_on_error,
+            cancel_event=cancel_event,
+            progress=progress,
+        ),
+    )
+
+
+@mcp.tool()
+def run_verified_workflow_status(job_id: str) -> dict:
+    """Read progress and result for a background verified workflow."""
+    return _WORKFLOW_JOBS.status(job_id)
+
+
+@mcp.tool()
+def run_verified_workflow_cancel(job_id: str) -> dict:
+    """Request cancellation of a background verified workflow; cancellation is checked between steps."""
+    return _WORKFLOW_JOBS.cancel(job_id, wait_seconds=1.0)
 
 
 
