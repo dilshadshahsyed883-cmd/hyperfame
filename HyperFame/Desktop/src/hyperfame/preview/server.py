@@ -7,6 +7,7 @@ this native preview server. Native media is served by opaque asset IDs, not path
 from __future__ import annotations
 
 import json
+import math
 import mimetypes
 import re
 import secrets
@@ -186,7 +187,7 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
  const data=JSON.parse(document.getElementById('composition-data').textContent);
  const stage=document.getElementById('stage'), empty=document.getElementById('empty');
  const playButton=document.getElementById('play'), seek=document.getElementById('seek'), clock=document.getElementById('clock');
- const duration=Math.max(0,data.duration||0); const rangeStart=Math.max(0,Math.min(duration,Number(data.start)||0)); const rangeEnd=Math.max(rangeStart,Math.min(duration,Number(data.end)||duration)); const rangeDuration=rangeEnd-rangeStart; let current=rangeStart, playing=false, last=0, raf=0;
+ const duration=Math.max(0,data.duration||0); const rawStart=Number(data.start), rawEnd=Number(data.end); const rangeStart=Math.max(0,Math.min(duration,Number.isFinite(rawStart)?rawStart:0)); const rangeEnd=Math.max(rangeStart,Math.min(duration,Number.isFinite(rawEnd)?rawEnd:duration)); const rangeDuration=rangeEnd-rangeStart; let current=rangeStart, playing=false, last=0, raf=0;
  const media=[];
  const fmt=n=>{n=Math.max(0,Math.floor(n||0));return String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0')};
  const safeNumber=(v,fallback=0)=>Number.isFinite(Number(v))?Number(v):fallback;
