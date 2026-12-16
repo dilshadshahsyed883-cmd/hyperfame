@@ -267,7 +267,7 @@ if [[ ! -e "$RUNTIME" ]]; then
   chmod -R a+rX "$RUNTIME"
   chmod -R go-w "$RUNTIME"
   runuser -u hyperfameweb -- "$RUNTIME/bin/python" -m pip check
-  printf '%s\\n' "$RUNTIME_KEY" > "$RUNTIME/.verified"
+  printf '%s\n' "$RUNTIME_KEY" > "$RUNTIME/.verified"
   chmod 0644 "$RUNTIME/.verified"
   echo 'DEPENDENCIES=INSTALLED'
 fi
