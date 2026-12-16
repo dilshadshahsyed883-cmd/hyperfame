@@ -1663,7 +1663,14 @@ class HeadlessProductionService:
                                                         1 / timeline.fps, clip.duration)
                         span = duration_seconds / clip.duration
                         phase_spans[phase_name] = span
-                        phase_keys = self._basic_motion_keys(clip, preset_index, phase_settings, 1.0 / timeline.fps)
+                        phase_settings_for_keys = phase_settings
+                        if phase_name == "out" and preset_index == 41:
+                            # durationSeconds already defines this OUT phase's span;
+                            # generate a full relative fade so it maps exactly to the clip tail.
+                            phase_settings_for_keys = {**phase_settings, "duration": 1.0}
+                        phase_keys = self._basic_motion_keys(
+                            clip, preset_index, phase_settings_for_keys, 1.0 / timeline.fps
+                        )
                         if phase_name == "out" and preset_index == 41 and phase_keys:
                             phase_keys[-1]["at"] = 1.0
                         start_at = 0.0 if phase_name == "in" else 1.0 - span
