@@ -306,7 +306,12 @@ def transcribe_sectioned_narration(
     if not isinstance(sections, list) or not sections:
         raise ValueError("The narration manifest contains no sections.")
     analysis, transcript_dir = project / "Analysis", project / "Analysis" / "Sections"
+    if analysis.is_symlink() or transcript_dir.is_symlink():
+        raise ValueError("Transcript output folders must not be symbolic links.")
+    analysis.mkdir(parents=True, exist_ok=True)
     transcript_dir.mkdir(parents=True, exist_ok=True)
+    if not transcript_dir.resolve().is_relative_to(project):
+        raise ValueError("Transcript output folder resolves outside the project.")
     errors, total = [], len(sections)
     if progress:
         progress({"stage": "Groq Transcription", "status": "started", "done": 0, "total": total})
@@ -316,9 +321,23 @@ def transcribe_sectioned_narration(
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("Groq section transcription cancelled.")
         sid = str(section.get("section_id") or f"section_{index:03d}")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", sid) or sid in {".", ".."}:
+            raise ValueError(f"Invalid narration section ID at index {index}.")
         audio_rel = section.get("audio_file")
-        audio = project / audio_rel if audio_rel else None
+        audio = None
+        if audio_rel:
+            audio_relative = Path(str(audio_rel))
+            if audio_relative.is_absolute() or ".." in audio_relative.parts:
+                raise ValueError(f"Section {sid} has an unsafe audio path.")
+            audio_candidate = project / audio_relative
+            if audio_candidate.is_symlink():
+                raise ValueError(f"Section {sid} audio cannot be a symbolic link.")
+            audio = audio_candidate.resolve(strict=False)
+            if not audio.is_relative_to(project):
+                raise ValueError(f"Section {sid} audio resolves outside the project.")
         target = transcript_dir / f"{sid}.json"
+        if target.is_symlink() or not target.resolve(strict=False).is_relative_to(project):
+            raise ValueError(f"Section {sid} transcript path is unsafe.")
         duration = float(section.get("duration_ms", 0)) / 1000 or None
         if target.is_file():
             try:
@@ -335,8 +354,8 @@ def transcribe_sectioned_narration(
             except Exception:
                 pass
         try:
-            if audio is None:
-                raise FileNotFoundError("Missing section audio path.")
+            if audio is None or not audio.is_file():
+                raise FileNotFoundError(f"Missing section audio file for {sid}.")
             result = transcribe_audio_file(audio, api_key, model, language)
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Groq section transcription cancelled after the current request.")
