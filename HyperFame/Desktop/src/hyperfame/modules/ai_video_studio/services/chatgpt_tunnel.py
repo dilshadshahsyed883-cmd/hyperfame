@@ -162,6 +162,23 @@ def selected_saved_key(entered: str, tunnel_id: str, saved_profile: dict[str, An
     return ""
 
 
+
+def has_reusable_saved_profile(
+    enabled: bool,
+    binary: str,
+    tunnel_id: str,
+    saved_profile: dict[str, Any] | None,
+) -> bool:
+    """Return whether startup may safely reuse the saved ChatGPT tunnel credential."""
+    return bool(
+        enabled
+        and str(binary or "").strip()
+        and valid_tunnel_id(tunnel_id)
+        and isinstance(saved_profile, dict)
+        and str(saved_profile.get("id") or "").strip() == str(tunnel_id).strip()
+        and str(saved_profile.get("key") or "").strip()
+    )
+
 def build_mcp_command(python_executable: str) -> str:
     """Build the tunnel client's argv string without invoking a shell."""
     path = str(python_executable or "").strip()
