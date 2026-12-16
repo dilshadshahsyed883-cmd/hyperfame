@@ -52,6 +52,15 @@ class LocalAdminManualReleaseTests(unittest.TestCase):
             self.assertNotIn(forbidden, helper)
         self.assertIn('if [[ "$MODE" == preflight ]]', helper)
 
+    def test_shared_runtime_dependencies_are_readable_but_not_writable(self):
+        helper = self.helper
+        self.assertIn("umask 022; exec \"$1\" -m pip install", helper)
+        self.assertIn('chmod -R a+rX "$RUNTIME"', helper)
+        self.assertIn('chmod -R go-w "$RUNTIME"', helper)
+        self.assertIn("DEPENDENCIES=INCOMPLETE_CACHE_REMOVED", helper)
+        self.assertIn("Unverified runtime contains untrusted files", helper)
+        self.assertIn("Cached runtime interpreter unreadable", helper)
+
     def test_github_actions_cannot_deploy_automatically(self):
         wf = self.workflow
         self.assertIn("workflow_dispatch", wf)

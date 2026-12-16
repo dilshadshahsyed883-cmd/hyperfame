@@ -245,16 +245,26 @@ RUNTIME_KEY="$(
 RUNTIME="$RUNTIMES/$RUNTIME_KEY"
 if [[ -e "$RUNTIME" || -L "$RUNTIME" ]]; then
   [[ -d "$RUNTIME" && ! -L "$RUNTIME" && "$(stat -c '%U:%a' "$RUNTIME")" == root:755 ]] || fail 'Unsafe cached runtime'
-  [[ -f "$RUNTIME/.verified" && ! -L "$RUNTIME/.verified" && "$(stat -c '%U:%a' "$RUNTIME/.verified")" == root:644 && "$(cat "$RUNTIME/.verified")" == "$RUNTIME_KEY" ]] || fail 'Incomplete cached runtime'
-  [[ -z "$(find "$RUNTIME" -xdev ! -type l \( ! -user root -o -perm /022 \) -print -quit)" ]] || fail 'Cached runtime writable or untrusted'
-  echo 'DEPENDENCIES=REUSED'
-else
+  if [[ -f "$RUNTIME/.verified" && ! -L "$RUNTIME/.verified" && "$(stat -c '%U:%a' "$RUNTIME/.verified")" == root:644 && "$(cat "$RUNTIME/.verified")" == "$RUNTIME_KEY" ]]; then
+    [[ -z "$(find "$RUNTIME" -xdev ! -type l \( ! -user root -o -perm /022 \) -print -quit)" ]] || fail 'Cached runtime writable or untrusted'
+    [[ -r "$RUNTIME/bin/python" && -x "$RUNTIME/bin/python" ]] || fail 'Cached runtime interpreter unreadable'
+    echo 'DEPENDENCIES=REUSED'
+  else
+    # Recover only this exact root-owned, unverified cache left by an interrupted first install.
+    [[ ! -e "$RUNTIME/.verified" && ! -L "$RUNTIME/.verified" ]] || fail 'Invalid cached runtime marker'
+    [[ -z "$(find "$RUNTIME" -xdev ! -type l \( ! -user root \) -print -quit)" ]] || fail 'Unverified runtime contains untrusted files'
+    rm -rf -- "$RUNTIME"
+    echo 'DEPENDENCIES=INCOMPLETE_CACHE_REMOVED'
+  fi
+fi
+if [[ ! -e "$RUNTIME" ]]; then
   install -d -o hyperfameweb -g hyperfameweb -m 0755 "$RUNTIME"
-  # Root-private staging is intentionally not traversable by the service user.
+  # Keep the environment isolated; pip receives a normal readable-file umask.
   install -o root -g root -m 0644 "$STAGE/runtime-requirements.txt" "$RUNTIME/requirements.txt"
   runuser -u hyperfameweb -- env -i PATH=/usr/bin:/bin HOME=/var/lib/hyperfame-web bash -c 'umask 022; exec python3 -m venv "$1"' _ "$RUNTIME"
-  runuser -u hyperfameweb -- env -i PATH=/usr/bin:/bin HOME=/var/lib/hyperfame-web "$RUNTIME/bin/python" -m pip install --no-input --disable-pip-version-check -r "$RUNTIME/requirements.txt"
+  runuser -u hyperfameweb -- env -i PATH=/usr/bin:/bin HOME=/var/lib/hyperfame-web bash -c 'umask 022; exec "$1" -m pip install --no-input --disable-pip-version-check -r "$2"' _ "$RUNTIME/bin/python" "$RUNTIME/requirements.txt"
   chown -hR root:root "$RUNTIME"
+  chmod -R a+rX "$RUNTIME"
   chmod -R go-w "$RUNTIME"
   runuser -u hyperfameweb -- "$RUNTIME/bin/python" -m pip check
   printf '%s\n' "$RUNTIME_KEY" > "$RUNTIME/.verified"
