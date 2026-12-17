@@ -950,7 +950,7 @@ class MainWindow(QMainWindow):
         p2l.addWidget(label("Shared active project folder", "Muted"))
         p2l.addLayout(project_row)
         controls = QHBoxLayout()
-        self.render_button = QPushButton("Preview & Export")
+        self.render_button = QPushButton("Export Video")
         self.render_button.setObjectName("Primary")
         self.render_button.clicked.connect(self.start_render)
         controls.addWidget(self.render_button)
@@ -978,12 +978,26 @@ class MainWindow(QMainWindow):
         if not project or not Path(project).is_dir():
             QMessageBox.warning(self, "Project folder required", "Choose a valid project folder first.")
             return
+        current_thread = getattr(self, "render_thread", None)
+        if current_thread is not None and current_thread.isRunning():
+            self.render_status.setText("An export is already running.")
+            return
+
+        project_root = Path(project).expanduser().resolve()
+        final_file = unique_storage_path(
+            f"{safe_storage_name(project_root.name)}-ffmpeg.mp4"
+        )
+        self.render_output_path = str(final_file)
         self.render_button.setEnabled(False)
-        self.render_progress.setRange(0, 0)
-        self.render_status.setText("Preparing FFmpeg export...")
+        self.render_progress.setRange(0, 100)
+        self.render_progress.setValue(0)
+        self.render_progress.setFormat("%p%")
+        self.render_metrics.setText("FPS —  ·  Speed —  ·  Elapsed —  ·  Remaining —")
+        self.render_status.setText("Starting FFmpeg export...")
+        self.render_output_label.setText("Output: " + str(final_file))
+
         self.render_thread = QThread(self)
-        self.preview_output = str(Path(project) / "Exports" / ".preview_pending.mp4")
-        self.render_worker = RenderWorker(project, False, self.preview_output)
+        self.render_worker = RenderWorker(str(project_root), False, str(final_file))
         self.render_worker.moveToThread(self.render_thread)
         self.render_thread.started.connect(self.render_worker.run)
         self.render_worker.progress.connect(self.on_render_progress)
@@ -1025,21 +1039,35 @@ class MainWindow(QMainWindow):
 
     def on_render_finished(self, result):
         self.render_button.setEnabled(True)
-        self.render_progress.setRange(0, 100); self.render_progress.setValue(100)
-        preview_file = Path(result.get("output_file", self.preview_output))
-        project_root = preview_file.parent.parent
-        final_file = unique_storage_path(
-            f"{safe_storage_name(project_root.name)}-ffmpeg.mp4"
-        )
+        self.render_progress.setRange(0, 100)
+        self.render_progress.setValue(100)
+        output_value = result.get("output_file") or getattr(self, "render_output_path", "")
+        exported_file = Path(output_value).expanduser().resolve() if output_value else None
+        try:
+            output_is_valid = bool(
+                exported_file and exported_file.is_file() and exported_file.stat().st_size > 0
+            )
+        except OSError:
+            output_is_valid = False
+        if not output_is_valid:
+            self.on_render_failed("FFmpeg reported success, but the exported MP4 is missing or empty.")
+            return
 
-        def completed(accepted, exported_path=None):
-            if accepted:
-                self.render_output_label.setText("Output: " + str(exported_path))
-                self.render_status.setText("Export completed")
-                QMessageBox.information(self, "Video exported", f"Final MP4 saved:\n{exported_path}\n\nDuration: {result.get('duration_seconds', 0):.1f} seconds")
-            else:
-                self.render_status.setText("Preview closed · export cancelled")
-        self.open_export_preview(result, preview_file, final_file, completed)
+        self.render_output_path = str(exported_file)
+        self.render_output_label.setText("Output: " + str(exported_file))
+        self.render_status.setText("Export completed")
+        duration = float(result.get("duration_seconds") or 0)
+        resolution = str(result.get("resolution") or "Unknown")
+        size_bytes = int(result.get("size_bytes") or exported_file.stat().st_size)
+        size_mb = size_bytes / (1024 * 1024)
+        QMessageBox.information(
+            self,
+            "Video exported",
+            f"Final MP4 saved:\n{exported_file}\n\n"
+            f"Duration: {duration:.1f} seconds\n"
+            f"Resolution: {resolution}\n"
+            f"File size: {size_mb:.1f} MB",
+        )
 
     def open_export_preview(self, result, preview_file, final_file, completion=None):
         preview_file = Path(preview_file)
@@ -1108,9 +1136,15 @@ class MainWindow(QMainWindow):
 
     def on_render_failed(self, error):
         self.render_button.setEnabled(True)
-        try: Path(getattr(self, "preview_output", "")).unlink(missing_ok=True)
-        except Exception: pass
-        self.render_progress.setRange(0, 100); self.render_progress.setValue(0)
+        output_path = getattr(self, "render_output_path", None)
+        if output_path:
+            try:
+                Path(output_path).unlink(missing_ok=True)
+            except OSError:
+                pass
+        self.render_progress.setRange(0, 100)
+        self.render_progress.setValue(0)
+        self.render_progress.setFormat("%p%")
         if "cancel" in str(error).casefold():
             self.render_status.setText("Render cancelled")
             self.render_metrics.setText("FPS —  ·  Speed —  ·  Elapsed —  ·  Remaining —")
