@@ -81,7 +81,7 @@ class GPUWorkerClient:
         if (
             render_contract.get("id") != "concat-cuda-hybrid-v1"
             or type(render_contract.get("version")) is not int
-            or render_contract["version"] < 2
+            or render_contract["version"] != 2
             or "cuda-hybrid-v1" not in render_modes
         ):
             raise GPUWorkerError(
