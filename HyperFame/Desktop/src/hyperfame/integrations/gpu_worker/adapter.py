@@ -426,7 +426,9 @@ def _supported_gpu_transition_ids() -> set[str]:
     if (not isinstance(values, list) or not values
             or any(not isinstance(item, str) or not item.startswith("concat.") for item in values)):
         raise GPUCompatibilityError("The pinned Scene Builder GPU transition catalogue is malformed.")
-    return set(values)
+    # These two native IDs are accepted by the worker's validator even though
+    # they are not exposed in the pinned desktop transition gallery.
+    return set(values) | {"concat.push", "concat.linear-wipe"}
 
 
 def _transition_spec(clip, properties: dict[str, Any]) -> dict[str, Any] | None:
@@ -457,6 +459,10 @@ def _transition_spec(clip, properties: dict[str, Any]) -> dict[str, Any] | None:
                 + ", ".join(sorted(set(raw) - allowed))
             )
         transition_id = raw.get("id")
+        if isinstance(transition_id, str):
+            transition_id = _LEGACY_GPU_TRANSITIONS.get(
+                transition_id.strip().casefold(), transition_id.strip()
+            )
         if (not isinstance(transition_id, str)
                 or transition_id not in _supported_gpu_transition_ids()):
             raise GPUCompatibilityError(
