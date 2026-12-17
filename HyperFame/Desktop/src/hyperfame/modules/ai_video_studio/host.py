@@ -562,6 +562,10 @@ class AIStudioHost(QWidget):
             self._active_render_jobs[kind] = job_id
             worker.progress.connect(lambda event, ident=job_id: self._record_worker_progress(ident, event))
             worker.failed.connect(lambda error, ident=job_id: self._record_worker_failure(ident, error))
+            if kind == "render":
+                worker.finished.connect(
+                    lambda result, ident=job_id: self._record_render_success(ident, result)
+                )
 
         original_render = controller.start_render
         def start_render(*_args, **kwargs):
@@ -714,6 +718,18 @@ class AIStudioHost(QWidget):
             )
             if active_key and self._active_render_jobs.get(active_key) == job_id:
                 self._active_render_jobs.pop(active_key, None)
+
+    def _record_render_success(self, job_id: str, result) -> None:
+        output_path = str(result.get("output_file") or "") if isinstance(result, dict) else ""
+        self.render_jobs.update(
+            job_id,
+            status="completed",
+            progress=100,
+            message="Export completed",
+            output_path=output_path,
+        )
+        if self._active_render_jobs.get("render") == job_id:
+            self._active_render_jobs.pop("render", None)
 
     def _record_transcript_recovery_success(self, job_id: str, result) -> None:
         summary = result.get("transcription_summary", {}) if isinstance(result, dict) else {}
