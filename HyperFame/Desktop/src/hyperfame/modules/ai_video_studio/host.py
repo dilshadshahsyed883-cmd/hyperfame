@@ -258,10 +258,6 @@ class AIStudioHost(QWidget):
         self.settings.set("automation_control.enabled", bool(enabled))
         if not enabled:
             self._disconnect_chatgpt_tunnel()
-            if self._controller is not None:
-                stop_tunnel = getattr(self._controller, "_stop_mcp_tunnel", None)
-                if callable(stop_tunnel):
-                    stop_tunnel()
         self.chatgpt_connection_page.setEnabled(bool(enabled))
         self.local_mcp_panel.setEnabled(bool(enabled))
         self._refresh_chatgpt_tunnel_controls()
