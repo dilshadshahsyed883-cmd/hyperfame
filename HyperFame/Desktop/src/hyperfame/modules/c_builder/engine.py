@@ -542,6 +542,7 @@ def build_timeline(
         "tracking": preferences.caption_tracking,
         "lineHeight": preferences.caption_line_height,
         "opacity": preferences.caption_opacity,
+        "align": preferences.caption_align,
         "maxWidth": preferences.caption_max_width,
         "position": preferences.caption_position,
     }
