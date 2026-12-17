@@ -57,6 +57,63 @@ def _asset_path(root: Path, asset: dict[str, Any]) -> Path:
     )
 
 
+def check_native_render_capability(project_folder: str | Path) -> tuple[bool, list[str]]:
+    """Check the exact inputs used by the native HyperFame timeline renderer.
+
+    Native projects render from their saved timeline and project-owned assets.
+    They do not require the legacy narration/transcript/random-media pipeline.
+    """
+    project = Path(project_folder).expanduser()
+    if not project.is_dir():
+        return False, ["active HyperFame project folder"]
+
+    try:
+        root, document = load_project(project)
+        timeline = TimelineDocument.from_dict(document.get("timeline", {}))
+    except (OSError, TypeError, ValueError) as exc:
+        return False, [f"valid HyperFame project and timeline ({exc})"]
+
+    missing: list[str] = []
+    if not timeline.clips:
+        missing.append("timeline clips")
+    duration = max(
+        timeline.duration,
+        max((clip.end for clip in timeline.clips), default=0.0),
+    )
+    if duration <= 0:
+        missing.append("renderable timeline duration")
+
+    assets = {
+        str(row.get("asset_id")): row
+        for row in document.get("assets", [])
+        if isinstance(row, dict) and row.get("asset_id")
+    }
+    for clip in timeline.clips:
+        properties = clip.properties if isinstance(clip.properties, dict) else {}
+        is_text = clip.kind in {"text", "overlay", "layer"} and bool(
+            properties.get("text") or properties.get("content")
+        )
+        if is_text:
+            continue
+        asset = assets.get(clip.asset_id)
+        label = clip.label or clip.clip_id
+        if asset is None:
+            missing.append(f"{label}: missing timeline media asset")
+            continue
+        try:
+            _asset_path(root, asset)
+        except (OSError, ValueError) as exc:
+            missing.append(f"{label}: {exc}")
+
+    for tool_name in ("ffmpeg", "ffprobe"):
+        try:
+            _tool(tool_name)
+        except RuntimeError as exc:
+            missing.append(str(exc))
+
+    return not missing, missing
+
+
 def _font_file_for_style(
     root: Path, assets: dict[str, dict[str, Any]], family: str,
     weight: float, italic: bool,
