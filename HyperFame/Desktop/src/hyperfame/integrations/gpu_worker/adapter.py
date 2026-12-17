@@ -39,7 +39,7 @@ _EDITOR_ONLY_PROPERTIES = {
     "concat_native_media_id", "keyframes", "c_builder_generated", "role", "keywords",
     "match_score", "fit_mode", "fitMode", "background_color", "transition",
     "transition_duration", "style", "textStyle", "content", "transform", "blur",
-    "filter", "section_id", "ducked_for_supporting", "caption_animation",
+    "filter", "section_id", "ducked_for_supporting", "caption_animation", "anchor_seconds", "source_filename",
 }
 
 
