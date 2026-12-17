@@ -696,9 +696,14 @@ class AIStudioHost(QWidget):
     def _record_worker_failure(self, job_id: str, error: str) -> None:
         status = "cancelled" if "cancel" in str(error).casefold() else "failed"
         job = self.render_jobs.get(job_id)
-        message = "Transcript recovery cancelled" if job is not None and job.engine == "groq" and status == "cancelled" else (
-            "Transcript recovery failed" if job is not None and job.engine == "groq" else "FFmpeg job did not complete"
-        )
+        if job is not None and job.engine == "groq":
+            message = "Transcript recovery cancelled" if status == "cancelled" else "Transcript recovery failed"
+        elif status == "cancelled":
+            message = "Render cancelled"
+        elif job is not None and job.operation == "production pipeline":
+            message = "Production pipeline failed"
+        else:
+            message = "FFmpeg render failed"
         self.render_jobs.update(job_id, status=status, error=str(error), message=message)
         if job is not None:
             active_key = (
