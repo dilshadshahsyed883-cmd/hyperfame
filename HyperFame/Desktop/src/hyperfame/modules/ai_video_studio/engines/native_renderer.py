@@ -55,8 +55,8 @@ def _filter_complex_file_option(ffmpeg: str) -> str:
             check=False,
         )
         match = re.search(
-            r"ffmpeg version\\s+(?:n)?(\\d+)\\.",
-            (version.stdout or "") + "\\n" + (version.stderr or ""),
+            r"ffmpeg version\s+(?:n)?(\d+)\.",
+            (version.stdout or "") + "\n" + (version.stderr or ""),
             re.IGNORECASE,
         )
         if match and int(match.group(1)) >= 8:
