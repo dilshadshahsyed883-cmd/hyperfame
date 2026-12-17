@@ -170,6 +170,17 @@ class HyperFramesWorkspace(QWidget):
         render_grid.addWidget(self.hf_browser_gpu, 2, 0, 1, 2)
         render_grid.setColumnStretch(0, 1)
         render_grid.setColumnStretch(1, 1)
+        self.render_settings_group = render_group
+        render_group.setVisible(False)
+
+        self.render_settings_button = QPushButton("Show Render Settings")
+        self.render_settings_button.setCheckable(True)
+        self.render_settings_button.setMinimumHeight(34)
+        self.render_settings_button.setStyleSheet(
+            "text-align: left; padding: 6px 12px; font-weight: 600;"
+        )
+        self.render_settings_button.toggled.connect(self._toggle_render_settings)
+        layout.addWidget(self.render_settings_button)
         layout.addWidget(render_group)
 
         actions = QHBoxLayout()
@@ -196,6 +207,13 @@ class HyperFramesWorkspace(QWidget):
         self.project_context.projectUpdated.connect(self._on_shared_project_updated)
         self._on_shared_project_changed(self.project_context.root, self.project_context.document)
         self._refresh_hyperframes_status()
+
+    def _toggle_render_settings(self, expanded: bool) -> None:
+        """Show or hide advanced HyperFrames render options without resetting them."""
+        self.render_settings_group.setVisible(expanded)
+        self.render_settings_button.setText(
+            "Hide Render Settings" if expanded else "Show Render Settings"
+        )
 
     def _on_shared_project_changed(self, root, document) -> None:
         self.stop_embedded_preview()
