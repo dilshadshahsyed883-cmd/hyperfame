@@ -528,10 +528,55 @@ def build_timeline(
     caption_style = {
         "font": preferences.caption_font,
         "size": preferences.caption_size,
+        "fontWeight": preferences.caption_weight,
+        "italic": preferences.caption_italic,
         "color": preferences.caption_color,
         "outline": preferences.caption_outline,
+        "strokeWidth": preferences.caption_stroke_width,
+        "shadow": preferences.caption_shadow,
+        "background": preferences.caption_background,
+        "backgroundOpacity": preferences.caption_background_opacity,
+        "backgroundPaddingX": preferences.caption_background_padding_x,
+        "backgroundPaddingY": preferences.caption_background_padding_y,
+        "backgroundRadius": preferences.caption_background_radius,
+        "tracking": preferences.caption_tracking,
+        "lineHeight": preferences.caption_line_height,
+        "opacity": preferences.caption_opacity,
+        "maxWidth": preferences.caption_max_width,
         "position": preferences.caption_position,
     }
+
+    def caption_animation_keys(animation: str) -> list[dict]:
+        """Use the same renderer-neutral keyframe contract on Desktop and GPU."""
+        ease = "ease-out"
+        if animation == "fade-in":
+            return [
+                {"property": "opacity", "at": 0.0, "value": 0.0, "interpolation": ease},
+                {"property": "opacity", "at": 0.2, "value": 1.0, "interpolation": ease},
+            ]
+        if animation == "fade-out":
+            return [
+                {"property": "opacity", "at": 0.8, "value": 1.0, "interpolation": ease},
+                {"property": "opacity", "at": 1.0, "value": 0.0, "interpolation": ease},
+            ]
+        if animation == "fade-in-out":
+            return [
+                {"property": "opacity", "at": 0.0, "value": 0.0, "interpolation": ease},
+                {"property": "opacity", "at": 0.2, "value": 1.0, "interpolation": ease},
+                {"property": "opacity", "at": 0.8, "value": 1.0, "interpolation": ease},
+                {"property": "opacity", "at": 1.0, "value": 0.0, "interpolation": ease},
+            ]
+        if animation == "pop-in":
+            return [
+                {"property": "scale", "at": 0.0, "value": 0.75, "interpolation": ease},
+                {"property": "scale", "at": 0.25, "value": 1.0, "interpolation": ease},
+            ]
+        if animation == "slide-up":
+            return [
+                {"property": "positionY", "at": 0.0, "value": 0.45, "interpolation": ease},
+                {"property": "positionY", "at": 0.25, "value": 0.35, "interpolation": ease},
+            ]
+        return []
     if preferences.captions_enabled:
         for cue in cues:
             if not cue.text.strip():
@@ -543,6 +588,7 @@ def build_timeline(
                 properties={
                     "c_builder_generated": True, "role": "caption",
                     "text": cue.text, "style": caption_style,
+                    "keyframes": caption_animation_keys(preferences.caption_animation),
                 },
             ))
 
