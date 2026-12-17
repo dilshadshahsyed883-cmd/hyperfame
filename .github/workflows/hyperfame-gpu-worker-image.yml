@@ -13,6 +13,10 @@ on:
       - main
     paths:
       - "HyperFame/GPU-Worker/**"
+      - "HyperFame/Desktop/src/hyperfame/integrations/gpu_worker/**"
+      - "HyperFame/Desktop/src/hyperfame/modules/c_builder/**"
+      - "HyperFame/Desktop/src/hyperfame/modules/creative_assets/**"
+      - "HyperFame/Desktop/tests/test_gpu_worker_*.py"
       - ".github/workflows/hyperfame-gpu-worker-image.yml"
 
 permissions:
