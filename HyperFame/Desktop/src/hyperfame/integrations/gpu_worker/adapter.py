@@ -37,7 +37,7 @@ _EDITOR_ONLY_PROPERTIES = {
     "creative_color_grading", "caption_cue", "caption_preset_id",
     "caption_source_clip_id", "concat_native_clip", "concat_native_kind",
     "concat_native_media_id", "keyframes", "c_builder_generated", "role", "keywords",
-    "match_score", "fit_mode", "fitMode", "background_color", "transition",
+    "match_score", "fit_mode", "fitMode", "scaleX", "scaleY", "background_color", "transition",
     "transition_duration", "style", "textStyle", "content", "transform", "blur",
     "filter", "section_id", "ducked_for_supporting", "caption_animation", "anchor_seconds", "source_filename",
 }
@@ -425,6 +425,28 @@ def _map_desktop_visual_properties(
         ):
             if source in transform:
                 native_clip.setdefault(target, deepcopy(transform[source]))
+
+    if "scaleX" in properties or "scaleY" in properties:
+        try:
+            scale_x = float(properties.get("scaleX", properties.get("scale", 1.0)))
+            scale_y = float(properties.get("scaleY", properties.get("scale", 1.0)))
+        except (TypeError, ValueError) as exc:
+            raise GPUCompatibilityError(f"Clip {clip.clip_id} has invalid non-uniform scale.") from exc
+        if (
+            not math.isfinite(scale_x) or not math.isfinite(scale_y)
+            or not 0.1 <= scale_x <= 10 or not 0.1 <= scale_y <= 10
+        ):
+            raise GPUCompatibilityError(
+                f"Clip {clip.clip_id} non-uniform scale must be between 0.1 and 10."
+            )
+        if math.isclose(scale_x, scale_y, rel_tol=1e-9, abs_tol=1e-9):
+            native_clip["scale"] = scale_x
+            native_clip["stretchX"] = 1.0
+            native_clip["stretchY"] = 1.0
+        else:
+            native_clip["scale"] = 1.0
+            native_clip["stretchX"] = scale_x
+            native_clip["stretchY"] = scale_y
 
     if "blur" in properties:
         try:
