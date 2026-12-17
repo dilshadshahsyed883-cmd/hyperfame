@@ -56,6 +56,31 @@ def _asset_path(root: Path, asset: dict[str, Any]) -> Path:
     )
 
 
+def _font_file_for_style(
+    root: Path, assets: dict[str, dict[str, Any]], family: str,
+    weight: float, italic: bool,
+) -> Path | None:
+    """Resolve the closest project-owned font face for native FFmpeg output."""
+    if not family:
+        return None
+    candidates = []
+    for asset in assets.values():
+        if not isinstance(asset, dict) or str(asset.get("media_type") or "").lower() != "font":
+            continue
+        metadata = asset.get("creative_asset", {})
+        if not isinstance(metadata, dict) or str(metadata.get("family") or "").casefold() != family.casefold():
+            continue
+        try:
+            path = _asset_path(root, asset)
+        except (OSError, FileNotFoundError, ValueError):
+            continue
+        face_weight = _number(metadata.get("weight"), 400.0)
+        face_italic = bool(metadata.get("italic", False))
+        score = abs(face_weight - weight) + (1000.0 if face_italic != italic else 0.0)
+        candidates.append((score, path))
+    return min(candidates, key=lambda item: item[0])[1] if candidates else None
+
+
 def _number(value: Any, fallback: float = 0.0) -> float:
     try:
         result = float(value)
@@ -344,21 +369,30 @@ def render_native_project(
             props.get("text") or props.get("content")
         ):
             native_text = props.get("text")
-            style = native_text if isinstance(native_text, dict) else props.get("style", {})
-            if not isinstance(style, dict):
-                style = {}
+            legacy_style = props.get("style", {})
+            style = dict(legacy_style) if isinstance(legacy_style, dict) else {}
+            if isinstance(native_text, dict):
+                style.update(native_text)
+            style.setdefault("fontFamily", style.get("font", "Sans"))
+            style.setdefault("fontSizePx", style.get("size"))
+            style.setdefault("outlineColor", style.get("outline"))
             text_value = (
                 native_text.get("content", "") if isinstance(native_text, dict)
                 else native_text
             ) or props.get("content") or clip.label
             text_file = _write_text_file(work, clip.clip_id, str(text_value))
-            font_file = str(style.get("fontFile") or style.get("fontfile") or "")
             font_family = re.sub(
-                r"[^a-zA-Z0-9 _-]", "", str(style.get("fontFamily") or style.get("font") or "Sans")
+                r"[^a-zA-Z0-9 _-]", "", str(style.get("fontFamily") or "Sans")
             ).strip() or "Sans"
+            font_weight = max(100.0, min(900.0, _number(style.get("fontWeight"), 600.0)))
+            italic = bool(style.get("italic", False))
+            font_file = str(style.get("fontFile") or style.get("fontfile") or "")
+            resolved_font = Path(font_file) if font_file else _font_file_for_style(
+                root, assets, font_family, font_weight, italic
+            )
             font_option = (
-                f":fontfile='{_filter_path(Path(font_file))}'"
-                if font_file and Path(font_file).is_file()
+                f":fontfile='{_filter_path(resolved_font)}'"
+                if resolved_font and resolved_font.is_file()
                 else f":font='{font_family}'"
             )
             raw_font_size = style.get(
@@ -369,8 +403,20 @@ def render_native_project(
                 font_size_value *= height
             fontsize = max(8, min(300, int(font_size_value)))
             color = _safe_color(style.get("color", props.get("color")), "white")
-            outline = _safe_color(style.get("outlineColor", style.get("outline")), "black")
-            x_expr = f"(w-text_w)/2+({px})*w"
+            outline = _safe_color(
+                style.get("strokeColor", style.get("outlineColor", style.get("outline"))), "black"
+            )
+            stroke_width = _number(style.get("strokeWidth", style.get("outlineWidth", 2.0)), 2.0)
+            if 0 < stroke_width <= 1:
+                stroke_width *= height
+            stroke_width = max(0, min(40, int(round(stroke_width))))
+            align = str(style.get("align") or style.get("textAlign") or "center").lower()
+            if align == "left":
+                x_expr = f"w*0.08+({px})*w"
+            elif align == "right":
+                x_expr = f"w-text_w-w*0.08+({px})*w"
+            else:
+                x_expr = f"(w-text_w)/2+({px})*w"
             position = str(style.get("position") or props.get("position") or "center").lower()
             if position == "top":
                 y_expr = f"H*0.12+({py})*h"
@@ -378,16 +424,44 @@ def render_native_project(
                 y_expr = f"H-text_h-H*0.10+({py})*h"
             else:
                 y_expr = f"(h-text_h)/2+({py})*h"
+            style_opacity = max(0.0, min(1.0, _number(style.get("opacity"), 1.0)))
+            text_alpha = f"({opacity})*{style_opacity:.6f}"
+            tracking = _number(style.get("tracking"), 0.0)
+            if abs(tracking) <= 1.0:
+                tracking *= height
+            spacing = max(-100, min(200, int(round(tracking))))
+            line_height = max(0.5, min(3.0, _number(style.get("lineHeight"), 1.2)))
+            line_spacing = int(round((line_height - 1.0) * fontsize))
             text_filter = (
                 f"drawtext=textfile='{_filter_path(text_file)}'{font_option}:"
                 f"fontcolor={color}:fontsize='{fontsize}*max(0.05,{sy})':"
-                f"borderw=2:bordercolor={outline}:"
+                f"borderw={stroke_width}:bordercolor={outline}:"
+                f"spacing={spacing}:line_spacing={line_spacing}:"
                 f"x='{x_expr}':y='{y_expr}':"
-                f"alpha='{_ff_expr(opacity)}':"
+                f"alpha='{_ff_expr(text_alpha)}':"
                 f"enable='between(t,{start:.8f},{end:.8f})'"
             )
-            if style.get("background"):
-                text_filter += f":box=1:boxcolor={_safe_color(style.get('background'))}@0.75:boxborderw=12"
+            if style.get("shadow"):
+                text_filter += ":shadowcolor=black@0.75:shadowx=2:shadowy=2"
+            background = str(style.get("background") or "").strip()
+            if background:
+                bg_opacity = max(0.0, min(1.0, _number(style.get("backgroundOpacity"), 0.75)))
+                pad_x = max(0.0, min(0.2, _number(style.get("backgroundPaddingX"), 0.0)))
+                pad_y = max(0.0, min(0.2, _number(style.get("backgroundPaddingY"), 0.0)))
+                box_padding = int(round(max(pad_x, pad_y) * height))
+                text_filter += (
+                    f":box=1:boxcolor={_safe_color(background)}@{bg_opacity:.4f}"
+                    f":boxborderw={box_padding}"
+                )
+                if _number(style.get("backgroundRadius"), 0.0) > 0:
+                    unsupported.append(
+                        f"{clip.label or clip.clip_id}: rounded text background corners are rendered square by native FFmpeg"
+                    )
+            if _number(style.get("maxWidth"), 0.0) > 0:
+                # drawtext preserves explicit line breaks; automatic wrapping is browser-preview only.
+                unsupported.append(
+                    f"{clip.label or clip.clip_id}: automatic text wrapping is not available in native FFmpeg"
+                )
             graph.append(f"[{base_label}]{text_filter}[base{index}]")
             base_label = f"base{index}"
             continue
