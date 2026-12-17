@@ -99,6 +99,7 @@ class AIStudioHost(QWidget):
             self.automation_control_widget = QWidget(self)
 
     def _build_automation_controls(self, original_panel: QWidget) -> None:
+        """Present ChatGPT connectivity and local MCP management in one streamlined view."""
         wrapper = QWidget(self)
         layout = QVBoxLayout(wrapper)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -145,46 +146,75 @@ class AIStudioHost(QWidget):
             self.settings.set("automation_control.tunnel_id", saved_id)
             self.settings.set("automation_control.profile_initialized", True)
 
-        self.automation_tabs = QTabWidget(wrapper)
-        self.automation_tabs.setDocumentMode(True)
-
-        connection_page = QWidget(self.automation_tabs)
-        connection_layout = QVBoxLayout(connection_page)
+        self.chatgpt_connection_page = QWidget(wrapper)
+        connection_layout = QVBoxLayout(self.chatgpt_connection_page)
         connection_layout.setContentsMargins(14, 14, 14, 14)
         connection_layout.setSpacing(10)
+        connection_layout.addWidget(QLabel("ChatGPT connection"))
         connection_layout.addWidget(QLabel(
-            "Connect HyperFame's PowerShell MCP server to ChatGPT through the authenticated tunnel client."
+            "Connect ChatGPT to HyperFame's local MCP tools through the authenticated tunnel."
         ))
 
+        settings_toggle = QPushButton("Edit connection settings")
+        settings_toggle.setObjectName("GhostButton")
+        settings_toggle.setCheckable(True)
+
+        settings_container = QWidget(self.chatgpt_connection_page)
+        settings_layout = QVBoxLayout(settings_container)
+        settings_layout.setContentsMargins(0, 4, 0, 4)
+        settings_layout.setSpacing(8)
+
         path_row = QHBoxLayout()
-        path_row.addWidget(QLabel("Tunnel path"))
+        path_row.addWidget(QLabel("Tunnel client"))
         self.chatgpt_tunnel_path_input = QLineEdit(saved_binary)
         self.chatgpt_tunnel_path_input.setPlaceholderText("Path to tunnel-client.exe")
         path_row.addWidget(self.chatgpt_tunnel_path_input, 1)
         browse = QPushButton("Browse")
         browse.clicked.connect(self._browse_chatgpt_tunnel_binary)
         path_row.addWidget(browse)
-        connection_layout.addLayout(path_row)
+        settings_layout.addLayout(path_row)
 
         id_row = QHBoxLayout()
         id_row.addWidget(QLabel("Tunnel ID"))
         self.chatgpt_tunnel_id_input = QLineEdit(saved_id)
         self.chatgpt_tunnel_id_input.setPlaceholderText("tunnel_...")
         id_row.addWidget(self.chatgpt_tunnel_id_input, 1)
-        connection_layout.addLayout(id_row)
+        settings_layout.addLayout(id_row)
 
-        connection_layout.addWidget(QLabel("Runtime API key"))
+        key_row = QHBoxLayout()
+        key_row.addWidget(QLabel("Runtime API key"))
         self.chatgpt_tunnel_key_input = QLineEdit()
         self.chatgpt_tunnel_key_input.setEchoMode(QLineEdit.Password)
-        self.chatgpt_tunnel_key_input.setPlaceholderText(
-            "Saved securely — leave blank to reuse, enter new to replace"
-        )
-        connection_layout.addWidget(self.chatgpt_tunnel_key_input)
+        self.chatgpt_tunnel_key_input.setPlaceholderText("Enter only when adding or replacing the saved key")
+        key_row.addWidget(self.chatgpt_tunnel_key_input, 1)
+        settings_layout.addLayout(key_row)
 
         self.chatgpt_saved_key_label = QLabel()
         self.chatgpt_saved_key_label.setWordWrap(True)
         self.chatgpt_saved_key_label.setObjectName("Muted")
-        connection_layout.addWidget(self.chatgpt_saved_key_label)
+        settings_layout.addWidget(self.chatgpt_saved_key_label)
+
+        saved_key_available = bool(
+            saved_profile
+            and saved_profile.get("id") == saved_id
+            and saved_profile.get("key")
+        )
+        show_settings = not bool(saved_binary and saved_id and saved_key_available)
+        settings_toggle.setChecked(show_settings)
+        settings_container.setVisible(show_settings)
+        settings_toggle.setText(
+            "Hide connection settings" if show_settings else "Edit connection settings"
+        )
+
+        def set_connection_settings_visible(visible: bool) -> None:
+            settings_container.setVisible(visible)
+            settings_toggle.setText(
+                "Hide connection settings" if visible else "Edit connection settings"
+            )
+
+        settings_toggle.toggled.connect(set_connection_settings_visible)
+        connection_layout.addWidget(settings_toggle)
+        connection_layout.addWidget(settings_container)
 
         actions = QHBoxLayout()
         self.chatgpt_connect_button = QPushButton("Connect ChatGPT")
@@ -202,10 +232,8 @@ class AIStudioHost(QWidget):
         self.chatgpt_tunnel_status_label.setObjectName("Muted")
         connection_layout.addWidget(self.chatgpt_tunnel_status_label)
         connection_layout.addWidget(QLabel(
-            "Tunnel path and ID are saved in HyperFame settings. The runtime API key is stored "
-            "in Windows Credential Manager, never in settings.json."
+            "Saved tunnel credentials are protected by Windows Credential Manager."
         ))
-        connection_layout.addStretch(1)
 
         self.chatgpt_tunnel_path_input.editingFinished.connect(
             self._persist_chatgpt_tunnel_settings
@@ -214,16 +242,16 @@ class AIStudioHost(QWidget):
             self._persist_chatgpt_tunnel_settings
         )
 
-        self.automation_tabs.addTab(connection_page, "ChatGPT Connection")
-        self.automation_tabs.addTab(original_panel, "Advanced PowerShell MCP")
-        self.automation_tabs.setEnabled(enabled)
-        layout.addWidget(self.automation_tabs, 1)
+        layout.addWidget(self.chatgpt_connection_page)
+        self.local_mcp_panel = original_panel
+        layout.addWidget(self.local_mcp_panel, 1)
 
+        self.chatgpt_connection_page.setEnabled(enabled)
+        self.local_mcp_panel.setEnabled(enabled)
         self.automation_control_widget = wrapper
         self._refresh_chatgpt_saved_key_status()
         self._refresh_chatgpt_tunnel_controls()
-        # The Studio is created during application startup. Defer reconnect until
-        # the Qt event loop is active and every connection control is initialized.
+        # Reconnect only after the Qt event loop is active and controls are initialized.
         QTimer.singleShot(0, self._auto_connect_chatgpt_tunnel)
 
     def _set_automation_enabled(self, enabled: bool) -> None:
@@ -234,7 +262,8 @@ class AIStudioHost(QWidget):
                 stop_tunnel = getattr(self._controller, "_stop_mcp_tunnel", None)
                 if callable(stop_tunnel):
                     stop_tunnel()
-        self.automation_tabs.setEnabled(bool(enabled))
+        self.chatgpt_connection_page.setEnabled(bool(enabled))
+        self.local_mcp_panel.setEnabled(bool(enabled))
         self._refresh_chatgpt_tunnel_controls()
 
     def _persist_chatgpt_tunnel_settings(self) -> None:
