@@ -39,7 +39,7 @@ _EDITOR_ONLY_PROPERTIES = {
     "concat_native_media_id", "keyframes", "c_builder_generated", "role", "keywords",
     "match_score", "fit_mode", "fitMode", "scaleX", "scaleY", "background_color", "transition",
     "transition_duration", "style", "textStyle", "content", "transform", "blur",
-    "filter", "section_id", "ducked_for_supporting", "caption_animation", "anchor_seconds", "source_filename",
+    "filter", "opacity", "section_id", "ducked_for_supporting", "caption_animation", "anchor_seconds", "source_filename",
 }
 
 
@@ -683,6 +683,12 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
     ordered_clips = sorted(timeline.clips, key=lambda item: (item.order if hasattr(item, "order") else 0, item.start, item.clip_id))
     for clip in ordered_clips:
         properties = clip.properties if isinstance(clip.properties, dict) else {}
+        unknown = set(properties) - _NATIVE_CLIP_FIELDS - _EDITOR_ONLY_PROPERTIES
+        if unknown:
+            names = ", ".join(sorted(str(name) for name in unknown))
+            raise GPUCompatibilityError(
+                f"Clip {clip.clip_id} contains properties not mapped to the GPU renderer: {names}."
+            )
         native_clip = native_by_id.get(clip.clip_id)
         if native_clip is None:
             raise GPUCompatibilityError(f"Native Concat export omitted timeline clip {clip.clip_id}.")
