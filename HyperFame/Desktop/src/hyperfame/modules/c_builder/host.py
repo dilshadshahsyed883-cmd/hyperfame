@@ -130,10 +130,7 @@ class CBuilderHost(QWidget):
         # adapters, but expose only the JSON-first planner workflow.
         self.tabs.hide()
         self.json_workspace = self._build_json_workspace()
-        self.workspace_tabs = QTabWidget(self)
-        self.workspace_tabs.setDocumentMode(True)
-        self.workspace_tabs.addTab(self.json_workspace, "Timeline & Editing")
-        layout.addWidget(self.workspace_tabs, 1)
+        layout.addWidget(self.json_workspace, 1)
         if self.project_context is not None:
             self.project_context.projectChanged.connect(self._on_shared_project_changed)
             self.project_context.projectUpdated.connect(self._on_shared_project_updated)
@@ -2835,7 +2832,6 @@ class CBuilderHost(QWidget):
                 "The project has been saved; source media remains in its original folders."
             )
             self.readiness_status.setText("Applied successfully.")
-            self.workspace_tabs.setCurrentWidget(self.json_workspace)
             self._clear_preview_state()
         except (OSError, ValueError, TypeError) as exc:
             QMessageBox.warning(self, "Apply C Builder Plan", str(exc))
