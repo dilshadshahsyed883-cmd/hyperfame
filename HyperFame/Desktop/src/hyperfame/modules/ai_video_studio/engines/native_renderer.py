@@ -18,6 +18,7 @@ from typing import Any, Callable
 from hyperfame.core.keyframes import normalize_keyframes
 from hyperfame.core.project import load_project
 from hyperfame.core.timeline import TimelineDocument
+from .text_overlay import render_text_overlay
 
 
 def _tool(name: str) -> str:
@@ -289,6 +290,46 @@ def render_native_project(
             raise ValueError(f"Clip {clip.label or clip.clip_id} references missing asset {clip.asset_id}.")
         resolved[clip.clip_id] = _asset_path(root, asset)
 
+    # Text is rasterized to a transparent full-canvas layer with Qt. This gives
+    # native FFmpeg the same wrapped lines, rounded backing, font face and
+    # alignment as the editor without relying on optional FFmpeg drawtext features.
+    text_overlays: dict[str, Path] = {}
+    for clip in clips:
+        props = clip.properties if isinstance(clip.properties, dict) else {}
+        if clip.kind not in {"text", "overlay", "layer"} or not (
+            props.get("text") or props.get("content")
+        ):
+            continue
+        native_text = props.get("text")
+        style = dict(props.get("style", {})) if isinstance(props.get("style"), dict) else {}
+        if isinstance(native_text, dict):
+            style.update(native_text)
+        style.setdefault("fontFamily", style.get("font", "Sans"))
+        if "fontSizePx" not in style and "size" not in style and "fontSize" in style:
+            raw_size = _number(style.get("fontSize"), 48.0)
+            if 0 < raw_size <= 1:
+                style["fontSizePx"] = raw_size * height
+        if "fontSizePx" not in style and "size" not in style and "fontSize" not in style:
+            style["fontSizePx"] = 48
+        text_value = (
+            native_text.get("content", "") if isinstance(native_text, dict)
+            else native_text
+        ) or props.get("content") or clip.label
+        family = str(style.get("fontFamily") or style.get("font") or "Sans")
+        font_file = str(style.get("fontFile") or style.get("fontfile") or "")
+        resolved_font = Path(font_file) if font_file else _font_file_for_style(
+            root, assets, family,
+            max(100.0, min(900.0, _number(style.get("fontWeight"), 600.0))),
+            bool(style.get("italic", False)),
+        )
+        overlay_path = work / (
+            f"text_overlay_{re.sub(r'[^a-zA-Z0-9_-]', '_', clip.clip_id)}.png"
+        )
+        text_overlays[clip.clip_id] = render_text_overlay(
+            overlay_path, str(text_value), style, width, height,
+            font_file=resolved_font,
+        )
+
     background = _safe_color(
         settings.get("background_color") or settings.get("background"), "black"
     )
@@ -316,6 +357,18 @@ def render_native_project(
         track = tracks.get(clip.track_id)
         if has_audio and not (track and track.muted):
             audio_sources.append((next_input, clip, media_type == "video"))
+        next_input += 1
+
+    text_input_index: dict[str, int] = {}
+    for clip in clips:
+        overlay_path = text_overlays.get(clip.clip_id)
+        if overlay_path is None:
+            continue
+        inputs += [
+            "-loop", "1", "-framerate", f"{fps:g}",
+            "-t", f"{clip.duration:.6f}", "-i", str(overlay_path),
+        ]
+        text_input_index[clip.clip_id] = next_input
         next_input += 1
 
     graph: list[str] = [f"[0:v]format=rgba[base0]"]
@@ -365,105 +418,28 @@ def render_native_project(
         elif transition in {"push", "wipe"}:
             unsupported.append(f"{clip.label or clip.clip_id}: {transition} rendered as a cut")
 
-        if clip.kind in {"text", "overlay", "layer"} and (
-            props.get("text") or props.get("content")
-        ):
-            native_text = props.get("text")
-            legacy_style = props.get("style", {})
-            style = dict(legacy_style) if isinstance(legacy_style, dict) else {}
-            if isinstance(native_text, dict):
-                style.update(native_text)
-            style.setdefault("fontFamily", style.get("font", "Sans"))
-            if "fontSizePx" not in style and style.get("size") is not None:
-                style["fontSizePx"] = style["size"]
-            style.setdefault("outlineColor", style.get("outline"))
-            text_value = (
-                native_text.get("content", "") if isinstance(native_text, dict)
-                else native_text
-            ) or props.get("content") or clip.label
-            text_file = _write_text_file(work, clip.clip_id, str(text_value))
-            font_family = re.sub(
-                r"[^a-zA-Z0-9 _-]", "", str(style.get("fontFamily") or "Sans")
-            ).strip() or "Sans"
-            font_weight = max(100.0, min(900.0, _number(style.get("fontWeight"), 600.0)))
-            italic = bool(style.get("italic", False))
-            font_file = str(style.get("fontFile") or style.get("fontfile") or "")
-            resolved_font = Path(font_file) if font_file else _font_file_for_style(
-                root, assets, font_family, font_weight, italic
+        if clip.clip_id in text_input_index:
+            input_no = text_input_index[clip.clip_id]
+            text_chain = (
+                f"[{input_no}:v]trim=duration={clip.duration:.8f},"
+                f"setpts=PTS-STARTPTS+{start:.8f}/TB,"
+                f"scale=w='{width}*min(8,max(0.05,{sx}))':"
+                f"h='{height}*min(8,max(0.05,{sy}))':eval=frame,"
+                f"rotate=angle='{rotation}*PI/180':ow=rotw(iw):oh=roth(ih):c=none:eval=frame,"
+                "format=rgba,"
+                f"geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':"
+                f"a='alpha(X,Y)*max(0,min(1,{_ff_expr(alpha_opacity)}))'"
+                f"[vclip{index}]"
             )
-            font_option = (
-                f":fontfile='{_filter_path(resolved_font)}'"
-                if resolved_font and resolved_font.is_file()
-                else f":font='{font_family}'"
-            )
-            raw_font_size = style.get(
-                "fontSizePx", style.get("size", style.get("fontSize", props.get("fontSize", 48)))
-            )
-            font_size_value = _number(raw_font_size, 48.0)
-            if "fontSizePx" not in style and "size" not in style and 0 < font_size_value <= 1:
-                font_size_value *= height
-            fontsize = max(8, min(300, int(font_size_value)))
-            color = _safe_color(style.get("color", props.get("color")), "white")
-            outline = _safe_color(
-                style.get("strokeColor", style.get("outlineColor", style.get("outline"))), "black"
-            )
-            stroke_width = _number(style.get("strokeWidth", style.get("outlineWidth", 2.0)), 2.0)
-            if 0 < stroke_width <= 1:
-                stroke_width *= height
-            stroke_width = max(0, min(40, int(round(stroke_width))))
-            align = str(style.get("align") or style.get("textAlign") or "center").lower()
-            if align == "left":
-                x_expr = f"w*0.08+({px})*w"
-            elif align == "right":
-                x_expr = f"w-text_w-w*0.08+({px})*w"
-            else:
-                x_expr = f"(w-text_w)/2+({px})*w"
-            position = str(style.get("position") or props.get("position") or "center").lower()
-            if position == "top":
-                y_expr = f"H*0.12+({py})*h"
-            elif position == "bottom":
-                y_expr = f"H-text_h-H*0.10+({py})*h"
-            else:
-                y_expr = f"(h-text_h)/2+({py})*h"
-            style_opacity = max(0.0, min(1.0, _number(style.get("opacity"), 1.0)))
-            text_alpha = f"({opacity})*{style_opacity:.6f}"
-            tracking = _number(style.get("tracking"), 0.0)
-            if abs(tracking) <= 1.0:
-                tracking *= height
-            spacing = max(-100, min(200, int(round(tracking))))
-            line_height = max(0.5, min(3.0, _number(style.get("lineHeight"), 1.2)))
-            line_spacing = int(round((line_height - 1.0) * fontsize))
-            text_filter = (
-                f"drawtext=textfile='{_filter_path(text_file)}'{font_option}:"
-                f"fontcolor={color}:fontsize='{fontsize}*max(0.05,{sy})':"
-                f"borderw={stroke_width}:bordercolor={outline}:"
-                f"spacing={spacing}:line_spacing={line_spacing}:"
+            graph.append(text_chain)
+            x_expr = f"({width}-overlay_w)/2+({px})*overlay_w"
+            y_expr = f"({height}-overlay_h)/2+({py})*overlay_h"
+            graph.append(
+                f"[{base_label}][vclip{index}]overlay="
                 f"x='{x_expr}':y='{y_expr}':"
-                f"alpha='{_ff_expr(text_alpha)}':"
-                f"enable='between(t,{start:.8f},{end:.8f})'"
+                f"eof_action=pass:shortest=0:"
+                f"enable='between(t,{start:.8f},{end:.8f})'[base{index}]"
             )
-            if style.get("shadow"):
-                text_filter += ":shadowcolor=black@0.75:shadowx=2:shadowy=2"
-            background = str(style.get("background") or "").strip()
-            if background:
-                bg_opacity = max(0.0, min(1.0, _number(style.get("backgroundOpacity"), 0.75)))
-                pad_x = max(0.0, min(0.2, _number(style.get("backgroundPaddingX"), 0.0)))
-                pad_y = max(0.0, min(0.2, _number(style.get("backgroundPaddingY"), 0.0)))
-                box_padding = int(round(max(pad_x, pad_y) * height))
-                text_filter += (
-                    f":box=1:boxcolor={_safe_color(background)}@{bg_opacity:.4f}"
-                    f":boxborderw={box_padding}"
-                )
-                if _number(style.get("backgroundRadius"), 0.0) > 0:
-                    unsupported.append(
-                        f"{clip.label or clip.clip_id}: rounded text background corners are rendered square by native FFmpeg"
-                    )
-            if _number(style.get("maxWidth"), 0.0) > 0:
-                # drawtext preserves explicit line breaks; automatic wrapping is browser-preview only.
-                unsupported.append(
-                    f"{clip.label or clip.clip_id}: automatic text wrapping is not available in native FFmpeg"
-                )
-            graph.append(f"[{base_label}]{text_filter}[base{index}]")
             base_label = f"base{index}"
             continue
 
