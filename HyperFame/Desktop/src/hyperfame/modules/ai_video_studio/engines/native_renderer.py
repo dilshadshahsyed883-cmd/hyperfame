@@ -38,6 +38,34 @@ def _tool(name: str) -> str:
     raise RuntimeError(f"{name} was not found. Install FFmpeg and add it to PATH.")
 
 
+def _filter_complex_file_option(ffmpeg: str) -> str:
+    """Choose the filtergraph-from-file syntax supported by this FFmpeg build.
+
+    FFmpeg 8+ uses -/filter_complex. Older releases use the deprecated
+    -filter_complex_script spelling.
+    """
+    try:
+        version = subprocess.run(
+            [ffmpeg, "-hide_banner", "-version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            check=False,
+        )
+        match = re.search(
+            r"ffmpeg version\\s+(?:n)?(\\d+)\\.",
+            (version.stdout or "") + "\\n" + (version.stderr or ""),
+            re.IGNORECASE,
+        )
+        if match and int(match.group(1)) >= 8:
+            return "-/filter_complex"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "-filter_complex_script"
+
+
 def _asset_path(root: Path, asset: dict[str, Any]) -> Path:
     for key in ("path", "relative_path", "original_path"):
         raw = str(asset.get(key) or "").strip()
@@ -584,7 +612,7 @@ def render_native_project(
     graph_file.write_text(";\n".join(graph), encoding="utf-8")
     command = [
         ffmpeg, "-y", *inputs,
-        "-filter_complex_script", str(graph_file),
+        _filter_complex_file_option(ffmpeg), str(graph_file),
         "-map", "[vout]",
     ]
     if audio_labels:
