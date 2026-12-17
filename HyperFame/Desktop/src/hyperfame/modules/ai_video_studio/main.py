@@ -930,7 +930,11 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Pipeline failed", error)
 
     def make_timeline(self):
-        page, lay = self.page_shell("FFmpeg Export", "Render the active HyperFame project through the original AI Video Studio / FFmpeg workflow.")
+        # Keep the render controls compact; the Export Queue tab already identifies this workflow.
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(28, 25, 28, 28)
+        lay.setSpacing(18)
         p2, p2l = panel("Final video export")
         project_row = QHBoxLayout()
         self.render_project_path = QLineEdit()
