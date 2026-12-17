@@ -1,0 +1,169 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import hyperfame.integrations.gpu_worker.adapter as adapter
+from hyperfame.core.timeline import TimelineClip, TimelineDocument, TimelineTrack
+
+
+def _project(root: Path, clips, tracks, assets=None, metadata=None):
+    return {
+        "schema_version": 1,
+        "project_id": "gpu-compatibility-test",
+        "title": "GPU Compatibility Test",
+        "settings": {"width": 1920, "height": 1080, "fps": 30},
+        "assets": assets or [],
+        "timeline": TimelineDocument(
+            fps=30, tracks=tracks, clips=clips,
+            duration=max((clip.end for clip in clips), default=0.0),
+        ).to_dict(),
+        "metadata": metadata or {},
+    }
+
+
+def test_c_builder_visual_controls_map_to_native_gpu_contract(tmp_path):
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    (media_dir / "wide.png").write_bytes(b"test")
+    (media_dir / "portrait.png").write_bytes(b"test")
+
+    track = TimelineTrack(name="Visuals", kind="video", track_id="V1", order=0)
+    first = TimelineClip(
+        asset_id="wide", track_id="V1", start=0, duration=2,
+        kind="image", clip_id="visual-1",
+        properties={
+            "c_builder_generated": True, "role": "visual",
+            "fit_mode": "contain", "background_color": "#101820",
+            "opacity": 0.8, "transition": "cut",
+            "keywords": ["football"], "match_score": 0.8,
+        },
+    )
+    second = TimelineClip(
+        asset_id="portrait", track_id="V1", start=2, duration=2,
+        kind="image", clip_id="visual-2",
+        properties={
+            "c_builder_generated": True, "role": "visual",
+            "fit_mode": "cover", "background_color": "#101820",
+            "opacity": 0.65, "transition": "cross-fade",
+            "transition_duration": 0.4,
+        },
+    )
+    assets = [
+        {"asset_id": "wide", "path": "media/wide.png", "media_type": "image",
+         "width": 1920, "height": 1080},
+        {"asset_id": "portrait", "path": "media/portrait.png", "media_type": "image",
+         "width": 1080, "height": 1920},
+    ]
+    manifest = adapter.build_concat_manifest(
+        tmp_path, _project(tmp_path, [first, second], [track], assets)
+    )
+    by_id = {clip["id"]: clip for clip in manifest["clips"]}
+
+    assert by_id["visual-1"]["opacity"] == 0.8
+    assert by_id["visual-1"]["background"] == {"kind": "color", "color": "#101820"}
+    assert by_id["visual-1"]["canvasRole"] == "backdrop"
+    assert "crop" not in by_id["visual-1"]
+    assert by_id["visual-2"]["opacity"] == 0.65
+    assert by_id["visual-2"]["crop"]["top"] == by_id["visual-2"]["crop"]["bottom"]
+    assert by_id["visual-2"]["transitionIn"] == {
+        "id": "concat.cross-dissolve", "duration": 0.4
+    }
+
+
+def test_c_builder_caption_style_and_animation_keys_are_preserved(tmp_path, monkeypatch):
+    monkeypatch.setattr(adapter, "resolve_gpu_font_family", lambda family: "Inter")
+    track = TimelineTrack(name="Captions", kind="text", track_id="T1", order=0)
+    clip = TimelineClip(
+        asset_id="caption:1", track_id="T1", start=0, duration=3,
+        kind="text", clip_id="caption-1", label="Caption",
+        properties={
+            "c_builder_generated": True, "role": "caption",
+            "text": "A test caption",
+            "style": {
+                "font": "Arial", "size": 48, "fontWeight": 700,
+                "italic": True, "color": "#ffffff", "outline": "#000000",
+                "strokeWidth": 2, "shadow": True, "position": "bottom",
+                "background": "#112233", "backgroundOpacity": 0.5,
+                "backgroundPaddingX": 0.02, "backgroundPaddingY": 0.01,
+                "backgroundRadius": 0.01, "tracking": 0.0,
+                "lineHeight": 1.2, "opacity": 0.9, "maxWidth": 0.84,
+            },
+            "keyframes": [
+                {"property": "opacity", "at": 0.0, "value": 0.0, "interpolation": "ease-out"},
+                {"property": "opacity", "at": 0.2, "value": 1.0, "interpolation": "ease-out"},
+            ],
+        },
+    )
+    manifest = adapter.build_concat_manifest(
+        tmp_path, _project(tmp_path, [clip], [track])
+    )
+    native = manifest["clips"][0]
+
+    assert native["kind"] == "text"
+    assert native["text"]["content"] == "A test caption"
+    assert native["text"]["fontFamily"] == "Inter"
+    assert native["text"]["fontSize"] == 48 / 1080
+    assert native["text"]["fontWeight"] == 700
+    assert native["text"]["italic"] is True
+    assert native["text"]["strokeColor"] == "#000000"
+    assert native["text"]["strokeWidth"] == 2 / 1080
+    assert native["text"]["background"] == "#11223380"
+    assert native["offsetY"] == 0.35
+    assert [key["property"] for key in native["keys"]] == ["opacity", "opacity"]
+
+
+def test_imported_native_shape_layer_and_compound_metadata_are_not_flattened(tmp_path):
+    track = TimelineTrack(name="Overlay", kind="overlay", track_id="O1", order=0)
+    shape = TimelineClip(
+        asset_id="concat-native:shape-1", track_id="O1", start=0, duration=2,
+        kind="overlay", clip_id="shape-1",
+        properties={
+            "concat_native_kind": "shape",
+            "concat_native_clip": {
+                "id": "shape-1", "kind": "shape", "trackId": "O1",
+                "shape": {"kind": "square", "size": 0.4, "fill": "#ffffff"},
+                "mask": {"shape": "circle", "width": 0.5, "height": 0.5},
+                "blend": "screen",
+            },
+        },
+    )
+    native_document = {
+        "concat": "0.1.0", "version": 1, "name": "Original",
+        "video": {"width": 1920, "height": 1080, "rateNum": 30, "rateDen": 1},
+        "media": [], "tracks": [], "clips": [], "fonts": [],
+        "timelines": [{
+            "id": "TL1", "name": "Timeline 1",
+            "video": {"width": 1920, "height": 1080, "rateNum": 30, "rateDen": 1},
+            "tracks": [], "clips": [],
+            "concatCompoundStylesV1": {"group-1": {"opacity": 0.8}},
+            "concatCompoundGeometryV1": {"group-1": {"x": 0.1, "y": 0.2}},
+        }],
+        "activeTimelineId": "TL1",
+    }
+    project = _project(
+        tmp_path, [shape], [track],
+        metadata={"concat_bridge": {"document": native_document, "active_timeline_id": "TL1"}},
+    )
+    manifest = adapter.build_concat_manifest(tmp_path, project)
+
+    assert manifest["clips"][0]["kind"] == "shape"
+    assert manifest["clips"][0]["shape"]["kind"] == "square"
+    assert manifest["clips"][0]["mask"]["shape"] == "circle"
+    assert manifest["clips"][0]["blend"] == "screen"
+    assert manifest["timelines"][0]["concatCompoundStylesV1"]["group-1"]["opacity"] == 0.8
+    assert manifest["timelines"][0]["concatCompoundGeometryV1"]["group-1"]["x"] == 0.1
+
+
+def test_non_native_resolution_is_rejected_with_specific_compatibility_message(tmp_path):
+    project = {
+        "schema_version": 1,
+        "settings": {"width": 3840, "height": 2160, "fps": 30},
+        "assets": [],
+        "timeline": {"version": 1, "fps": 30, "duration": 0, "tracks": [], "clips": []},
+    }
+    try:
+        adapter.build_concat_manifest(tmp_path, project)
+    except adapter.GPUCompatibilityError as exc:
+        assert "1920x1080, 30 fps SDR" in str(exc)
+    else:
+        raise AssertionError("The fixed-resolution worker must reject unsupported project dimensions.")
