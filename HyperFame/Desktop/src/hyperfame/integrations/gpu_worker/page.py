@@ -91,14 +91,6 @@ class GPUWorkerPage(QWidget):
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(10)
 
-        heading = QLabel("Prepare GPU ZIP")
-        heading.setStyleSheet("font-size: 18px; font-weight: 700;")
-        layout.addWidget(heading)
-        layout.addWidget(QLabel(
-            "Create a ZIP in the original Scene Builder Concat format. "
-            "After preparation, upload the ZIP manually through your HyperFame website."
-        ))
-
         self.prepare_button = QPushButton("Prepare GPU ZIP")
         self.prepare_button.setMinimumHeight(38)
         layout.addWidget(self.prepare_button)
