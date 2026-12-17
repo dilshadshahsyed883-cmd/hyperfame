@@ -529,7 +529,7 @@ def render_native_project(
                 f"setpts=PTS-STARTPTS+{start:.8f}/TB,"
                 f"scale=w='{text_scale_x}':"
                 f"h='{text_scale_y}':eval=frame,"
-                f"rotate=angle='{rotation}*PI/180':ow=rotw(iw):oh=roth(ih):c=none:eval=frame,"
+                f"rotate=angle='{rotation}*PI/180':ow=rotw(iw):oh=roth(ih):c=none,"
                 "format=rgba,"
                 f"geq=r='{_ff_expr('r(X,Y)')}':g='{_ff_expr('g(X,Y)')}':"
                 f"b='{_ff_expr('b(X,Y)')}':a='{text_alpha}'"
@@ -573,7 +573,7 @@ def render_native_project(
         scale_h_expr = _ff_expr(f"{base_h}*min(8,max(0.05,{sy}))")
         chain += (
             f"scale=w='{scale_w_expr}':h='{scale_h_expr}':eval=frame,"
-            f"rotate=angle='{rotation}*PI/180':ow=rotw(iw):oh=roth(ih):c=none:eval=frame,"
+            f"rotate=angle='{rotation}*PI/180':ow=rotw(iw):oh=roth(ih):c=none,"
             "format=rgba,"
             f"geq=r='{_ff_expr('r(X,Y)')}':g='{_ff_expr('g(X,Y)')}':"
             f"b='{_ff_expr('b(X,Y)')}':a='{alpha_expr}'"
