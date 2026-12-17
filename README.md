@@ -8,23 +8,21 @@ A modular video-production platform organized into three products and a separate
 hyperfame/
 ├── HyperFame/
 │   ├── Desktop/       # Native PySide6 desktop application
-│   ├── HyperFame-Web/       # Independent FastAPI website
-│   └── GPU-Worker/    # Remote GPU Worker integration and deployment guide
+│   ├── HyperFame-Web/ # Independent FastAPI website
+│   └── GPU-Worker/    # HyperFame-owned CUDA/NVENC image and deployment
 │
 ├── Source/
-│   ├── AI-Video-Studio/  # Original imported source snapshot
-│   └── Scene-Builder/    # Pinned original source, including its GPU Worker
+│   └── AI-Video-Studio/  # Original imported source snapshot
 │
-├── .gitmodules
-├── .gitignore
+├── .github/workflows/ # CI and HyperFame GPU Worker image release
 └── README.md
 ```
 
-The optional official HyperFrames submodule is kept with Desktop at `HyperFame/Desktop/vendor/HyperFrames`. Original source code is kept under `Source/`; integrated product code lives under its corresponding HyperFame product folder.
+The optional official HyperFrames submodule is kept with Desktop at `HyperFame/Desktop/vendor/HyperFrames`. Integrated product code lives under its corresponding `HyperFame/` product folder. Original imported reference source is kept under `Source/`.
 
 ## 1. HyperFame Desktop
 
-The PySide6 desktop app, shared project/timeline core, AI Video Studio integration, C Builder, PowerShell MCP, HyperFrames adapter and GPU Worker client live in `HyperFame/Desktop/`.
+The PySide6 desktop app, shared project/timeline core, AI Video Studio integration, C Builder, PowerShell MCP, HyperFrames adapter and native GPU Worker client live in `HyperFame/Desktop/`.
 
 ### Install and launch on Windows
 
@@ -53,31 +51,24 @@ See [HyperFame-Web README](HyperFame/HyperFame-Web/README.md).
 
 ## 3. HyperFame GPU Worker
 
-The GPU Worker is a separately deployed remote service. Desktop contains the compatibility adapter, original-format ZIP packager bridge, authenticated client and UI. The original worker runtime and its CUDA/NVENC implementation remain in the pinned Scene Builder source under `Source/Scene-Builder/cloud_render/scenebuilder/`.
+The HyperFame-owned CUDA/NVENC image definition, container smoke checks, build and publish documentation live in `HyperFame/GPU-Worker/`. Its GitHub Actions release workflow is `.github/workflows/hyperfame-gpu-worker-image.yml`.
 
-See [GPU Worker guide](HyperFame/GPU-Worker/README.md).
+The release workflow checks out the selected upstream worker source into a temporary build-only subdirectory under `HyperFame/GPU-Worker/upstream/`. It builds and validates the image, then publishes it under the HyperFame GHCR package name. The upstream checkout is not committed into HyperFame and is not needed by the Desktop application.
+
+The Desktop-side project adapter, native ZIP packager, authenticated worker client and UI live in `HyperFame/Desktop/src/hyperfame/integrations/gpu_worker/`. Desktop dependencies remain independent of CUDA/NVENC runtime dependencies.
+
+See [HyperFame GPU Worker guide](HyperFame/GPU-Worker/README.md).
 
 ## Source archive
 
 - `Source/AI-Video-Studio/` retains the original AI Video Studio and PowerShell MCP source snapshot.
-- `Source/Scene-Builder/` is the original Scene Builder repository pinned as a Git submodule. It includes the original Concat packager and GPU Worker implementation.
-
-Initialize only the optional source required by the feature you intend to use:
-
-```powershell
-# Original Scene Builder packager for GPU ZIP preparation
-git submodule update --init Source/Scene-Builder
-
-# Official HyperFrames engine
-git submodule update --init HyperFame/Desktop/vendor/HyperFrames
-```
-
-Neither submodule is needed for the base desktop application to launch.
+- `HyperFame/GPU-Worker/` owns the HyperFame GPU image build, release and deployment integration. Upstream renderer code is staged only during image builds; it is not treated as the HyperFame product directory.
 
 ## Documentation and status
 
 - [Desktop documentation index](HyperFame/Desktop/docs/README.md)
 - [Desktop implementation status](HyperFame/Desktop/docs/development/IMPLEMENTATION_STATUS.md)
 - [Migration plan](HyperFame/Desktop/docs/migration/MIGRATION_PLAN.md)
+- [GPU Worker build and deployment](HyperFame/GPU-Worker/README.md)
 
 The documented implementation status distinguishes committed source from features not yet ported. Do not assume a feature is complete merely because its source directory exists.
