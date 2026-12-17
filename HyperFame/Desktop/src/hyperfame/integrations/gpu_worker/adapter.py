@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from copy import deepcopy
 from pathlib import Path
 import tempfile
@@ -38,7 +39,7 @@ _EDITOR_ONLY_PROPERTIES = {
     "concat_native_media_id", "keyframes", "c_builder_generated", "role", "keywords",
     "match_score", "fit_mode", "fitMode", "background_color", "transition",
     "transition_duration", "style", "textStyle", "content", "transform", "blur",
-    "filter", "section_id", "ducked_for_supporting", "creative_asset_id",
+    "filter", "section_id", "ducked_for_supporting", "caption_animation",
 }
 
 
@@ -713,7 +714,7 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
         if ident not in media_by_id:
             continue
         media_item = media_by_id[ident]
-        raw_path = asset.get("relative_path") or asset.get("path") or media_item.get("path")
+        raw_path = asset.get("path") or asset.get("relative_path") or media_item.get("path")
         resolved = _asset_path(root, raw_path, ident)
         media_item["path"] = str(resolved)
         media_item["kind"] = str(asset.get("media_type") or media_item.get("kind") or "")
