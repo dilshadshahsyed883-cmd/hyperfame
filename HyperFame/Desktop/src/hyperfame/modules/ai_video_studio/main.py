@@ -1000,8 +1000,10 @@ class MainWindow(QMainWindow):
         self.render_status.setText(stage)
         done, total = event.get("done"), event.get("total")
         if isinstance(done, (int, float)) and isinstance(total, (int, float)) and total > 0:
-            self.render_progress.setRange(0, 100)
-            self.render_progress.setValue(max(0, min(100, int(done * 100 / total))))
+            percent = max(0.0, min(100.0, float(done) * 100.0 / float(total)))
+            self.render_progress.setRange(0, 1000)
+            self.render_progress.setValue(max(0, min(1000, int(round(percent * 10)))))
+            self.render_progress.setFormat(f"{percent:.1f}%")
         fps = event.get("fps")
         speed = event.get("speed") or "—"
         frame = event.get("frame")
@@ -1018,7 +1020,7 @@ class MainWindow(QMainWindow):
         frame_text = f"  ·  Frame {int(frame):,}" if isinstance(frame, (int, float)) else ""
         self.render_metrics.setText(
             f"FPS {fps_text}  ·  Speed {speed}  ·  Elapsed {clock(elapsed)}  ·  "
-            f"Remaining {clock(remaining)}{frame_text}"
+            f"Remaining {clock(remaining) if remaining is not None else 'Estimating…'}{frame_text}"
         )
 
     def on_render_finished(self, result):
