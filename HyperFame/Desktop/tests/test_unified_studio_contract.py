@@ -37,7 +37,8 @@ def test_c_builder_uses_json_first_planner_without_exposing_legacy_editor_tabs()
     source = (SOURCE / "modules" / "c_builder" / "host.py").read_text(encoding="utf-8")
     assert 'self.tabs.hide()' in source
     assert 'self.json_workspace = self._build_json_workspace()' in source
-    assert 'QLabel("Timeline JSON")' in source
+    assert 'QLabel("Timeline JSON")' not in source
+    assert 'QLabel("No timeline loaded.")' in source
     assert 'QPushButton("Import Timeline JSON")' in source
     assert "Motion & Keyframes" in source
     assert "Timeline Editing" not in source
