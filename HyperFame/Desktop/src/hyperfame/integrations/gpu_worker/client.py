@@ -76,6 +76,18 @@ class GPUWorkerClient:
         if not health.get("ok"):
             raise GPUWorkerError(f"GPU worker is not ready: {health}")
         capabilities = self._request("GET", "/api/capabilities")
+        render_contract = capabilities.get("render_contract") or {}
+        render_modes = capabilities.get("render_modes") or []
+        if (
+            render_contract.get("id") != "concat-cuda-hybrid-v1"
+            or type(render_contract.get("version")) is not int
+            or render_contract["version"] < 2
+            or "cuda-hybrid-v1" not in render_modes
+        ):
+            raise GPUWorkerError(
+                "The connected worker is not compatible with HyperFame's Scene Builder "
+                "CUDA hybrid contract. Update the worker image before rendering."
+            )
         diagnostics = self._request("GET", "/api/diagnostics/gpu")
         hardware = self._request("GET", "/api/metrics/hardware")
         concurrency = self._request("GET", "/api/config/concurrency")
@@ -114,12 +126,21 @@ class GPUWorkerClient:
         render_mode: str = "cuda-hybrid-v1",
         progress: Callable[[int, str], None] | None = None,
     ) -> dict[str, Any]:
-        """Resume verified chunks using the worker's original upload routes."""
+        """Preflight and resume verified chunks using the Scene Builder worker API."""
+        if render_mode != "cuda-hybrid-v1":
+            raise GPUWorkerError(
+                "HyperFame GPU bundles require the cuda-hybrid-v1 render mode."
+            )
         path = Path(bundle_path).expanduser().resolve(strict=True)
         size = path.stat().st_size
         if not size:
             raise GPUWorkerError("GPU ZIP is empty.")
         digest = self._file_sha256(path)
+        # Match Scene Builder's desktop flow: validate the exact bundled
+        # native Concat manifest on the GPU worker before uploading any media.
+        from .bundle import read_bundle_manifest
+
+        self.validate_manifest(read_bundle_manifest(path))
         quoted = urllib.parse.quote(job_id, safe="")
         try:
             status = self._request(
