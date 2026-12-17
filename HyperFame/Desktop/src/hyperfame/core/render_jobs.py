@@ -31,6 +31,11 @@ class RenderJob:
     output_path: str = ""
     error: str = ""
     external_id: str = ""
+    fps: float | None = None
+    speed: str = ""
+    frame: int | None = None
+    elapsed_seconds: float | None = None
+    remaining_seconds: float | None = None
     created_at: str = ""
     updated_at: str = ""
 
@@ -72,6 +77,11 @@ class RenderJobStore(QObject):
                     output_path=str(row.get("output_path", "")),
                     error=str(row.get("error", "")),
                     external_id=str(row.get("external_id", "")),
+                    fps=row.get("fps"),
+                    speed=str(row.get("speed", "")),
+                    frame=row.get("frame"),
+                    elapsed_seconds=row.get("elapsed_seconds"),
+                    remaining_seconds=row.get("remaining_seconds"),
                     created_at=str(row.get("created_at", "")),
                     updated_at=str(row.get("updated_at", "")),
                 )
@@ -126,7 +136,10 @@ class RenderJobStore(QObject):
         job = self._jobs.get(str(job_id))
         if job is None:
             raise KeyError(f"Unknown render job: {job_id}")
-        allowed = {"status", "progress", "message", "output_path", "error", "external_id"}
+        allowed = {
+            "status", "progress", "message", "output_path", "error", "external_id",
+            "fps", "speed", "frame", "elapsed_seconds", "remaining_seconds",
+        }
         unknown = set(changes) - allowed
         if unknown:
             raise ValueError(f"Unsupported render job fields: {', '.join(sorted(unknown))}")
@@ -137,6 +150,13 @@ class RenderJobStore(QObject):
             if value < 0 or value > 100:
                 raise ValueError("Render job progress must be between 0 and 100.")
             changes["progress"] = value
+        for key in ("fps", "elapsed_seconds", "remaining_seconds"):
+            if key in changes and changes[key] is not None:
+                changes[key] = max(0.0, float(changes[key]))
+        if "frame" in changes and changes["frame"] is not None:
+            changes["frame"] = max(0, int(changes["frame"]))
+        if "speed" in changes:
+            changes["speed"] = str(changes["speed"] or "")
         for key, value in changes.items():
             setattr(job, key, value)
         job.updated_at = _timestamp()
@@ -149,6 +169,16 @@ class RenderJobStore(QObject):
 
     def all(self) -> list[RenderJob]:
         return sorted(self._jobs.values(), key=lambda item: item.created_at, reverse=True)
+
+    def clear_finished(self) -> int:
+        finished = {"completed", "failed", "cancelled"}
+        removed = [key for key, job in self._jobs.items() if job.status in finished]
+        for key in removed:
+            self._jobs.pop(key, None)
+        if removed:
+            self._persist_history()
+            self.jobsChanged.emit()
+        return len(removed)
 
     def to_dicts(self) -> list[dict[str, Any]]:
         return [job.to_dict() for job in self.all()]
