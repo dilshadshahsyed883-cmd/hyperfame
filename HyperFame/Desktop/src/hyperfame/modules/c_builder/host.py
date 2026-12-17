@@ -1063,7 +1063,15 @@ class CBuilderHost(QWidget):
         form = QFormLayout()
         self.font_family = QComboBox()
         self.font_family.setEditable(True)
-        self.font_family.addItems(["Arial", "Aptos", "Calibri", "Georgia", "Montserrat"])
+        try:
+            from hyperfame.modules.creative_assets.catalog import build_catalogue
+            from hyperfame.modules.creative_assets.service import list_user_fonts
+            font_catalogue = build_catalogue()
+            families = [item["family"] for item in font_catalogue.get("fonts", [])]
+            families.extend(item["family"] for item in list_user_fonts())
+            self.font_family.addItems(list(dict.fromkeys(families)))
+        except Exception:
+            self.font_family.addItems(["Arial", "Aptos", "Calibri", "Georgia", "Montserrat"])
         self.font_size = QSpinBox()
         self.font_size.setRange(8, 240)
         self.font_size.setValue(48)
@@ -2848,7 +2856,7 @@ class CBuilderHost(QWidget):
                 "The project has been saved; source media remains in its original folders."
             )
             self.readiness_status.setText("Applied successfully.")
-            self.tabs.setCurrentWidget(self.timeline_tab)
+            self.workspace_tabs.setCurrentWidget(self.json_workspace)
             self._clear_preview_state()
         except (OSError, ValueError, TypeError) as exc:
             QMessageBox.warning(self, "Apply C Builder Plan", str(exc))
@@ -2878,6 +2886,9 @@ class CBuilderHost(QWidget):
             return
         try:
             preferences = self._preferences()
+            self._ensure_caption_font_installed(preferences.caption_font)
+            if self.project_context is not None:
+                self.project = self.project_context.document
             timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
             style = {
                 "font": preferences.caption_font,
@@ -2944,6 +2955,29 @@ class CBuilderHost(QWidget):
             self.plan_status.setText("C Builder style settings saved to project composition metadata.")
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Typography & Scenes", str(exc))
+
+    def _ensure_caption_font_installed(self, family: str) -> None:
+        """Copy a selected bundled or user font into the active project once."""
+        if self.project_context is None or not family:
+            return
+        creative = self.project.get("metadata", {}).get("creative_assets", {}) if self.project else {}
+        installed = creative.get("fonts", {}) if isinstance(creative, dict) else {}
+        if isinstance(installed, dict) and family in installed:
+            return
+        from hyperfame.modules.creative_assets.catalog import build_catalogue
+        from hyperfame.modules.creative_assets.service import (
+            add_font_to_project, add_user_font_to_project, list_user_fonts,
+        )
+        catalogue = build_catalogue()
+        bundled = {item["family"] for item in catalogue.get("fonts", [])}
+        if family in bundled:
+            add_font_to_project(self.project_context, family)
+            return
+        user_font = next(
+            (item for item in list_user_fonts() if item.get("family") == family), None
+        )
+        if user_font is not None:
+            add_user_font_to_project(self.project_context, user_font["id"])
 
     @staticmethod
     def _apply_caption_animation(properties: dict, duration: float, animation: str) -> None:
