@@ -10,6 +10,7 @@ import json
 import math
 from copy import deepcopy
 from pathlib import Path
+import tempfile
 from typing import Any
 
 from hyperfame.core.keyframes import normalize_keyframes
@@ -23,16 +24,21 @@ class GPUCompatibilityError(ValueError):
 
 
 _NATIVE_CLIP_FIELDS = {
-    "background", "blend", "canvasViewportV1", "crop", "fadeIn", "fadeOut",
-    "filters", "flipH", "flipV", "generatedMotionV1", "keys", "mask", "muted",
-    "offsetX", "offsetY", "preservePitch", "rotation", "scale", "shape",
-    "speedCurve", "stretchX", "stretchY", "text", "transitionIn", "videoEffects",
+    "audioStream", "background", "blend", "canvasOwner", "canvasRole",
+    "canvasViewportV1", "captionPresetHidden", "captionWords", "crop", "fadeIn",
+    "fadeOut", "filters", "flipH", "flipV", "generatedMotionV1", "gpuCaptionSource",
+    "keys", "mask", "muted", "offsetX", "offsetY", "preservePitch", "rotation",
+    "scale", "shape", "speedCurve", "stretchX", "stretchY", "text", "transitionIn",
+    "videoEffects",
 }
 _EDITOR_ONLY_PROPERTIES = {
     "generated_by", "cue_index", "creative_asset_id", "license", "overlay",
     "creative_color_grading", "caption_cue", "caption_preset_id",
     "caption_source_clip_id", "concat_native_clip", "concat_native_kind",
-    "concat_native_media_id", "keyframes",
+    "concat_native_media_id", "keyframes", "c_builder_generated", "role", "keywords",
+    "match_score", "fit_mode", "fitMode", "background_color", "transition",
+    "transition_duration", "style", "textStyle", "content", "transform", "blur",
+    "filter", "section_id", "ducked_for_supporting", "creative_asset_id",
 }
 
 
@@ -246,8 +252,299 @@ def _asset_path(root: Path, value: Any, asset_id: str) -> Path:
     return resolved
 
 
+
+_GPU_TEXT_STYLE_FIELDS = {
+    "content", "fontFamily", "fontSize", "fontWeight", "italic", "color",
+    "opacity", "strokeWidth", "strokeColor", "shadow", "align",
+    "background", "backgroundRadius", "backgroundPaddingX",
+    "backgroundPaddingY", "karaoke", "karaokeColor", "karaokeBackground",
+    "karaokeWords", "maxWidth", "maxHeight", "lineHeight", "wordSpacing",
+    "maxLines", "decoration", "backdrop", "backgroundFit", "tracking",
+}
+
+
+def _native_clip_kind(clip, properties: dict[str, Any], assets: dict[str, dict[str, Any]]) -> str:
+    """Recover the real Concat kind hidden by HyperFame's renderer-neutral overlay kind."""
+    if clip.kind == "overlay":
+        retained = properties.get("concat_native_kind")
+        if retained in {"layer", "shape"}:
+            return retained
+        if properties.get("text") is not None or properties.get("content"):
+            return "text"
+        if properties.get("shape") is not None:
+            return "shape"
+        asset = assets.get(clip.asset_id, {})
+        media_type = str(asset.get("media_type") or "").casefold()
+        if media_type in {"video", "image", "audio"}:
+            return media_type
+        if properties.get("videoEffects"):
+            return "layer"
+        raise GPUCompatibilityError(
+            f"Overlay clip {clip.clip_id} has no retained native kind, text, shape or media asset."
+        )
+    if clip.kind == "layer" and (properties.get("text") is not None or properties.get("content")):
+        return "text"
+    return clip.kind
+
+
+def _map_text_style(
+    clip_id: str,
+    properties: dict[str, Any],
+    native_clip: dict[str, Any],
+    canvas_height: int,
+) -> None:
+    """Translate Desktop/C Builder typography into the worker's shared text contract."""
+    raw_text = properties.get("text", native_clip.get("text"))
+    if isinstance(raw_text, str):
+        style: dict[str, Any] = {"content": raw_text}
+    elif isinstance(raw_text, dict):
+        style = deepcopy(raw_text)
+    elif isinstance(properties.get("content"), str):
+        style = {"content": properties["content"]}
+    else:
+        raise GPUCompatibilityError(f"Text clip {clip_id} has no text content.")
+
+    legacy = properties.get("textStyle")
+    if not isinstance(legacy, dict):
+        legacy = properties.get("style")
+    if isinstance(legacy, dict):
+        aliases = {
+            "font": "fontFamily",
+            "outline": "strokeColor",
+            "outlineColor": "strokeColor",
+            "outlineWidth": "strokeWidth",
+        }
+        for key, value in legacy.items():
+            if key == "position":
+                position = str(value).strip().casefold()
+                if position not in {"top", "center", "bottom"}:
+                    raise GPUCompatibilityError(
+                        f"Text clip {clip_id} uses unsupported caption position '{value}'."
+                    )
+                native_clip.setdefault(
+                    "offsetY", {"top": -0.35, "center": 0.0, "bottom": 0.35}[position]
+                )
+                continue
+            if key == "size":
+                try:
+                    size = float(value)
+                except (TypeError, ValueError) as exc:
+                    raise GPUCompatibilityError(f"Text clip {clip_id} has invalid font size.") from exc
+                style["fontSize"] = size / canvas_height if size > 1 else size
+                continue
+            if key == "fontSizePx":
+                try:
+                    style["fontSize"] = float(value) / canvas_height
+                except (TypeError, ValueError) as exc:
+                    raise GPUCompatibilityError(f"Text clip {clip_id} has invalid pixel font size.") from exc
+                continue
+            if key == "backgroundOpacity":
+                background = style.get("background")
+                try:
+                    opacity = max(0.0, min(1.0, float(value)))
+                except (TypeError, ValueError) as exc:
+                    raise GPUCompatibilityError(f"Text clip {clip_id} has invalid background opacity.") from exc
+                if isinstance(background, str) and len(background) == 7 and background.startswith("#"):
+                    style["background"] = background + f"{round(opacity * 255):02x}"
+                continue
+            target = aliases.get(key, key)
+            if target == "fontSize" and isinstance(value, (int, float)) and value > 1:
+                value = float(value) / canvas_height
+            if target == "strokeWidth" and isinstance(value, (int, float)) and value > 0.2:
+                value = float(value) / canvas_height
+            style[target] = deepcopy(value)
+
+    if not isinstance(style.get("content"), str):
+        raise GPUCompatibilityError(f"Text clip {clip_id} has invalid text content.")
+    style.setdefault("fontFamily", "Hanken Grotesk")
+    style.setdefault("fontSize", 0.05)
+    style.setdefault("fontWeight", 600)
+    style.setdefault("italic", False)
+    style.setdefault("color", "#ffffff")
+    style.setdefault("opacity", 1.0)
+    style.setdefault("align", "center")
+    unsupported = set(style) - _GPU_TEXT_STYLE_FIELDS
+    if unsupported:
+        names = ", ".join(sorted(str(name) for name in unsupported))
+        raise GPUCompatibilityError(
+            f"Text clip {clip_id} uses typography properties not supported by the GPU renderer: {names}."
+        )
+    font_family = style.get("fontFamily")
+    if not isinstance(font_family, str) or not font_family.strip():
+        raise GPUCompatibilityError(f"Text clip {clip_id} has an invalid font family.")
+    try:
+        resolved_family = resolve_gpu_font_family(font_family)
+    except AssetSourceUnavailable as exc:
+        raise GPUCompatibilityError(str(exc)) from exc
+    if resolved_family is None:
+        raise GPUCompatibilityError(
+            f"Font '{font_family}' on text clip {clip_id} is not in the pinned GPU font set. "
+            "Bundle a supported font or choose a portable family; silent substitution is disabled."
+        )
+    style["fontFamily"] = resolved_family
+    try:
+        font_size = float(style["fontSize"])
+        font_weight = float(style["fontWeight"])
+        stroke_width = float(style.get("strokeWidth", 0))
+    except (TypeError, ValueError) as exc:
+        raise GPUCompatibilityError(f"Text clip {clip_id} has invalid font metrics.") from exc
+    if not math.isfinite(font_size) or not 0.005 <= font_size <= 0.5:
+        raise GPUCompatibilityError(f"Text clip {clip_id} font size is outside GPU bounds.")
+    if not math.isfinite(font_weight) or not 100 <= font_weight <= 900:
+        raise GPUCompatibilityError(f"Text clip {clip_id} font weight is outside GPU bounds.")
+    if not math.isfinite(stroke_width) or not 0 <= stroke_width <= 32 / canvas_height:
+        raise GPUCompatibilityError(f"Text clip {clip_id} outline width is outside GPU bounds.")
+    native_clip["text"] = style
+
+
+def _map_desktop_visual_properties(
+    clip,
+    properties: dict[str, Any],
+    native_clip: dict[str, Any],
+    native_kind: str,
+    asset: dict[str, Any] | None,
+    canvas_width: int,
+    canvas_height: int,
+    previous_visual: Any = None,
+) -> None:
+    """Map renderer-neutral Desktop controls to equivalent native Concat fields."""
+    if "opacity" in properties:
+        try:
+            native_clip["opacity"] = float(properties["opacity"])
+        except (TypeError, ValueError) as exc:
+            raise GPUCompatibilityError(f"Clip {clip.clip_id} has invalid opacity.") from exc
+
+    transform = properties.get("transform")
+    if transform is not None:
+        if not isinstance(transform, dict):
+            raise GPUCompatibilityError(f"Clip {clip.clip_id} transform must be an object.")
+        for source, target in (
+            ("x", "offsetX"), ("y", "offsetY"), ("rotation", "rotation"),
+            ("scale", "scale"), ("scaleX", "stretchX"), ("scaleY", "stretchY"),
+        ):
+            if source in transform:
+                native_clip.setdefault(target, deepcopy(transform[source]))
+
+    if "blur" in properties:
+        try:
+            blur = float(properties["blur"])
+        except (TypeError, ValueError) as exc:
+            raise GPUCompatibilityError(f"Clip {clip.clip_id} has invalid blur strength.") from exc
+        if not math.isfinite(blur) or not 0 <= blur <= 50:
+            raise GPUCompatibilityError(f"Clip {clip.clip_id} blur must be between 0 and 50.")
+        if blur > 0:
+            if native_kind not in {"image", "video", "layer"}:
+                raise GPUCompatibilityError(f"GPU blur is unsupported on {native_kind} clips.")
+            effects = native_clip.get("videoEffects") or []
+            if not isinstance(effects, list):
+                raise GPUCompatibilityError(f"Clip {clip.clip_id} has invalid video effects.")
+            if not any(
+                isinstance(effect, dict) and effect.get("id") == "concat.gaussian-blur"
+                for effect in effects
+            ):
+                effects = list(effects)
+                effects.append({
+                    "id": "concat.gaussian-blur",
+                    "enabled": True,
+                    "params": {"radius": max(1, min(50, round(blur)))},
+                })
+            native_clip["videoEffects"] = effects
+
+    raw_filter = properties.get("filter")
+    if isinstance(raw_filter, str) and raw_filter.strip():
+        raise GPUCompatibilityError(
+            f"Clip {clip.clip_id} uses a raw FFmpeg filter string. Select a native GPU effect instead; "
+            "raw filtergraphs are not portable to the CUDA renderer."
+        )
+
+    if native_kind in {"image", "video"} and asset:
+        fit_mode = properties.get("fit_mode", properties.get("fitMode"))
+        if fit_mode is not None:
+            mode = str(fit_mode).strip().casefold()
+            if mode not in {"contain", "cover", "stretch"}:
+                raise GPUCompatibilityError(f"Clip {clip.clip_id} uses unsupported fit mode '{fit_mode}'.")
+            if mode != "contain":
+                try:
+                    source_width = int(asset.get("width") or 0)
+                    source_height = int(asset.get("height") or 0)
+                except (TypeError, ValueError):
+                    source_width = source_height = 0
+                if source_width < 1 or source_height < 1:
+                    raise GPUCompatibilityError(
+                        f"Clip {clip.clip_id} needs probed media dimensions to preserve '{mode}' fit mode."
+                    )
+                source_aspect = source_width / source_height
+                canvas_aspect = canvas_width / canvas_height
+                if mode == "cover":
+                    if source_aspect > canvas_aspect:
+                        visible = canvas_aspect / source_aspect
+                        crop = {"left": (1 - visible) / 2, "top": 0.0,
+                                "right": (1 - visible) / 2, "bottom": 0.0}
+                    else:
+                        visible = source_aspect / canvas_aspect
+                        crop = {"left": 0.0, "top": (1 - visible) / 2,
+                                "right": 0.0, "bottom": (1 - visible) / 2}
+                    native_clip["crop"] = crop
+                else:
+                    if source_aspect > canvas_aspect:
+                        native_clip["stretchY"] = source_aspect / canvas_aspect
+                    else:
+                        native_clip["stretchX"] = canvas_aspect / source_aspect
+
+    background_color = properties.get("background_color")
+    if background_color:
+        if native_kind not in {"image", "video"}:
+            raise GPUCompatibilityError(
+                f"Clip {clip.clip_id} Canvas background is unsupported on {native_kind} clips."
+            )
+        color = str(background_color).strip()
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+            raise GPUCompatibilityError(
+                f"Clip {clip.clip_id} background color must be #RRGGBB."
+            )
+        native_clip["background"] = {"kind": "color", "color": color}
+        native_clip["canvasRole"] = "backdrop"
+
+    transition = properties.get("transition")
+    if transition is not None and str(transition).strip().casefold() not in {"", "cut", "none"}:
+        mode = str(transition).strip().casefold()
+        transition_ids = {
+            "cross-fade": "concat.cross-dissolve",
+            "fade-black": "concat.fade-black",
+            "push": "concat.push",
+            "wipe": "concat.linear-wipe",
+        }
+        if mode not in transition_ids:
+            raise GPUCompatibilityError(
+                f"Clip {clip.clip_id} uses unsupported transition '{transition}'."
+            )
+        if native_kind not in {"image", "video"}:
+            raise GPUCompatibilityError(
+                f"Transition '{mode}' is supported only between image/video clips."
+            )
+        if previous_visual is not None:
+            previous, previous_kind = previous_visual
+            if (
+                previous_kind in {"image", "video"}
+                and previous.track_id == clip.track_id
+                and abs(previous.end - clip.start) < 0.5 / 30.0
+            ):
+                try:
+                    duration = float(properties.get("transition_duration", 0.35))
+                except (TypeError, ValueError) as exc:
+                    raise GPUCompatibilityError(f"Clip {clip.clip_id} has invalid transition duration.") from exc
+                if not math.isfinite(duration) or duration <= 0:
+                    raise GPUCompatibilityError(f"Clip {clip.clip_id} transition duration must be positive.")
+                spec = {"id": transition_ids[mode], "duration": duration}
+                if mode == "push":
+                    spec["params"] = {"direction": 0}
+                elif mode == "wipe":
+                    spec["params"] = {"direction": 0, "softness": 20}
+                native_clip["transitionIn"] = spec
+
+
 def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> dict[str, Any]:
-    """Build a native Concat manifest without mutating the HyperFame project."""
+    """Export the complete native Concat document, then add only lossless Desktop mappings."""
     root = Path(project_root).expanduser().resolve(strict=True)
     if not isinstance(project, dict):
         raise GPUCompatibilityError("HyperFame project must be a JSON object.")
@@ -260,23 +557,20 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
     width = settings.get("width")
     height = settings.get("height")
     fps = settings.get("fps", 30.0)
-    if (type(width) is not int or type(height) is not int
-            or width != 1920 or height != 1080
-            or type(fps) not in (int, float) or not math.isfinite(fps)
-            or not math.isclose(float(fps), 30.0, abs_tol=1e-9)):
+    if (
+        type(width) is not int or type(height) is not int
+        or width != 1920 or height != 1080
+        or type(fps) not in (int, float) or not math.isfinite(fps)
+        or not math.isclose(float(fps), 30.0, abs_tol=1e-9)
+    ):
         raise GPUCompatibilityError(
-            "The original GPU worker accepts only 1920x1080, 30 fps, SDR projects."
+            "The CUDA worker currently accepts 1920x1080, 30 fps SDR projects only. "
+            "Change the project output settings before preparing a GPU bundle."
         )
 
     raw_timeline = project.get("timeline", {})
     if not isinstance(raw_timeline, dict):
         raise GPUCompatibilityError("HyperFame timeline must be an object.")
-    unsupported_timeline_fields = set(raw_timeline) - {"version", "fps", "duration", "tracks", "clips"}
-    if unsupported_timeline_fields:
-        names = ", ".join(sorted(str(name) for name in unsupported_timeline_fields))
-        raise GPUCompatibilityError(
-            f"Timeline contains fields not mapped to the Concat worker: {names}."
-        )
     try:
         timeline = TimelineDocument.from_dict(raw_timeline)
     except (TimelineError, TypeError, ValueError) as exc:
@@ -290,14 +584,11 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
     last_clip_end = max(clip.end for clip in timeline.clips)
     if timeline.duration > last_clip_end + (1.0 / timeline.fps):
         raise GPUCompatibilityError(
-            "The declared timeline has trailing blank duration that the current Concat adapter cannot represent."
+            "The declared timeline has trailing blank duration that the current GPU worker cannot render."
         )
 
-    raw_assets = project.get("assets")
-    if not isinstance(raw_assets, list):
-        raise GPUCompatibilityError("Project assets must be a list.")
     assets: dict[str, dict[str, Any]] = {}
-    for item in raw_assets:
+    for item in project.get("assets", []):
         if not isinstance(item, dict):
             raise GPUCompatibilityError("Invalid project asset record.")
         ident = item.get("asset_id")
@@ -305,191 +596,134 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
             raise GPUCompatibilityError("Project contains a missing or duplicate asset ID.")
         assets[ident] = item
 
-    tracks = []
-    track_ids = set()
-    for track in sorted(timeline.tracks, key=lambda item: item.order):
-        if track.track_id in track_ids:
-            raise GPUCompatibilityError(f"Duplicate track ID: {track.track_id}")
-        track_ids.add(track.track_id)
-        tracks.append({
-            "id": track.track_id,
-            "name": track.name,
-            "kind": track.kind,
-            "visible": bool(track.visible),
-            "muted": bool(track.muted),
-        })
+    # Reuse the C Builder's loss-aware export so imported Concat compounds,
+    # shapes, native effects, keyframe payloads, timeline metadata and inactive
+    # snapshots survive into the GPU package instead of being flattened away.
+    from hyperfame.modules.c_builder.concat_bridge import export_concat_document
 
-    media: list[dict[str, Any]] = []
-    media_ids: set[str] = set()
-    clips: list[dict[str, Any]] = []
-    look_ids: set[str] | None = None
-    for clip in timeline.clips:
-        if clip.kind not in {"video", "image", "audio", "text", "layer"}:
-            raise GPUCompatibilityError(
-                f"Clip {clip.clip_id} uses unsupported HyperFame kind '{clip.kind}'. "
-                "Only native media, text and effect-layer clips are supported."
-            )
-        if clip.track_id not in track_ids:
-            raise GPUCompatibilityError(f"Clip {clip.clip_id} references an unknown track.")
-        properties = clip.properties or {}
-        if not isinstance(properties, dict):
-            raise GPUCompatibilityError(f"Clip {clip.clip_id} properties must be an object.")
-        unknown = set(properties) - _NATIVE_CLIP_FIELDS - _EDITOR_ONLY_PROPERTIES
-        if unknown:
-            names = ", ".join(sorted(str(name) for name in unknown))
-            raise GPUCompatibilityError(
-                f"Clip {clip.clip_id} contains properties not mapped to the Concat worker: {names}."
-            )
+    with tempfile.TemporaryDirectory(prefix="hyperfame-gpu-native-") as temporary:
+        native_path = Path(temporary) / "concat.json"
+        try:
+            export_concat_document(project, native_path)
+            document = json.loads(native_path.read_text(encoding="utf-8"))
+        except (OSError, TypeError, ValueError, KeyError) as exc:
+            raise GPUCompatibilityError(f"Unable to export the native Concat render contract: {exc}") from exc
 
-        native_original = properties.get("concat_native_clip")
-        if native_original is not None and not isinstance(native_original, dict):
-            raise GPUCompatibilityError(f"Clip {clip.clip_id} has invalid retained native Concat data.")
-        effects = properties.get("videoEffects", [])
-        if not effects and isinstance(native_original, dict):
-            effects = native_original.get("videoEffects", [])
-        if not isinstance(effects, list):
-            raise GPUCompatibilityError(f"Clip {clip.clip_id} videoEffects must be a list.")
-        clip_look_ids = {
-            str(effect.get("id")) for effect in effects
-            if isinstance(effect, dict) and str(effect.get("id", "")).startswith("concat.look.")
-        }
-        if clip_look_ids:
-            if clip.kind != "layer":
-                raise GPUCompatibilityError(
-                    f"Filter looks on clip {clip.clip_id} must use a native layer clip, not individual media."
-                )
-            if look_ids is None:
-                try:
-                    look_ids = {item["id"] for item in build_catalogue()["color_looks"]}
-                except AssetSourceUnavailable as exc:
-                    raise GPUCompatibilityError(str(exc)) from exc
-            unknown_looks = clip_look_ids - look_ids
-            if unknown_looks:
-                raise GPUCompatibilityError(
-                    f"Clip {clip.clip_id} uses unknown filter look IDs: {', '.join(sorted(unknown_looks))}."
-                )
-        if clip.kind == "layer" and not clip_look_ids:
-            raise GPUCompatibilityError(
-                f"Layer clip {clip.clip_id} must contain at least one supported concat.look effect."
-            )
-        if clip.kind == "layer":
-            track = next((item for item in timeline.tracks if item.track_id == clip.track_id), None)
-            if track is None or track.kind != "video":
-                raise GPUCompatibilityError(f"Filter look layer {clip.clip_id} must be on a video track.")
-        path = None
-        if clip.kind == "text":
-            if clip.track_id and next(
-                (item for item in timeline.tracks if item.track_id == clip.track_id), None
-            ).kind != "text":
-                raise GPUCompatibilityError(f"Text clip {clip.clip_id} must be on a text track.")
-            native_text = deepcopy(properties.get("text") or (native_original.get("text") if isinstance(native_original, dict) else None))
-            if isinstance(native_text, str):
-                native_text = {"content": native_text, "fontFamily": "Hanken Grotesk", "fontSize": 0.05}
-            if not isinstance(native_text, dict) or not isinstance(native_text.get("content"), str):
-                raise GPUCompatibilityError(f"Text clip {clip.clip_id} has no native TextStyle content.")
-            font_family = native_text.get("fontFamily", "Hanken Grotesk")
-            if not isinstance(font_family, str) or not font_family.strip():
-                raise GPUCompatibilityError(f"Text clip {clip.clip_id} has an invalid font family.")
-            try:
-                resolved_family = resolve_gpu_font_family(font_family)
-            except AssetSourceUnavailable as exc:
-                raise GPUCompatibilityError(str(exc)) from exc
-            if resolved_family is None:
-                raise GPUCompatibilityError(
-                    f"Font '{font_family}' on text clip {clip.clip_id} is not in the pinned GPU font set. "
-                    "Install a supported bundled font or choose a portable family; silent substitution is disabled."
-                )
-            native_text["fontFamily"] = resolved_family
-            try:
-                font_size = float(native_text.get("fontSize", 0.05))
-                font_weight = float(native_text.get("fontWeight", 600))
-            except (TypeError, ValueError):
-                raise GPUCompatibilityError(f"Text clip {clip.clip_id} has invalid font metrics.")
-            if not math.isfinite(font_size) or not 0.005 <= font_size <= 1.0:
-                raise GPUCompatibilityError(f"Text clip {clip.clip_id} font size is outside native bounds.")
-            if not math.isfinite(font_weight) or not 100 <= font_weight <= 900:
-                raise GPUCompatibilityError(f"Text clip {clip.clip_id} font weight is outside native bounds.")
-        elif clip.kind != "layer":
+    if not isinstance(document, dict) or document.get("version") != 1:
+        raise GPUCompatibilityError("The native Concat export produced an unsupported document.")
+    timelines = document.get("timelines")
+    if not isinstance(timelines, list) or not timelines:
+        raise GPUCompatibilityError("The native Concat export has no timeline.")
+    active_id = document.get("activeTimelineId")
+    active_index = next(
+        (index for index, item in enumerate(timelines)
+         if isinstance(item, dict) and item.get("id") == active_id),
+        None,
+    )
+    if active_index is None or not isinstance(timelines[active_index], dict):
+        raise GPUCompatibilityError("The native Concat export has no active timeline.")
+    active = deepcopy(timelines[active_index])
+    if active.get("video") != document.get("video"):
+        raise GPUCompatibilityError("The active timeline and project video settings do not match.")
+    native_clips = active.get("clips")
+    native_tracks = active.get("tracks")
+    if not isinstance(native_clips, list) or not isinstance(native_tracks, list):
+        raise GPUCompatibilityError("The native Concat timeline has invalid tracks or clips.")
+
+    native_by_id = {
+        str(item.get("id")): item for item in native_clips
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    }
+    previous_by_track: dict[str, tuple[Any, str]] = {}
+    ordered_clips = sorted(timeline.clips, key=lambda item: (item.order if hasattr(item, "order") else 0, item.start, item.clip_id))
+    for clip in ordered_clips:
+        properties = clip.properties if isinstance(clip.properties, dict) else {}
+        native_clip = native_by_id.get(clip.clip_id)
+        if native_clip is None:
+            raise GPUCompatibilityError(f"Native Concat export omitted timeline clip {clip.clip_id}.")
+        native_kind = _native_clip_kind(clip, properties, assets)
+        if native_kind not in {"video", "image", "audio", "text", "layer", "shape"}:
+            raise GPUCompatibilityError(f"Clip {clip.clip_id} uses unsupported GPU kind '{native_kind}'.")
+        native_clip["kind"] = native_kind
+        native_clip["trackId"] = clip.track_id
+        native_clip["start"] = float(clip.start)
+        native_clip["duration"] = float(clip.duration)
+        native_clip["sourceStart"] = float(clip.source_in)
+        native_clip["speed"] = float(clip.playback_rate)
+        native_clip["volume"] = float(clip.volume)
+        native_clip["opacity"] = float(properties.get("opacity", clip.opacity))
+        native_clip.setdefault("preservePitch", True)
+
+        if native_kind in {"text", "layer", "shape"}:
+            native_clip["mediaId"] = ""
+        else:
             asset = assets.get(clip.asset_id)
             if asset is None:
                 raise GPUCompatibilityError(
                     f"Clip {clip.clip_id} references missing asset {clip.asset_id}."
                 )
-            media_type = asset.get("media_type")
-            if media_type != clip.kind:
+            media_type = str(asset.get("media_type") or "").casefold()
+            if media_type != native_kind:
                 raise GPUCompatibilityError(
-                    f"Clip {clip.clip_id} is {clip.kind}, but asset {clip.asset_id} is {media_type}."
+                    f"Clip {clip.clip_id} is {native_kind}, but asset {clip.asset_id} is {media_type}."
                 )
-            path = _asset_path(root, asset.get("relative_path") or asset.get("path"), clip.asset_id)
-            if clip.kind == "image" and path.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
-                raise GPUCompatibilityError(
-                    f"Image {path.name} is not JPEG or PNG; the worker does not accept this still-image format."
-                )
-            if clip.asset_id not in media_ids:
-                media_ids.add(clip.asset_id)
-                media_item = {
-                    "id": clip.asset_id,
-                    "kind": clip.kind,
-                    "path": str(path),
-                }
-                if asset.get("duration") is not None:
-                    media_item["duration"] = asset["duration"]
-                if asset.get("has_audio") is not None:
-                    media_item["hasAudio"] = bool(asset["has_audio"])
-                if asset.get("has_video") is not None:
-                    media_item["hasVideo"] = bool(asset["has_video"])
-                media.append(media_item)
+            native_clip["mediaId"] = clip.asset_id
 
-        converted = {
-            "id": clip.clip_id,
-            "kind": clip.kind,
-            "trackId": clip.track_id,
-            "start": float(clip.start),
-            "duration": float(clip.duration),
-            "sourceStart": float(clip.source_in),
-            "speed": float(clip.playback_rate),
-            "volume": float(clip.volume),
-            "opacity": float(clip.opacity),
-            "preservePitch": True,
-            "fadeIn": 0.0,
-            "fadeOut": 0.0,
-            "offsetX": 0.0,
-            "offsetY": 0.0,
-            "rotation": 0.0,
-            "scale": 1.0,
-            "filters": [],
-            "videoEffects": [],
-        }
-        if clip.kind not in {"text", "layer"}:
-            converted["mediaId"] = clip.asset_id
-        if isinstance(native_original, dict):
-            for key in _NATIVE_CLIP_FIELDS:
-                if key in native_original:
-                    converted[key] = deepcopy(native_original[key])
+        native_original = properties.get("concat_native_clip")
+        if native_original is not None and not isinstance(native_original, dict):
+            raise GPUCompatibilityError(f"Clip {clip.clip_id} has invalid retained native Concat data.")
         for key in _NATIVE_CLIP_FIELDS:
             if key in properties:
-                converted[key] = deepcopy(properties[key])
-        mapped_keys = _concat_clip_keys(clip.clip_id, properties, float(clip.duration), float(clip.start))
-        if mapped_keys is not None and (mapped_keys or "keys" not in converted):
-            converted["keys"] = mapped_keys
-        if clip.kind == "text" and "text" not in converted:
-            converted["text"] = deepcopy(native_text)
-        clips.append(converted)
+                native_clip[key] = deepcopy(properties[key])
 
-    manifest = {
-        "version": 1,
-        "video": {
-            "width": 1920,
-            "height": 1080,
-            "rateNum": 30,
-            "rateDen": 1,
-            "colorSpace": "sdr",
-        },
-        "media": media,
-        "tracks": tracks,
-        "clips": clips,
-        "background": {"kind": "none"},
+        mapped_keys = _concat_clip_keys(
+            clip.clip_id, properties, float(clip.duration), float(clip.start)
+        )
+        if mapped_keys is not None and (mapped_keys or "keys" not in native_clip):
+            native_clip["keys"] = mapped_keys
+
+        if native_kind == "text":
+            _map_text_style(clip.clip_id, properties, native_clip, height)
+
+        asset = assets.get(clip.asset_id)
+        previous = previous_by_track.get(clip.track_id)
+        _map_desktop_visual_properties(
+            clip, properties, native_clip, native_kind, asset, width, height, previous
+        )
+        if native_kind in {"image", "video"}:
+            previous_by_track[clip.track_id] = (clip, native_kind)
+
+    active["clips"] = [native_by_id[clip.clip_id] for clip in timeline.clips]
+    timelines = list(timelines)
+    timelines[active_index] = active
+    document["timelines"] = timelines
+    document["activeTimelineId"] = active_id
+    document["video"] = deepcopy(active["video"])
+    document["tracks"] = deepcopy(active["tracks"])
+    document["clips"] = deepcopy(active["clips"])
+
+    media = document.get("media")
+    if not isinstance(media, list):
+        raise GPUCompatibilityError("Native Concat media table is invalid.")
+    media_by_id = {
+        str(item.get("id")): item for item in media
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
     }
+    for ident, asset in assets.items():
+        if ident not in media_by_id:
+            continue
+        media_item = media_by_id[ident]
+        raw_path = asset.get("relative_path") or asset.get("path") or media_item.get("path")
+        resolved = _asset_path(root, raw_path, ident)
+        media_item["path"] = str(resolved)
+        media_item["kind"] = str(asset.get("media_type") or media_item.get("kind") or "")
+        if asset.get("duration") is not None:
+            media_item["duration"] = asset["duration"]
+        if asset.get("has_audio") is not None:
+            media_item["hasAudio"] = bool(asset["has_audio"])
+        if asset.get("has_video") is not None:
+            media_item["hasVideo"] = bool(asset["has_video"])
+
     metadata = project.get("metadata", {})
     creative = metadata.get("creative_assets", {}) if isinstance(metadata, dict) else {}
     if not isinstance(creative, dict):
@@ -512,14 +746,14 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
                     f"Caption preset font '{saved_style['fontFamily']}' is not portable to the GPU worker."
                 )
             saved_style["fontFamily"] = resolved_family
-        manifest["captionPreset"] = caption_settings
+        document["captionPreset"] = caption_settings
     if caption_request is not None:
         if not isinstance(caption_request, dict) or caption_request.get("version") != 1:
             raise GPUCompatibilityError("Invalid GPU caption request.")
         source_id = caption_request.get("sourceClipId")
         source = next((item for item in timeline.clips if item.clip_id == source_id), None)
         if source is None or source.kind not in {"audio", "video"}:
-            raise GPUCompatibilityError("GPU caption request must reference an existing audio/video source clip.")
+            raise GPUCompatibilityError("GPU captions must reference an existing audio/video source clip.")
         if caption_request.get("wordTimestamps") is not True or caption_request.get("model") != "small":
             raise GPUCompatibilityError("GPU captions require the supported small model and word timestamps.")
         try:
@@ -550,19 +784,22 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
             raise GPUCompatibilityError("Caption preset settings and GPU request IDs do not match.")
         word_group = caption_request.get("wordGroup")
         if word_group is not None:
-            if (not isinstance(word_group, dict) or type(word_group.get("min")) is not int
-                    or type(word_group.get("max")) is not int
-                    or not 1 <= word_group["min"] <= word_group["max"] <= 20):
+            if (
+                not isinstance(word_group, dict)
+                or type(word_group.get("min")) is not int
+                or type(word_group.get("max")) is not int
+                or not 1 <= word_group["min"] <= word_group["max"] <= 20
+            ):
                 raise GPUCompatibilityError("GPU caption word grouping is outside supported bounds.")
-        manifest["gpuCaptionRequest"] = deepcopy(caption_request)
+        document["gpuCaptionRequest"] = deepcopy(caption_request)
 
     try:
-        manifest = attach_render_projection(manifest, creative, root)
+        document = attach_render_projection(document, creative, root)
     except ValueError as exc:
         raise GPUCompatibilityError(str(exc)) from exc
 
     try:
-        json.dumps(manifest, ensure_ascii=False, allow_nan=False)
+        json.dumps(document, ensure_ascii=False, allow_nan=False)
     except (TypeError, ValueError) as exc:
         raise GPUCompatibilityError(f"Project contains non-serializable render properties: {exc}") from exc
-    return manifest
+    return document
