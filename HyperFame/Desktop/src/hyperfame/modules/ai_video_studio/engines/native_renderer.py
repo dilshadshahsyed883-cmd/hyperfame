@@ -554,8 +554,6 @@ def render_native_project(
         source_in = 0.0 if is_still else max(0.0, float(clip.source_in))
         effective_rate = 1.0 if is_still else max(0.1, min(8.0, float(clip.playback_rate)))
         source_duration = float(clip.duration) if is_still else float(clip.duration) * effective_rate
-        scale_w_expr = _ff_expr(f"{base_w}*min(8,max(0.05,{sx}))")
-        scale_h_expr = _ff_expr(f"{base_h}*min(8,max(0.05,{sy}))")
         alpha_expr = _ff_expr(f"alpha(X,Y)*max(0,min(1,{alpha_opacity}))")
         chain = (
             f"[{input_no}:v]trim=start={source_in:.8f}:duration={source_duration:.8f},"
@@ -571,6 +569,8 @@ def render_native_project(
         else:
             base_w = f"if(gte(iw/ih,{ratio}),{height}*iw/ih,{width})"
             base_h = f"if(gte(iw/ih,{ratio}),{height},{width}*ih/iw)"
+        scale_w_expr = _ff_expr(f"{base_w}*min(8,max(0.05,{sx}))")
+        scale_h_expr = _ff_expr(f"{base_h}*min(8,max(0.05,{sy}))")
         chain += (
             f"scale=w='{scale_w_expr}':h='{scale_h_expr}':eval=frame,"
             f"rotate=angle='{rotation}*PI/180':ow=rotw(iw):oh=roth(ih):c=none:eval=frame,"
@@ -593,7 +593,7 @@ def render_native_project(
             f"[{base_label}][vclip{index}]overlay="
             f"x='{x_expr}':y='{y_expr}':"
             f"eof_action=pass:shortest=0:"
-            f"enable='between(t,{start:.8f},{end:.8f})'[base{index}]"
+            f"enable='{enable_expr}'[base{index}]"
         )
         base_label = f"base{index}"
 
