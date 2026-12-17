@@ -133,15 +133,6 @@ class CBuilderHost(QWidget):
         self.workspace_tabs = QTabWidget(self)
         self.workspace_tabs.setDocumentMode(True)
         self.workspace_tabs.addTab(self.json_workspace, "Timeline & Editing")
-        self.creative_assets_panel = None
-        if self.project_context is not None:
-            # Reuse the full source-backed font, title, caption and preset system
-            # inside C Builder rather than exposing disconnected placeholder controls.
-            from hyperfame.modules.creative_assets.panel import CreativeAssetsPanel
-            self.creative_assets_panel = CreativeAssetsPanel(
-                self.settings, self.project_context, parent=self
-            )
-            self.workspace_tabs.addTab(self.creative_assets_panel, "Typography & Creative Assets")
         layout.addWidget(self.workspace_tabs, 1)
         if self.project_context is not None:
             self.project_context.projectChanged.connect(self._on_shared_project_changed)
@@ -1188,8 +1179,7 @@ class CBuilderHost(QWidget):
         apply_button.clicked.connect(self._apply_style)
         layout.addWidget(apply_button)
         note = QLabel(
-            "Typography styles are saved on native text clips and shared with the browser preview and native FFmpeg renderer. "
-            "Use the Typography & Creative Assets tab for bundled fonts, custom fonts, title presets, caption presets and SRT tools."
+            "Typography styles are saved on native text clips and shared with the browser preview and native FFmpeg renderer."
         )
         note.setWordWrap(True)
         layout.addWidget(note)
