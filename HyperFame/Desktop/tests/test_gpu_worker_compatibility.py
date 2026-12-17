@@ -82,7 +82,7 @@ def test_c_builder_caption_style_and_animation_keys_are_preserved(tmp_path, monk
             "c_builder_generated": True, "role": "caption",
             "text": "A test caption",
             "style": {
-                "font": "Arial", "size": 48, "fontWeight": 700,
+                "font": "Arial", "size": 48, "fontWeight": 700, "align": "left",
                 "italic": True, "color": "#ffffff", "outline": "#000000",
                 "strokeWidth": 2, "shadow": True, "position": "bottom",
                 "background": "#112233", "backgroundOpacity": 0.5,
@@ -106,6 +106,7 @@ def test_c_builder_caption_style_and_animation_keys_are_preserved(tmp_path, monk
     assert native["text"]["fontFamily"] == "Inter"
     assert native["text"]["fontSize"] == 48 / 1080
     assert native["text"]["fontWeight"] == 700
+    assert native["text"]["align"] == "left"
     assert native["text"]["italic"] is True
     assert native["text"]["strokeColor"] == "#000000"
     assert native["text"]["strokeWidth"] == 2 / 1080
