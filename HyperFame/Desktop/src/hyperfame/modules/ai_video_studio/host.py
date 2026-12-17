@@ -10,8 +10,8 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QTimer
 from PySide6.QtWidgets import (
-    QCheckBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-    QPushButton, QTabWidget, QVBoxLayout, QWidget,
+    QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+    QPushButton, QSizePolicy, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from hyperfame.core.settings import SettingsStore, application_data_dir
@@ -99,25 +99,20 @@ class AIStudioHost(QWidget):
             self.automation_control_widget = QWidget(self)
 
     def _build_automation_controls(self, original_panel: QWidget) -> None:
-        """Present ChatGPT connectivity and local MCP management in one streamlined view."""
+        """Build a compact, card-based automation settings page."""
         wrapper = QWidget(self)
         layout = QVBoxLayout(wrapper)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(10)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(12)
 
         enabled = bool(self.settings.get("automation_control.enabled", False))
-        self.automation_enabled = QCheckBox("Enable PowerShell MCP automation controls")
+        enable_row = QHBoxLayout()
+        self.automation_enabled = QCheckBox("Enable PowerShell MCP automation")
         self.automation_enabled.setChecked(enabled)
         self.automation_enabled.toggled.connect(self._set_automation_enabled)
-        layout.addWidget(self.automation_enabled)
-
-        permissions = QLabel(
-            "Tool approval: prompt before tool calls. File changes require confirmation; "
-            "autonomous workflows remain allowlisted."
-        )
-        permissions.setWordWrap(True)
-        permissions.setStyleSheet("color: #929bb1; padding: 4px 2px;")
-        layout.addWidget(permissions)
+        enable_row.addWidget(self.automation_enabled)
+        enable_row.addStretch(1)
+        layout.addLayout(enable_row)
 
         from .services.chatgpt_tunnel import read_saved_profile
 
@@ -146,14 +141,23 @@ class AIStudioHost(QWidget):
             self.settings.set("automation_control.tunnel_id", saved_id)
             self.settings.set("automation_control.profile_initialized", True)
 
-        self.chatgpt_connection_page = QWidget(wrapper)
+        # ChatGPT connection card.
+        self.chatgpt_connection_page = QFrame(wrapper)
+        self.chatgpt_connection_page.setObjectName("Panel")
         connection_layout = QVBoxLayout(self.chatgpt_connection_page)
-        connection_layout.setContentsMargins(14, 14, 14, 14)
-        connection_layout.setSpacing(10)
-        connection_layout.addWidget(QLabel("ChatGPT connection"))
-        connection_layout.addWidget(QLabel(
+        connection_layout.setContentsMargins(16, 14, 16, 14)
+        connection_layout.setSpacing(9)
+
+        connection_title = QLabel("ChatGPT connection")
+        connection_title.setObjectName("SectionTitle")
+        connection_layout.addWidget(connection_title)
+
+        connection_description = QLabel(
             "Connect ChatGPT to HyperFame's local MCP tools through the authenticated tunnel."
-        ))
+        )
+        connection_description.setObjectName("Muted")
+        connection_description.setWordWrap(True)
+        connection_layout.addWidget(connection_description)
 
         settings_toggle = QPushButton("Edit connection settings")
         settings_toggle.setObjectName("GhostButton")
@@ -161,7 +165,7 @@ class AIStudioHost(QWidget):
 
         settings_container = QWidget(self.chatgpt_connection_page)
         settings_layout = QVBoxLayout(settings_container)
-        settings_layout.setContentsMargins(0, 4, 0, 4)
+        settings_layout.setContentsMargins(0, 4, 0, 2)
         settings_layout.setSpacing(8)
 
         path_row = QHBoxLayout()
@@ -185,13 +189,15 @@ class AIStudioHost(QWidget):
         key_row.addWidget(QLabel("Runtime API key"))
         self.chatgpt_tunnel_key_input = QLineEdit()
         self.chatgpt_tunnel_key_input.setEchoMode(QLineEdit.Password)
-        self.chatgpt_tunnel_key_input.setPlaceholderText("Enter only when adding or replacing the saved key")
+        self.chatgpt_tunnel_key_input.setPlaceholderText(
+            "Enter only when adding or replacing the saved key"
+        )
         key_row.addWidget(self.chatgpt_tunnel_key_input, 1)
         settings_layout.addLayout(key_row)
 
         self.chatgpt_saved_key_label = QLabel()
-        self.chatgpt_saved_key_label.setWordWrap(True)
         self.chatgpt_saved_key_label.setObjectName("Muted")
+        self.chatgpt_saved_key_label.setWordWrap(True)
         settings_layout.addWidget(self.chatgpt_saved_key_label)
 
         saved_key_available = bool(
@@ -231,9 +237,17 @@ class AIStudioHost(QWidget):
         self.chatgpt_tunnel_status_label = QLabel("Disconnected")
         self.chatgpt_tunnel_status_label.setObjectName("Muted")
         connection_layout.addWidget(self.chatgpt_tunnel_status_label)
-        connection_layout.addWidget(QLabel(
-            "Saved tunnel credentials are protected by Windows Credential Manager."
-        ))
+
+        security_note = QLabel(
+            "Tool calls require approval. File changes require confirmation. "
+            "Credentials are protected by Windows Credential Manager."
+        )
+        security_note.setObjectName("Muted")
+        security_note.setWordWrap(True)
+        security_note.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
+        )
+        connection_layout.addWidget(security_note)
 
         self.chatgpt_tunnel_path_input.editingFinished.connect(
             self._persist_chatgpt_tunnel_settings
@@ -243,15 +257,21 @@ class AIStudioHost(QWidget):
         )
 
         layout.addWidget(self.chatgpt_connection_page)
+
+        # The original local MCP page is embedded below the connection card.
+        # Keep it at its natural content height instead of stretching it vertically.
         self.local_mcp_panel = original_panel
-        layout.addWidget(self.local_mcp_panel, 1)
+        self.local_mcp_panel.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum
+        )
+        layout.addWidget(self.local_mcp_panel)
+        layout.addStretch(1)
 
         self.chatgpt_connection_page.setEnabled(enabled)
         self.local_mcp_panel.setEnabled(enabled)
         self.automation_control_widget = wrapper
         self._refresh_chatgpt_saved_key_status()
         self._refresh_chatgpt_tunnel_controls()
-        # Reconnect only after the Qt event loop is active and controls are initialized.
         QTimer.singleShot(0, self._auto_connect_chatgpt_tunnel)
 
     def _set_automation_enabled(self, enabled: bool) -> None:
