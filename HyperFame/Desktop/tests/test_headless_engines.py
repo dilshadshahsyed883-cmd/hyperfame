@@ -160,7 +160,7 @@ def test_narration_import_read_export_preserves_cue_timing(tmp_path):
     assert exported["overwroteExisting"] is False
 
 
-def test_hyperframes_composition_is_mounted_and_css_js_are_referenced(tmp_path):
+def test_hyperframes_composition_is_mounted_with_inline_css_and_stable_ids(tmp_path):
     root = tmp_path / "hf-project"
     create_project(root, "HyperFrames Test")
     index = root / ".hyperfame" / "hyperframes" / "index.html"
@@ -176,9 +176,12 @@ def test_hyperframes_composition_is_mounted_and_css_js_are_referenced(tmp_path):
     result = compose(str(root), "unit-test", html, css=".x{color:red}", javascript="window.testReady=true")
     assert result["success"] is True
     composition = Path(result["composition"]).read_text(encoding="utf-8")
-    assert "unit-test.css" in composition
+    assert "<style>\\n.x{color:red}" in composition
+    assert "unit-test.css" not in composition
     assert "unit-test.js" in composition
+    assert 'id="unit-test-scene-01"' in composition
     mounted = index.read_text(encoding="utf-8")
+    assert 'id="composition-unit-test"' in mounted
     assert 'data-composition-src="compositions/unit-test.html"' in mounted
 
 
