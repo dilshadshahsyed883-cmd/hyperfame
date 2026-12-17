@@ -254,8 +254,10 @@ def _frames(
         return []
 
 def _ff_expr(value: str) -> str:
-    """Escape expression commas for use inside a quoted FFmpeg filter option."""
-    return value.replace(",", r"\,")
+    """Escape FFmpeg expression commas once for filtergraph option parsing."""
+    # Commas separate filters unless escaped; keep this idempotent because
+    # keyframe expressions may already contain escaped commas.
+    return re.sub(r"(?<!\\),", r"\,", value)
 
 
 def _key_expression(
@@ -517,25 +519,31 @@ def render_native_project(
             if isinstance(text_native, dict):
                 text_style.update(text_native)
             text_style_opacity = max(0.0, min(1.0, _number(text_style.get("opacity"), 1.0)))
+            text_scale_x = _ff_expr(f"{width}*min(8,max(0.05,{sx}))")
+            text_scale_y = _ff_expr(f"{height}*min(8,max(0.05,{sy}))")
+            text_alpha = _ff_expr(
+                f"alpha(X,Y)*max(0,min(1,{alpha_opacity}))*{text_style_opacity:.6f}"
+            )
             text_chain = (
                 f"[{input_no}:v]trim=duration={clip.duration:.8f},"
                 f"setpts=PTS-STARTPTS+{start:.8f}/TB,"
-                f"scale=w='{width}*min(8,max(0.05,{sx}))':"
-                f"h='{height}*min(8,max(0.05,{sy}))':eval=frame,"
+                f"scale=w='{text_scale_x}':"
+                f"h='{text_scale_y}':eval=frame,"
                 f"rotate=angle='{rotation}*PI/180':ow=rotw(iw):oh=roth(ih):c=none:eval=frame,"
                 "format=rgba,"
-                f"geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':"
-                f"a='alpha(X,Y)*max(0,min(1,{_ff_expr(alpha_opacity)}))*{text_style_opacity:.6f}'"
+                f"geq=r='{_ff_expr('r(X,Y)')}':g='{_ff_expr('g(X,Y)')}':"
+                f"b='{_ff_expr('b(X,Y)')}':a='{text_alpha}'"
                 f"[vclip{index}]"
             )
             graph.append(text_chain)
             x_expr = f"({width}-overlay_w)/2+({px})*overlay_w"
             y_expr = f"({height}-overlay_h)/2+({py})*overlay_h"
+            enable_expr = _ff_expr(f"between(t,{start:.8f},{end:.8f})")
             graph.append(
                 f"[{base_label}][vclip{index}]overlay="
                 f"x='{x_expr}':y='{y_expr}':"
                 f"eof_action=pass:shortest=0:"
-                f"enable='between(t,{start:.8f},{end:.8f})'[base{index}]"
+                f"enable='{enable_expr}'[base{index}]"
             )
             base_label = f"base{index}"
             continue
@@ -546,6 +554,9 @@ def render_native_project(
         source_in = 0.0 if is_still else max(0.0, float(clip.source_in))
         effective_rate = 1.0 if is_still else max(0.1, min(8.0, float(clip.playback_rate)))
         source_duration = float(clip.duration) if is_still else float(clip.duration) * effective_rate
+        scale_w_expr = _ff_expr(f"{base_w}*min(8,max(0.05,{sx}))")
+        scale_h_expr = _ff_expr(f"{base_h}*min(8,max(0.05,{sy}))")
+        alpha_expr = _ff_expr(f"alpha(X,Y)*max(0,min(1,{alpha_opacity}))")
         chain = (
             f"[{input_no}:v]trim=start={source_in:.8f}:duration={source_duration:.8f},"
             f"setpts=(PTS-STARTPTS)/{effective_rate:.8f}+{start:.8f}/TB,"
@@ -561,10 +572,11 @@ def render_native_project(
             base_w = f"if(gte(iw/ih,{ratio}),{height}*iw/ih,{width})"
             base_h = f"if(gte(iw/ih,{ratio}),{height},{width}*ih/iw)"
         chain += (
-            f"scale=w='{base_w}*min(8,max(0.05,{sx}))':h='{base_h}*min(8,max(0.05,{sy}))':eval=frame,"
+            f"scale=w='{scale_w_expr}':h='{scale_h_expr}':eval=frame,"
             f"rotate=angle='{rotation}*PI/180':ow=rotw(iw):oh=roth(ih):c=none:eval=frame,"
             "format=rgba,"
-            f"geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*max(0,min(1,{_ff_expr(alpha_opacity)}))"
+            f"geq=r='{_ff_expr('r(X,Y)')}':g='{_ff_expr('g(X,Y)')}':"
+            f"b='{_ff_expr('b(X,Y)')}':a='{alpha_expr}'"
         )
         blur = max(0.0, min(50.0, _number(props.get("blur", 0))))
         if blur:
@@ -576,6 +588,7 @@ def render_native_project(
         graph.append(chain)
         x_expr = f"({width}-overlay_w)/2+({px})*overlay_w"
         y_expr = f"({height}-overlay_h)/2+({py})*overlay_h"
+        enable_expr = _ff_expr(f"between(t,{start:.8f},{end:.8f})")
         graph.append(
             f"[{base_label}][vclip{index}]overlay="
             f"x='{x_expr}':y='{y_expr}':"
@@ -598,7 +611,7 @@ def render_native_project(
         graph.append(
             f"[{input_no}:a]atrim=start={float(clip.source_in):.8f}:duration={source_duration:.8f},"
             f"asetpts=(PTS-STARTPTS)/{effective_rate:.8f}+{float(clip.start):.8f}/TB,"
-            f"volume='{volume}':eval=frame[a{audio_index}]"
+            f"volume='{_ff_expr(f'max(0,min(1,{volume}))')}':eval=frame[a{audio_index}]"
         )
         audio_labels.append(f"[a{audio_index}]")
     if audio_labels:
