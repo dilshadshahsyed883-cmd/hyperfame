@@ -305,6 +305,7 @@ def _probe_has_audio(ffprobe: str, path: Path) -> bool:
         [ffprobe, "-v", "error", "-select_streams", "a:0",
          "-show_entries", "stream=index", "-of", "csv=p=0", str(path)],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+        **_hidden_process_kwargs(),
     )
     return result.returncode == 0 and bool(result.stdout.strip())
 
@@ -677,7 +678,7 @@ def render_native_project(
                     encoder_stats["fps"] = _number(value, 0.0)
                 elif key == "speed":
                     encoder_stats["speed"] = value.strip()
-                    speed_match = re.search(r"([0-9]+(?:\\.[0-9]+)?)x", value)
+                    speed_match = re.search(r"([0-9]+(?:\.[0-9]+)?)x", value)
                     if speed_match:
                         encoder_stats["speed_value"] = float(speed_match.group(1))
                 elif key == "frame":
