@@ -2968,7 +2968,12 @@ class CBuilderHost(QWidget):
         from hyperfame.modules.creative_assets.service import (
             add_font_to_project, add_user_font_to_project, list_user_fonts,
         )
-        catalogue = build_catalogue()
+        try:
+            catalogue = build_catalogue()
+        except Exception:
+            # The project can still be styled with system fonts when the optional
+            # upstream asset submodule is not initialized on this machine.
+            return
         bundled = {item["family"] for item in catalogue.get("fonts", [])}
         if family in bundled:
             add_font_to_project(self.project_context, family)
