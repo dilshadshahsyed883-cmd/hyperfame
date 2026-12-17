@@ -74,6 +74,11 @@ class RenderWorker(QObject):
         self.project_folder = project_folder
         self.burn_subtitles = burn_subtitles
         self.output_file = output_file
+        self.cancel_event = threading.Event()
+        self.is_native = (Path(project_folder).expanduser() / "hyperfame.project.json").is_file()
+
+    def cancel(self):
+        self.cancel_event.set()
 
     def run(self):
         try:
@@ -85,6 +90,7 @@ class RenderWorker(QObject):
                     project_root,
                     output_file=self.output_file,
                     progress=lambda event: self.progress.emit(event),
+                    cancel_event=self.cancel_event,
                 )
             else:
                 from .engines.video_renderer import render_project_video
@@ -951,6 +957,8 @@ class MainWindow(QMainWindow):
         self.render_status = label("Ready to export", "Muted")
         controls.addWidget(self.render_status, 1)
         p2l.addLayout(controls)
+        self.render_metrics = label("FPS —  ·  Speed —  ·  Elapsed —  ·  Remaining —", "Muted")
+        p2l.addWidget(self.render_metrics)
         self.render_progress = QProgressBar()
         self.render_progress.setRange(0, 100)
         self.render_progress.setValue(0)
@@ -994,6 +1002,24 @@ class MainWindow(QMainWindow):
         if isinstance(done, (int, float)) and isinstance(total, (int, float)) and total > 0:
             self.render_progress.setRange(0, 100)
             self.render_progress.setValue(max(0, min(100, int(done * 100 / total))))
+        fps = event.get("fps")
+        speed = event.get("speed") or "—"
+        frame = event.get("frame")
+        elapsed = event.get("elapsed_seconds")
+        remaining = event.get("remaining_seconds")
+        def clock(value):
+            if not isinstance(value, (int, float)) or value < 0:
+                return "—"
+            seconds = int(value)
+            hours, remainder = divmod(seconds, 3600)
+            minutes, seconds = divmod(remainder, 60)
+            return f"{hours:d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
+        fps_text = f"{float(fps):.1f}" if isinstance(fps, (int, float)) and fps > 0 else "—"
+        frame_text = f"  ·  Frame {int(frame):,}" if isinstance(frame, (int, float)) else ""
+        self.render_metrics.setText(
+            f"FPS {fps_text}  ·  Speed {speed}  ·  Elapsed {clock(elapsed)}  ·  "
+            f"Remaining {clock(remaining)}{frame_text}"
+        )
 
     def on_render_finished(self, result):
         self.render_button.setEnabled(True)
@@ -1083,8 +1109,17 @@ class MainWindow(QMainWindow):
         try: Path(getattr(self, "preview_output", "")).unlink(missing_ok=True)
         except Exception: pass
         self.render_progress.setRange(0, 100); self.render_progress.setValue(0)
+        if "cancel" in str(error).casefold():
+            self.render_status.setText("Render cancelled")
+            self.render_metrics.setText("FPS —  ·  Speed —  ·  Elapsed —  ·  Remaining —")
+            return
         self.render_status.setText("Export failed")
         QMessageBox.critical(self, "Render failed", error)
+
+    def cancel_render(self):
+        worker = getattr(self, "render_worker", None)
+        if worker is not None and getattr(worker, "is_native", False):
+            worker.cancel()
 
     def refresh_engine_status(self):
         from .services.diagnostics import get_engine_diagnostics
