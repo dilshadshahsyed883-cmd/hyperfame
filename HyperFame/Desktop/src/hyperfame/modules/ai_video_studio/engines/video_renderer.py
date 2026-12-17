@@ -29,8 +29,13 @@ def _tool(name: str) -> str:
 
 
 def check_render_capability(project_folder):
-    """Return whether the original AI Video Studio FFmpeg renderer has its required artifacts."""
+    """Check readiness for the renderer that will actually handle this project."""
     project = Path(project_folder).expanduser()
+    if (project / "hyperfame.project.json").is_file():
+        from .native_renderer import check_native_render_capability
+        return check_native_render_capability(project)
+
+    # Legacy AI Video Studio projects still use the original pipeline renderer.
     missing = []
     if not project.is_dir():
         return False, ["active project folder"]
