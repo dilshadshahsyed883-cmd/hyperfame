@@ -1,16 +1,28 @@
-"""Compact shared render-job monitor used by the unified export workspace."""
+"""Live render queue with per-job progress, encoder metrics and queue controls."""
 
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QHBoxLayout, QLabel, QPushButton, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QHBoxLayout, QHeaderView, QLabel, QProgressBar, QPushButton,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
+
+
+def _clock(value) -> str:
+    if not isinstance(value, (int, float)) or value < 0:
+        return "—"
+    seconds = int(value)
+    hours, remainder = divmod(seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
 
 
 class RenderJobsPanel(QWidget):
     cancelRequested = Signal(str)
+    cancelAllRequested = Signal()
+    retryRequested = Signal(str)
+    clearFinishedRequested = Signal()
 
     def __init__(self, job_store, parent=None) -> None:
         super().__init__(parent)
@@ -27,47 +39,121 @@ class RenderJobsPanel(QWidget):
         self.summary = QLabel("No render jobs yet.")
         self.summary.setObjectName("Muted")
         header.addWidget(self.summary)
+
         self.cancel_button = QPushButton("Cancel Selected")
         self.cancel_button.clicked.connect(self._cancel_selected)
         self.cancel_button.setEnabled(False)
         header.addWidget(self.cancel_button)
+
+        self.cancel_all_button = QPushButton("Cancel All")
+        self.cancel_all_button.clicked.connect(self.cancelAllRequested.emit)
+        self.cancel_all_button.setEnabled(False)
+        header.addWidget(self.cancel_all_button)
+
+        self.retry_button = QPushButton("Retry Failed")
+        self.retry_button.clicked.connect(self._retry_selected)
+        self.retry_button.setEnabled(False)
+        header.addWidget(self.retry_button)
+
+        self.clear_button = QPushButton("Clear Finished")
+        self.clear_button.clicked.connect(self.clearFinishedRequested.emit)
+        self.clear_button.setEnabled(False)
+        header.addWidget(self.clear_button)
         layout.addLayout(header)
 
-        self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(["Engine", "Operation", "Status", "Progress", "Output", "Error"])
-        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table = QTableWidget(0, 10)
+        self.table.setHorizontalHeaderLabels([
+            "Engine", "Operation", "Status", "Progress", "FPS",
+            "Speed", "Elapsed", "Remaining", "Output", "Error",
+        ])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(8, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(9, QHeaderView.ResizeMode.Stretch)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.table.setMinimumHeight(150)
-        self.table.setMaximumHeight(240)
-        self.table.itemSelectionChanged.connect(self._update_cancel_button)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setMinimumHeight(160)
+        self.table.setMaximumHeight(310)
+        self.table.itemSelectionChanged.connect(self._update_controls)
         layout.addWidget(self.table)
         self.job_store.jobsChanged.connect(self.refresh)
         self.refresh()
+
+    @staticmethod
+    def _can_cancel(job) -> bool:
+        return bool(
+            job
+            and job.status in {"queued", "running", "cancelling"}
+            and (
+                job.engine == "hyperframes"
+                or (job.engine == "ffmpeg" and job.operation in {"production pipeline", "native render"})
+                or (job.engine == "groq" and job.operation == "transcript recovery")
+            )
+        )
+
+    @staticmethod
+    def _can_retry(job) -> bool:
+        return bool(
+            job
+            and job.status == "failed"
+            and job.engine == "ffmpeg"
+            and job.operation == "native render"
+        )
 
     def refresh(self) -> None:
         selected_job_id = self._selected_job_id()
         jobs = self.job_store.all()
         self.table.setRowCount(len(jobs))
-        counts = {"queued": 0, "running": 0, "completed": 0, "failed": 0, "cancelled": 0, "cancelling": 0, "unknown": 0}
+        counts = {
+            "queued": 0, "running": 0, "completed": 0, "failed": 0,
+            "cancelled": 0, "cancelling": 0, "unknown": 0,
+        }
         for row, job in enumerate(jobs):
             counts[job.status] = counts.get(job.status, 0) + 1
-            progress = "—" if job.progress is None else f"{job.progress:.0f}%"
-            output = job.output_path or job.message
-            values = [job.engine, job.operation, job.status.title(), progress, output, job.error]
+            values = [
+                job.engine,
+                job.operation,
+                job.status.title(),
+                "",
+                f"{job.fps:.1f}" if isinstance(job.fps, (int, float)) and job.fps > 0 else "—",
+                job.speed or "—",
+                _clock(job.elapsed_seconds),
+                _clock(job.remaining_seconds) if job.status == "running" else "—",
+                job.output_path or job.message,
+                job.error,
+            ]
             for column, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, job.job_id)
+                if column in {2, 8, 9}:
+                    item.setToolTip(str(value))
                 self.table.setItem(row, column, item)
+
+            bar = QProgressBar()
+            bar.setTextVisible(True)
+            if job.progress is None:
+                bar.setRange(0, 0) if job.status == "running" else bar.setRange(0, 100)
+                if job.status != "running":
+                    bar.setValue(0)
+                    bar.setFormat("—")
+            else:
+                bar.setRange(0, 100)
+                bar.setValue(max(0, min(100, int(job.progress))))
+                bar.setFormat("%p%")
+            self.table.setCellWidget(row, 3, bar)
+            self.table.setRowHeight(row, 28)
             if job.job_id == selected_job_id:
                 self.table.selectRow(row)
+
         self.summary.setText(
-            f"{len(jobs)} jobs · {counts['running']} running · "
-            f"{counts['queued']} queued · {counts['completed']} completed · "
-            f"{counts['failed']} failed · {counts['unknown']} unknown"
+            f"{len(jobs)} jobs  ·  {counts['running']} running  ·  "
+            f"{counts['queued']} queued  ·  {counts['completed']} completed  ·  "
+            f"{counts['failed']} failed  ·  {counts['cancelled']} cancelled"
         )
-        self._update_cancel_button()
+        self._update_controls()
 
     def _selected_job_id(self) -> str | None:
         row = self.table.currentRow()
@@ -75,21 +161,22 @@ class RenderJobsPanel(QWidget):
         value = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
         return str(value) if value else None
 
-    def _update_cancel_button(self) -> None:
+    def _update_controls(self) -> None:
         job_id = self._selected_job_id()
         job = self.job_store.get(job_id) if job_id else None
-        can_cancel = bool(
-            job
-            and job.status in {"queued", "running", "cancelling"}
-            and (
-                job.engine in {"hyperframes", "gpu_worker"}
-                or (job.engine == "ffmpeg" and job.operation == "production pipeline")
-                or (job.engine == "groq" and job.operation == "transcript recovery")
-            )
-        )
-        self.cancel_button.setEnabled(can_cancel)
+        self.cancel_button.setEnabled(self._can_cancel(job))
+        self.retry_button.setEnabled(self._can_retry(job))
+        self.cancel_all_button.setEnabled(any(self._can_cancel(item) for item in self.job_store.all()))
+        self.clear_button.setEnabled(any(
+            item.status in {"completed", "failed", "cancelled"} for item in self.job_store.all()
+        ))
 
     def _cancel_selected(self) -> None:
         job_id = self._selected_job_id()
         if job_id:
             self.cancelRequested.emit(job_id)
+
+    def _retry_selected(self) -> None:
+        job_id = self._selected_job_id()
+        if job_id:
+            self.retryRequested.emit(job_id)
