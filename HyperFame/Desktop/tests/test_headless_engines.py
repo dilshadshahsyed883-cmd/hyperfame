@@ -176,7 +176,7 @@ def test_hyperframes_composition_is_mounted_with_inline_css_and_stable_ids(tmp_p
     result = compose(str(root), "unit-test", html, css=".x{color:red}", javascript="window.testReady=true")
     assert result["success"] is True
     composition = Path(result["composition"]).read_text(encoding="utf-8")
-    assert "<style>\\n.x{color:red}" in composition
+    assert "<style>\n.x{color:red}" in composition
     assert "unit-test.css" not in composition
     assert "unit-test.js" in composition
     assert 'id="unit-test-scene-01"' in composition
