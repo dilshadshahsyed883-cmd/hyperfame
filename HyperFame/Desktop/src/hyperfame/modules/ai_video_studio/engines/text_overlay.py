@@ -57,10 +57,7 @@ def _font_for_style(style: dict[str, Any], font_file: str | Path | None) -> QFon
     weight = max(100, min(900, int(round(_number(style.get("fontWeight"), 600.0)))))
     font.setWeight(QFont.Weight(weight))
     font.setItalic(bool(style.get("italic", False)))
-    tracking = _number(style.get("tracking"), 0.0)
-    if abs(tracking) <= 1.0:
-        tracking *= size / max(1, size)  # normalized values are resolved against canvas height below
-    font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, tracking)
+    font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.0)
     return font
 
 
