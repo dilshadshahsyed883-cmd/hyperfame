@@ -31,7 +31,7 @@ from hyperfame.core.project import PROJECT_FILENAME, load_project
 from hyperfame.core.settings import SettingsStore
 from hyperfame.core.storage import safe_storage_name, unique_storage_path
 from hyperfame.integrations.hyperframes.feature import HyperFramesFeature
-from hyperfame.integrations.hyperframes.project_sync import sync_project
+from hyperfame.integrations.hyperframes.project_sync import is_current_sync, sync_project
 from hyperfame.integrations.hyperframes.render_config import HyperFramesRenderConfig
 
 
@@ -82,17 +82,10 @@ class HyperFramesWorkspace(QWidget):
         scroll.setWidget(content_widget)
         root_layout.addWidget(scroll)
 
-        heading = QLabel("HyperFrames — Official Rendering Engine")
-        heading.setStyleSheet("font-size: 19px; font-weight: 700;")
-        layout.addWidget(heading)
-        layout.addWidget(QLabel(
-            "The optional official engine uses the shared Browser Preview. Enable HyperFrames and "
-            "sync the active project from Settings; render configuration and actions stay here."
-        ))
-
+        self._project_needs_sync = False
         project_row = QHBoxLayout()
-        self.native_project_status = QLabel("No active HyperFame project.")
-        self.native_project_status.setWordWrap(True)
+        self.native_project_status = QLabel("No active project  •  HyperFrames disabled")
+        self.native_project_status.setWordWrap(False)
         project_row.addWidget(self.native_project_status, 1)
         layout.addLayout(project_row)
 
@@ -115,10 +108,6 @@ class HyperFramesWorkspace(QWidget):
         sync_row.addStretch(1)
         settings_layout.addLayout(sync_row)
         settings_layout.addStretch(1)
-
-        self.hyperframes_status = QLabel()
-        self.hyperframes_status.setWordWrap(True)
-        layout.addWidget(self.hyperframes_status)
 
         path_row = QHBoxLayout()
         self.hf_project_path = QLineEdit()
@@ -220,14 +209,13 @@ class HyperFramesWorkspace(QWidget):
         self.current_project_root = Path(root) if root else None
         self.current_project = document
         if not self.current_project_root or not self.current_project:
-            self.native_project_status.setText("No active HyperFame project. Select one in the main project selector.")
+            self._project_needs_sync = False
             self.hf_project_path.clear()
             self.sync_button.setEnabled(False)
             self._refresh_hyperframes_status()
             return
-        self.native_project_status.setText(
-            f"Active project: {document.get('title', self.current_project_root.name)} — {self.current_project_root}"
-        )
+        workspace = self.current_project_root / ".hyperfame" / "hyperframes"
+        self._project_needs_sync = not is_current_sync(workspace, self.current_project)
         saved = document.get("metadata", {}).get("hyperframes", {})
         workspace = saved.get("workspace") if isinstance(saved, dict) else None
         workspace_path = self.current_project_root / workspace if workspace else self.current_project_root / ".hyperfame" / "hyperframes"
@@ -240,11 +228,7 @@ class HyperFramesWorkspace(QWidget):
         self.current_project_root = Path(root) if root else None
         self.current_project = document
         self.stop_embedded_preview()
-        if self.current_project_root is not None:
-            self.native_project_status.setText(
-                f"Active project changed: {document.get('title', self.current_project_root.name)}. "
-                "Synchronize again before using the official HyperFrames preview or renderer."
-            )
+        self._project_needs_sync = self.current_project_root is not None
         self._refresh_hyperframes_status()
         # BrowserPreviewPanel already observes projectUpdated. Do not emit a
         # second availability event for the same edit; that caused duplicate
@@ -362,7 +346,21 @@ class HyperFramesWorkspace(QWidget):
         self._stop_process()
     def _refresh_hyperframes_status(self) -> None:
         status = self.feature.status()
-        self.hyperframes_status.setText(status.message)
+        project_title = (
+            str(self.current_project.get("title") or self.current_project_root.name)
+            if self.current_project and self.current_project_root
+            else "No active project"
+        )
+        status_parts = [
+            project_title,
+            "HyperFrames enabled" if status.enabled else "HyperFrames disabled",
+        ]
+        if status.enabled and not status.installed:
+            status_parts.append("CLI unavailable")
+        elif status.enabled and self._project_needs_sync:
+            status_parts.append("Sync required")
+        self.native_project_status.setText("  •  ".join(status_parts))
+        self.native_project_status.setToolTip(status.message)
         can_run = self.can_preview()
         if hasattr(self, "sync_button"):
             self.sync_button.setEnabled(self.current_project_root is not None)
@@ -394,6 +392,8 @@ class HyperFramesWorkspace(QWidget):
             )
             self.hf_output.appendPlainText(f"[Composition: {result.composition_file}]")
             self.project_context.replace_document(self.current_project, persist=False)
+            self._project_needs_sync = False
+            self._refresh_hyperframes_status()
         except (OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
             QMessageBox.warning(self, "HyperFrames Sync", str(exc))
 
