@@ -94,9 +94,9 @@ def page_header(title: str, subtitle: str, actions: list[QWidget] | None = None)
     text_col.setSpacing(3)
     title_label = QLabel(title)
     title_label.setObjectName("PageTitle")
-    subtitle_label = muted(subtitle)
     text_col.addWidget(title_label)
-    text_col.addWidget(subtitle_label)
+    if subtitle:
+        text_col.addWidget(muted(subtitle))
     row.addLayout(text_col, 1)
     for action in actions or []:
         row.addWidget(action, 0, Qt.AlignmentFlag.AlignVCenter)
