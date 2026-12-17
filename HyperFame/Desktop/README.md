@@ -38,16 +38,15 @@ Or:
 - src/hyperfame/ui/ — PySide6 shell and pages.
 - src/hyperfame/modules/ — AI Video Studio and C Builder.
 - src/hyperfame/integrations/hyperframes/ — optional official HyperFrames bridge.
-- src/hyperfame/integrations/gpu_worker/ — original-format bundle adapter and remote worker client.
+- src/hyperfame/integrations/gpu_worker/ — native Concat adapter, worker-compatible ZIP packager, authenticated client and GPU Worker UI.
 - requirements/ — canonical dependency sets.
 - scripts/ — import and maintenance utilities.
 - docs/ — architecture, module, integration, migration and development references.
 - vendor/HyperFrames/ — optional pinned upstream HyperFrames submodule.
 
-The original AI Video Studio and PowerShell MCP reference source is stored separately at ../../Source/AI-Video-Studio/. The original Scene Builder source and GPU Worker packager are at ../../Source/Scene-Builder/.
+The HyperFame-owned GPU Worker container definition, build/release workflow and deployment documentation are maintained in the repository's `HyperFame/GPU-Worker/` directory. The upstream CUDA/NVENC implementation is checked out only into a temporary build workspace during image creation; the Desktop app does not import it or require it at runtime.
 
-See [Desktop documentation](docs/README.md) for module details and known migration gaps.
-
+See [Desktop documentation](docs/README.md) and [GPU Worker build/deployment guide](../GPU-Worker/README.md).
 
 ## Headless MCP
 
