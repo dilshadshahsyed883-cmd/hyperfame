@@ -421,10 +421,25 @@ def _map_desktop_visual_properties(
             raise GPUCompatibilityError(f"Clip {clip.clip_id} transform must be an object.")
         for source, target in (
             ("x", "offsetX"), ("y", "offsetY"), ("rotation", "rotation"),
-            ("scale", "scale"), ("scaleX", "stretchX"), ("scaleY", "stretchY"),
+            ("scale", "scale"),
         ):
             if source in transform:
                 native_clip.setdefault(target, deepcopy(transform[source]))
+        if native_kind == "text" and ("scaleX" in transform or "scaleY" in transform):
+            try:
+                sx = float(transform.get("scaleX", transform.get("scale", 1.0)))
+                sy = float(transform.get("scaleY", transform.get("scale", 1.0)))
+            except (TypeError, ValueError) as exc:
+                raise GPUCompatibilityError(f"Text clip {clip.clip_id} has invalid scale.") from exc
+            if not math.isclose(sx, sy, rel_tol=1e-9, abs_tol=1e-9):
+                raise GPUCompatibilityError(
+                    f"Text clip {clip.clip_id} uses non-uniform scale, which the GPU text renderer cannot represent."
+                )
+            native_clip.setdefault("scale", sx)
+        else:
+            for source, target in (("scaleX", "stretchX"), ("scaleY", "stretchY")):
+                if source in transform:
+                    native_clip.setdefault(target, deepcopy(transform[source]))
 
     if "scaleX" in properties or "scaleY" in properties:
         try:
@@ -439,7 +454,13 @@ def _map_desktop_visual_properties(
             raise GPUCompatibilityError(
                 f"Clip {clip.clip_id} non-uniform scale must be between 0.1 and 10."
             )
-        if math.isclose(scale_x, scale_y, rel_tol=1e-9, abs_tol=1e-9):
+        if native_kind == "text":
+            if not math.isclose(scale_x, scale_y, rel_tol=1e-9, abs_tol=1e-9):
+                raise GPUCompatibilityError(
+                    f"Text clip {clip.clip_id} uses non-uniform scale, which the GPU text renderer cannot represent."
+                )
+            native_clip["scale"] = scale_x
+        elif math.isclose(scale_x, scale_y, rel_tol=1e-9, abs_tol=1e-9):
             native_clip["scale"] = scale_x
             native_clip["stretchX"] = 1.0
             native_clip["stretchY"] = 1.0
