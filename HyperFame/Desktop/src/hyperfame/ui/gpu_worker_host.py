@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from hyperfame.core.settings import SettingsStore
 from hyperfame.integrations.gpu_worker.page import GPUWorkerPage
@@ -20,10 +20,6 @@ class GPUWorkerWorkspace(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(8)
-        self.project_status = QLabel("No active HyperFame project.")
-        self.project_status.setWordWrap(True)
-        root.addWidget(self.project_status)
-
         self.worker_page = GPUWorkerPage(settings, self._current_project, render_jobs=render_jobs)
         root.addWidget(self.worker_page, 1)
         self.project_context.projectChanged.connect(self._on_project_changed)
@@ -34,11 +30,7 @@ class GPUWorkerWorkspace(QWidget):
         return self.project_context.root, self.project_context.document
 
     def _on_project_changed(self, project_root, project) -> None:
-        if not project_root or not project:
-            self.project_status.setText("Open a project in HyperFame before preparing a GPU ZIP.")
-            self.worker_page.set_active_project(None, None)
-            return
-        self.project_status.setText(
-            f"Active project: {project.get('title', project_root.name)} · {project_root}"
+        self.worker_page.set_active_project(
+            project_root if project_root and project else None,
+            project if project_root and project else None,
         )
-        self.worker_page.set_active_project(project_root, project)
