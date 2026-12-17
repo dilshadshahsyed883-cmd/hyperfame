@@ -36,14 +36,15 @@ choose **Run workflow**. The optional `source_ref` input defaults to
 `main`; use a branch, tag or exact commit SHA to build another upstream
 revision.
 
-A push to `main` that changes this folder or its release workflow also starts
-the build automatically.
+A push to `main` that changes this folder, the GPU adapter, C Builder/Creative
+Assets render mapping, GPU compatibility tests or the release workflow also
+starts the build automatically.
 
 The pipeline:
 
 1. Checks out HyperFame and the selected upstream worker source.
 2. Records the exact upstream source commit SHA.
-3. Runs HyperFame's native GPU ZIP packager round-trip test.
+3. Runs HyperFame's native GPU ZIP packager round-trip and Desktop-to-GPU compatibility regression tests.
 4. Builds the CUDA/NVENC image from this folder's Dockerfile.
 5. Tests worker imports, ASR decoding, API/authentication, renderer contract
    and the actual container entrypoint.
@@ -59,6 +60,44 @@ ghcr.io/dilshadshahsyed883-cmd/hyperfame-gpu-worker:latest
 ```
 
 Use the immutable SHA tag or digest for production deployment.
+
+## Desktop/GPU compatibility contract
+
+The Desktop adapter is the translation boundary; the Docker worker remains the
+rendering authority. The adapter exports through HyperFame's loss-aware native
+Concat bridge first, preserving the active timeline, imported native clip
+payloads, compound metadata and inactive timeline snapshots. It then applies
+explicit mappings for Desktop-only controls.
+
+The current mapping preserves or translates:
+
+- Native Concat clip payloads, including effects, LUTs, adjustment chains,
+  masks, shapes, crop, blend modes, canvas viewport/background, speed curves,
+  keyframes, transitions and compound timeline metadata.
+- C Builder fit modes (`contain`, `cover`, `stretch`), solid backgrounds,
+  clip opacity, adjacent-clip transitions and independent image/video scale.
+- C Builder caption font, size, weight, italic, fill, outline, shadow,
+  background, padding, alignment/position, wrapping controls and animation
+  keyframes.
+- Desktop blur controls to the native CUDA Gaussian blur effect.
+- Audio clip timing, source offsets, volume and retained native filter data.
+
+Unsupported properties fail preflight with a clip-specific error instead of
+being silently discarded. Raw FFmpeg filter strings are intentionally rejected;
+use the native GPU effect catalogue. Custom fonts must resolve to the pinned
+portable font set.
+
+### Current parity limits
+
+The current worker contract is fixed to **1920×1080, 30 fps, SDR**. Desktop
+projects with other dimensions or frame rates are rejected before upload.
+Unmapped native effects or non-portable fonts are also rejected. Therefore this
+is a loss-aware compatibility bridge, not yet a claim that every Desktop render
+path or every output mode has identical GPU parity.
+
+CI runs the compatibility regression suite. A successful software build does
+not prove physical CUDA/NVENC execution; final GPU acceptance still requires a
+real render on an NVIDIA host.
 
 ## Deployment requirements
 
