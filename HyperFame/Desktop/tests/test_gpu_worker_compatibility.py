@@ -44,7 +44,7 @@ def test_c_builder_visual_controls_map_to_native_gpu_contract(tmp_path):
         properties={
             "c_builder_generated": True, "role": "visual",
             "fit_mode": "cover", "background_color": "#101820",
-            "opacity": 0.65, "transition": "cross-fade",
+            "opacity": 0.65, "scaleX": 1.2, "scaleY": 0.8, "transition": "cross-fade",
             "transition_duration": 0.4,
         },
     )
@@ -64,6 +64,8 @@ def test_c_builder_visual_controls_map_to_native_gpu_contract(tmp_path):
     assert by_id["visual-1"]["canvasRole"] == "backdrop"
     assert "crop" not in by_id["visual-1"]
     assert by_id["visual-2"]["opacity"] == 0.65
+    assert by_id["visual-2"]["stretchX"] == 1.2
+    assert by_id["visual-2"]["stretchY"] == 0.8
     assert by_id["visual-2"]["crop"]["top"] == by_id["visual-2"]["crop"]["bottom"]
     assert by_id["visual-2"]["transitionIn"] == {
         "id": "concat.cross-dissolve", "duration": 0.4
