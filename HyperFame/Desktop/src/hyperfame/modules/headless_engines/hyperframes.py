@@ -12,7 +12,7 @@ from typing import Any
 
 from hyperfame.integrations.hyperframes.adapter import HyperFramesAdapter
 from .context import project_context, revision_for, resolve_path
-from hyperfame.integrations.hyperframes.project_sync import WORKSPACE_DIRECTORY, is_current_sync, sync_project
+from hyperfame.integrations.hyperframes.project_sync import (\n    WORKSPACE_DIRECTORY, is_current_sync, sync_project,\n    _normalize_nested_composition_source, _replace_impact_font_family,\n)
 from hyperfame.integrations.hyperframes.render_config import HyperFramesRenderConfig
 from .jobs import JobManager
 
@@ -288,8 +288,6 @@ def compose(path: str, composition_id: str, source_html: str, *, css: str = "",
         raise ValueError(f"Composition host {composition_id} already exists in index.html.")
     if not replace_existing:
         pending_files = [html_path]
-        if css:
-            pending_files.append(folder / f"{composition_id}.css")
         if javascript:
             pending_files.append(folder / f"{composition_id}.js")
         occupied = [str(item) for item in pending_files if item.exists()]
@@ -297,13 +295,14 @@ def compose(path: str, composition_id: str, source_html: str, *, css: str = "",
             raise FileExistsError("Refusing to overwrite composition files: " + ", ".join(occupied))
     if "</body>" not in index.lower():
         raise ValueError("HyperFrames index.html has no closing body tag; refusing an unsafe mount.")
-    # HyperFrames mounts only <template> contents for nested compositions.
-    # Keep linked CSS and JS inside that template so styles are scoped and JS
-    # executes in the composition's deterministic asset order.
+    # HyperFrames merges a nested template into its host. Inline CSS inside
+    # the template so root selectors are rewritten by the compiler and cannot
+    # silently stop matching after composition mounting.
     if css:
+        inline_css = _replace_impact_font_family(css)
         source_html = re.sub(
             r"</template\s*>",
-            f'<link rel="stylesheet" href="./{composition_id}.css"></template>',
+            lambda _match: "<style>\\n" + inline_css + "\\n</style>\\n</template>",
             source_html, count=1, flags=re.I,
         )
     if javascript:
@@ -312,14 +311,16 @@ def compose(path: str, composition_id: str, source_html: str, *, css: str = "",
             f'<script src="./{composition_id}.js"></script></template>',
             source_html, count=1, flags=re.I,
         )
-    if css:
-        _atomic_write(folder / f"{composition_id}.css", css, replace=replace_existing)
     if javascript:
         _atomic_write(folder / f"{composition_id}.js", javascript, replace=replace_existing)
     _atomic_write(html_path, source_html, replace=replace_existing)
+    normalized_html = _normalize_nested_composition_source(html_path, workspace, composition_id)
+    if normalized_html and normalized_html != html_path.read_text(encoding="utf-8"):
+        _atomic_write(html_path, normalized_html, replace=True)
 
     host = (
-        f'<div class="clip" data-composition-id="{html.escape(composition_id, quote=True)}" '
+        f'<div id="composition-{html.escape(composition_id, quote=True)}" class="clip" '
+        f'data-composition-id="{html.escape(composition_id, quote=True)}" '
         f'data-composition-src="compositions/{composition_id}.html" '
         f'data-start="{float(start):.6f}"'
     )
