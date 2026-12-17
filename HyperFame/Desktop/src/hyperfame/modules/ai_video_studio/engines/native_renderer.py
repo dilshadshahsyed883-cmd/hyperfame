@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
+import time
 import shutil
 import subprocess
 import tempfile
@@ -19,6 +21,13 @@ from hyperfame.core.keyframes import normalize_keyframes
 from hyperfame.core.project import load_project
 from hyperfame.core.timeline import TimelineDocument
 from .text_overlay import render_text_overlay
+
+
+def _hidden_process_kwargs() -> dict[str, int]:
+    """Prevent Windows console windows for background FFmpeg/FFprobe processes."""
+    if os.name == "nt":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
 
 
 def _tool(name: str) -> str:
@@ -53,6 +62,7 @@ def _filter_complex_file_option(ffmpeg: str) -> str:
             errors="replace",
             timeout=10,
             check=False,
+            **_hidden_process_kwargs(),
         )
         match = re.search(
             r"ffmpeg version\s+(?:n)?(\d+)\.",
@@ -645,9 +655,12 @@ def render_native_project(
         process = subprocess.Popen(
             command, stdout=subprocess.PIPE, stderr=error_log,
             text=True, encoding="utf-8", errors="replace",
+            **_hidden_process_kwargs(),
         )
         try:
             assert process.stdout is not None
+            started_at = time.monotonic()
+            encoder_stats: dict[str, Any] = {}
             for line in process.stdout:
                 if cancel_event is not None and cancel_event.is_set():
                     process.terminate()
@@ -658,11 +671,39 @@ def render_native_project(
                         process.wait()
                     raise InterruptedError("Native FFmpeg render cancelled.")
                 key, _, value = line.strip().partition("=")
-                if key == "out_time_ms" and progress:
+                if not key:
+                    continue
+                if key == "fps":
+                    encoder_stats["fps"] = _number(value, 0.0)
+                elif key == "speed":
+                    encoder_stats["speed"] = value.strip()
+                    speed_match = re.search(r"([0-9]+(?:\\.[0-9]+)?)x", value)
+                    if speed_match:
+                        encoder_stats["speed_value"] = float(speed_match.group(1))
+                elif key == "frame":
+                    try:
+                        encoder_stats["frame"] = int(value)
+                    except ValueError:
+                        pass
+                elif key == "out_time_ms" and progress:
                     done = min(duration, max(0.0, _number(value) / 1_000_000))
+                    elapsed = max(0.0, time.monotonic() - started_at)
+                    speed_value = _number(encoder_stats.get("speed_value"), 0.0)
+                    if speed_value > 0:
+                        remaining = max(0.0, duration - done) / speed_value
+                    elif done > 0 and elapsed > 0:
+                        remaining = max(0.0, duration - done) * elapsed / done
+                    else:
+                        remaining = None
                     progress({
                         "stage": "Native FFmpeg · Encoding",
-                        "done": done, "total": duration,
+                        "done": done,
+                        "total": duration,
+                        "fps": encoder_stats.get("fps"),
+                        "speed": encoder_stats.get("speed", ""),
+                        "frame": encoder_stats.get("frame"),
+                        "elapsed_seconds": elapsed,
+                        "remaining_seconds": remaining,
                     })
             return_code = process.wait()
         except Exception:
@@ -687,6 +728,7 @@ def render_native_project(
         [ffprobe, "-v", "error", "-show_entries", "format=duration,size",
          "-of", "json", str(output)],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+        **_hidden_process_kwargs(),
     )
     if probe.returncode != 0:
         raise RuntimeError(f"FFprobe could not verify the rendered MP4: {probe.stderr[-4000:]}")
