@@ -81,8 +81,13 @@ def _discover_nested_compositions(workspace: Path) -> dict[str, Path]:
 
 def _replace_impact_font_family(source: str) -> str:
     """Use a deterministic Google Font substitute instead of an unavailable OS font."""
-    return re.sub(
+    source = re.sub(
         r"(?i)(font-family\s*:\s*[^;{}]*?)\bImpact\b",
+        lambda match: re.sub(r"(?i)\bImpact\b", "Anton", match.group(0)),
+        source,
+    )
+    return re.sub(
+        r"(?i)(?<![\\w-])font\s*:\s*[^;{}]*?\bImpact\b",
         lambda match: re.sub(r"(?i)\bImpact\b", "Anton", match.group(0)),
         source,
     )
