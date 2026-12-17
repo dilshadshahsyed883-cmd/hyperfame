@@ -240,11 +240,17 @@ def _native_preview_html(
         text_style = dict(native_text) if isinstance(native_text, dict) else {}
         legacy_style = properties.get("style", {})
         if isinstance(legacy_style, dict):
+            # Preserve the full C Builder style contract for the browser preview,
+            # while translating older compact keys into the shared TextStyle shape.
+            for key, value in legacy_style.items():
+                if value is not None and key not in text_style:
+                    text_style[key] = value
             aliases = {
                 "fontFamily": legacy_style.get("font"),
                 "fontSizePx": legacy_style.get("size"),
                 "color": legacy_style.get("color"),
                 "outlineColor": legacy_style.get("outline"),
+                "strokeColor": legacy_style.get("outline"),
                 "position": legacy_style.get("position"),
             }
             for key, value in aliases.items():
