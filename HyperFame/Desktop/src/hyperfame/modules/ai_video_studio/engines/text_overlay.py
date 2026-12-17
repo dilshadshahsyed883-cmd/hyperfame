@@ -54,7 +54,8 @@ def _font_for_style(style: dict[str, Any], font_file: str | Path | None) -> QFon
         style.get("fontSizePx", style.get("size", style.get("fontSize", 48))), 48.0
     )))))
     font.setPixelSize(size)
-    weight = max(100, min(900, int(round(_number(style.get("fontWeight"), 600.0)))))
+    requested_weight = max(100.0, min(900.0, _number(style.get("fontWeight"), 600.0)))
+    weight = min((100, 200, 300, 400, 500, 600, 700, 800, 900), key=lambda item: abs(item - requested_weight))
     font.setWeight(QFont.Weight(weight))
     font.setItalic(bool(style.get("italic", False)))
     font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.0)
