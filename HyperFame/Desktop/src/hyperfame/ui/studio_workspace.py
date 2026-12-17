@@ -123,6 +123,9 @@ class StudioWorkspace(QWidget):
 
         self.render_jobs_panel = RenderJobsPanel(self.render_jobs, page)
         self.render_jobs_panel.cancelRequested.connect(self._cancel_render_job)
+        self.render_jobs_panel.cancelAllRequested.connect(self._cancel_all_render_jobs)
+        self.render_jobs_panel.retryRequested.connect(self._retry_render_job)
+        self.render_jobs_panel.clearFinishedRequested.connect(self.render_jobs.clear_finished)
         layout.addWidget(self.render_jobs_panel)
         return page
 
@@ -190,20 +193,48 @@ class StudioWorkspace(QWidget):
         job = self.render_jobs.get(job_id)
         if job is None:
             return
+        controller = self.ai_video_studio._controller
+        if job.engine == "ffmpeg" and job.operation == "native render":
+            if controller is not None:
+                controller.cancel_render()
+                self.render_jobs.update(job_id, status="cancelling", message="Cancellation requested")
+            return
         if job.engine == "ffmpeg" and job.operation == "production pipeline":
-            controller = self.ai_video_studio._controller
             if controller is not None:
                 controller.cancel_pipeline()
                 self.render_jobs.update(job_id, status="cancelling", message="Cancellation requested")
             return
         if job.engine == "hyperframes":
+            self.render_jobs.update(job_id, status="cancelling", message="Stopping HyperFrames process")
             self.hyperframes._stop_process()
             return
         if job.engine == "groq" and job.operation == "transcript recovery":
-            controller = self.ai_video_studio._controller
             if controller is not None:
                 controller.cancel_transcript_recovery()
                 self.render_jobs.update(job_id, status="cancelling", message="Cancellation requested")
+
+    def _cancel_all_render_jobs(self) -> None:
+        for job in list(self.render_jobs.all()):
+            if job.status in {"queued", "running", "cancelling"}:
+                self._cancel_render_job(job.job_id)
+
+    def _retry_render_job(self, job_id: str) -> None:
+        job = self.render_jobs.get(job_id)
+        if (
+            job is None or job.status != "failed"
+            or job.engine != "ffmpeg" or job.operation != "native render"
+        ):
+            return
+        from pathlib import Path
+        root = Path(job.project_root).expanduser()
+        if not root.is_dir():
+            QMessageBox.warning(self, "Retry render", "The original project folder is no longer available.")
+            return
+        controller = self.ai_video_studio._controller
+        if controller is None:
+            return
+        controller.render_project_path.setText(str(root))
+        controller.start_render()
 
     @property
     def automation_control_widget(self) -> QWidget:
