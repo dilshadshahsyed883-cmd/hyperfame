@@ -174,6 +174,17 @@ class CreativeAssetsPanel(QWidget):
         source_group = QGroupBox("GPU Caption Source")
         source_layout = QFormLayout(source_group)
         self.caption_source = QComboBox()
+        self.caption_model = QComboBox()
+        for label, model in (
+            ("Tiny · fastest", "tiny"),
+            ("Base", "base"),
+            ("Small · balanced", "small"),
+            ("Medium", "medium"),
+            ("Large v3 · highest accuracy", "large-v3"),
+            ("Turbo · faster large model", "turbo"),
+        ):
+            self.caption_model.addItem(label, model)
+        self.caption_model.setCurrentIndex(self.caption_model.findData("small"))
         self.caption_language = QComboBox()
         self.caption_language.addItem("Auto detect", None)
         self.caption_language.addItem("English", "en")
@@ -190,6 +201,7 @@ class CreativeAssetsPanel(QWidget):
         self.caption_word_group_max.setRange(1, 20)
         self.caption_word_group_max.setValue(4)
         source_layout.addRow("Audio / video clip", self.caption_source)
+        source_layout.addRow("GPU speech model", self.caption_model)
         source_layout.addRow("Language", self.caption_language)
         source_layout.addRow(self.caption_word_group_enabled)
         source_layout.addRow("Minimum words", self.caption_word_group_min)
@@ -775,6 +787,7 @@ class CreativeAssetsPanel(QWidget):
                 self.project_context, source_id, preset_id,
                 language=self.caption_language.currentData(),
                 word_group=word_group,
+                model=self.caption_model.currentData(),
             )
             self._show_success(
                 f'GPU caption request saved for source clip {request["sourceClipId"]}. '
