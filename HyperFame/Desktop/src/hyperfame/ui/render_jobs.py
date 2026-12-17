@@ -120,7 +120,11 @@ class RenderJobsPanel(QWidget):
                 f"{job.fps:.1f}" if isinstance(job.fps, (int, float)) and job.fps > 0 else "—",
                 job.speed or "—",
                 _clock(job.elapsed_seconds),
-                _clock(job.remaining_seconds) if job.status == "running" else "—",
+                (
+                    _clock(job.remaining_seconds)
+                    if job.remaining_seconds is not None
+                    else "Estimating…" if job.status == "running" else "—"
+                ),
                 job.output_path or job.message,
                 job.error,
             ]
@@ -135,14 +139,15 @@ class RenderJobsPanel(QWidget):
             bar = QProgressBar()
             bar.setTextVisible(True)
             if job.progress is None:
-                bar.setRange(0, 0) if job.status == "running" else bar.setRange(0, 100)
+                bar.setRange(0, 0) if job.status == "running" else bar.setRange(0, 1000)
                 if job.status != "running":
                     bar.setValue(0)
                     bar.setFormat("—")
             else:
-                bar.setRange(0, 100)
-                bar.setValue(max(0, min(100, int(job.progress))))
-                bar.setFormat("%p%")
+                precise_progress = max(0.0, min(100.0, float(job.progress)))
+                bar.setRange(0, 1000)
+                bar.setValue(max(0, min(1000, int(round(precise_progress * 10)))))
+                bar.setFormat(f"{precise_progress:.1f}%")
             self.table.setCellWidget(row, 3, bar)
             self.table.setRowHeight(row, 28)
             if job.job_id == selected_job_id:
