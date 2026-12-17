@@ -313,9 +313,9 @@ def _existing_nested_composition_hosts(workspace: Path) -> dict[str, str]:
         source = _nested_mount_source(workspace, match.group(2))
         expected = discovered.get(composition_id)
         if source is not None and expected is not None and source == expected.resolve():
-            if not re.search(r"(?<![\\w:-])id\\s*=", tag, re.I):
+            if not re.search(r"(?<![\w:-])id\s*=", tag, re.I):
                 tag = re.sub(
-                    r"^<div\\b",
+                    r"^<div\b",
                     f'<div id="composition-{html.escape(composition_id, quote=True)}"',
                     tag, count=1, flags=re.I,
                 )
