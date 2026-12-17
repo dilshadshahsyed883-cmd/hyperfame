@@ -566,7 +566,9 @@ class AIStudioHost(QWidget):
         def start_render(*_args, **kwargs):
             previous = getattr(controller, "render_thread", None)
             result = original_render(**kwargs)
-            connect_worker("render", "render", previous)
+            root = Path(self.project_context.root) if self.project_context.root else Path()
+            operation = "native render" if (root / "hyperfame.project.json").is_file() else "render"
+            connect_worker("render", operation, previous)
             return result
         controller.start_render = start_render
         if hasattr(controller, "render_button"):
@@ -684,6 +686,9 @@ class AIStudioHost(QWidget):
         changes = {"message": message or "Rendering"}
         if progress is not None:
             changes["progress"] = progress
+        for field in ("fps", "speed", "frame", "elapsed_seconds", "remaining_seconds"):
+            if field in event:
+                changes[field] = event.get(field)
         self.render_jobs.update(job_id, **changes)
 
     def _record_worker_failure(self, job_id: str, error: str) -> None:
@@ -693,8 +698,15 @@ class AIStudioHost(QWidget):
             "Transcript recovery failed" if job is not None and job.engine == "groq" else "FFmpeg job did not complete"
         )
         self.render_jobs.update(job_id, status=status, error=str(error), message=message)
-        if job is not None and job.engine == "groq" and self._active_render_jobs.get("transcript_recovery") == job_id:
-            self._active_render_jobs.pop("transcript_recovery", None)
+        if job is not None:
+            active_key = (
+                "transcript_recovery" if job.engine == "groq"
+                else "pipeline" if job.operation == "production pipeline"
+                else "render" if job.engine == "ffmpeg"
+                else None
+            )
+            if active_key and self._active_render_jobs.get(active_key) == job_id:
+                self._active_render_jobs.pop(active_key, None)
 
     def _record_transcript_recovery_success(self, job_id: str, result) -> None:
         summary = result.get("transcription_summary", {}) if isinstance(result, dict) else {}
