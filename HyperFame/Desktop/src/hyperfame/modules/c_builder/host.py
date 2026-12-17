@@ -173,6 +173,7 @@ class CBuilderHost(QWidget):
         self.json_import_status.setWordWrap(True)
         self.json_import_status.setObjectName("Muted")
         layout.addWidget(self.json_import_status)
+        self.json_import_status.hide()
 
         media_panel = QFrame(page)
         media_panel.setObjectName("PanelSubtle")
@@ -210,6 +211,7 @@ class CBuilderHost(QWidget):
         media_layout.addLayout(media_actions)
         media_layout.addWidget(self.media_table, 1)
         layout.addWidget(media_panel, 2)
+        media_panel.hide()
 
         editor_panel = QFrame(page)
         editor_panel.setObjectName("PanelSubtle")
@@ -343,6 +345,7 @@ class CBuilderHost(QWidget):
         editor_scroll.setWidgetResizable(True)
         editor_scroll.setWidget(editor_panel)
         layout.addWidget(editor_scroll, 3)
+        editor_scroll.hide()
 
         self._refresh_json_workspace_status()
         return page
