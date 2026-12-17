@@ -301,14 +301,18 @@ def render_native_project(
         ):
             continue
         native_text = props.get("text")
-        style = dict(props.get("style", {})) if isinstance(props.get("style"), dict) else {}
+        style = dict(props.get("textStyle", {})) if isinstance(props.get("textStyle"), dict) else {}
+        if isinstance(props.get("style"), dict):
+            style.update(props["style"])
         if isinstance(native_text, dict):
             style.update(native_text)
         style.setdefault("fontFamily", style.get("font", "Sans"))
-        if "fontSizePx" not in style and "size" not in style and "fontSize" in style:
-            raw_size = _number(style.get("fontSize"), 48.0)
+        if "fontSizePx" not in style:
+            raw_size = _number(style.get("size", style.get("fontSize", 48.0)), 48.0)
             if 0 < raw_size <= 1:
                 style["fontSizePx"] = raw_size * height
+            elif raw_size > 1:
+                style["fontSizePx"] = raw_size
         if "fontSizePx" not in style and "size" not in style and "fontSize" not in style:
             style["fontSizePx"] = 48
         text_value = (
@@ -422,7 +426,9 @@ def render_native_project(
             input_no = text_input_index[clip.clip_id]
             text_props = clip.properties if isinstance(clip.properties, dict) else {}
             text_native = text_props.get("text")
-            text_style = dict(text_props.get("style", {})) if isinstance(text_props.get("style"), dict) else {}
+            text_style = dict(text_props.get("textStyle", {})) if isinstance(text_props.get("textStyle"), dict) else {}
+            if isinstance(text_props.get("style"), dict):
+                text_style.update(text_props["style"])
             if isinstance(text_native, dict):
                 text_style.update(text_native)
             text_style_opacity = max(0.0, min(1.0, _number(text_style.get("opacity"), 1.0)))
