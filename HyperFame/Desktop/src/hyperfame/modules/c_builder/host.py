@@ -558,7 +558,7 @@ class CBuilderHost(QWidget):
         if not self.project or not self.project_root:
             self.json_project_status.setText("No active project")
             self.json_inventory_status.setText("No media inventory")
-            self.json_timeline_status.setText("No timeline loaded")
+            self.json_timeline_status.setText("No timeline loaded.")
             self.json_import_status.clear()
             self.import_timeline_json_button.setEnabled(False)
             self._refresh_json_editor()
