@@ -177,7 +177,7 @@ class CBuilderHost(QWidget):
         self.json_inventory_status.setWordWrap(False)
         project_metrics.addWidget(self.json_inventory_status)
 
-        self.json_timeline_status = QLabel("No timeline loaded")
+        self.json_timeline_status = QLabel("No timeline loaded.")
         self.json_timeline_status.setObjectName("Muted")
         self.json_timeline_status.setWordWrap(False)
         project_metrics.addWidget(self.json_timeline_status, 1)
