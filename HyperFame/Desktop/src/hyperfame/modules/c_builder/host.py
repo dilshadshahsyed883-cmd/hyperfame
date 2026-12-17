@@ -181,13 +181,16 @@ class CBuilderHost(QWidget):
         self.json_timeline_status.setObjectName("Muted")
         self.json_timeline_status.setWordWrap(False)
         project_metrics.addWidget(self.json_timeline_status, 1)
-        project_layout.addLayout(project_metrics)
 
-        layout.addWidget(project_card)
         self.json_import_status = QLabel("")
         self.json_import_status.setObjectName("Muted")
         self.json_import_status.setWordWrap(False)
-        layout.addWidget(self.json_import_status)
+        project_metrics.addWidget(
+            self.json_import_status, 0, Qt.AlignmentFlag.AlignRight
+        )
+        project_layout.addLayout(project_metrics)
+
+        layout.addWidget(project_card)
 
         media_panel = QFrame(page)
         media_panel.setObjectName("PanelSubtle")
@@ -551,6 +554,7 @@ class CBuilderHost(QWidget):
             self.json_project_status.setText("No active project")
             self.json_inventory_status.setText("No media inventory")
             self.json_timeline_status.setText("No timeline loaded")
+            self.json_import_status.clear()
             self.import_timeline_json_button.setEnabled(False)
             self._refresh_json_editor()
             return
@@ -572,6 +576,8 @@ class CBuilderHost(QWidget):
         self.import_timeline_json_button.setEnabled(not busy)
         if busy:
             self.json_import_status.setText("Scanning media…")
+        elif self.json_import_status.text() == "Scanning media…":
+            self.json_import_status.clear()
         self._refresh_json_editor()
 
     def _project_tab(self) -> QWidget:
@@ -1758,6 +1764,8 @@ class CBuilderHost(QWidget):
         if self._scan_pending:
             self._scan_pending = False
             self._scan_media()
+        else:
+            self._refresh_json_workspace_status()
 
     def _scan_finished(self, assets: list[MediaAsset], generation: int | None = None) -> None:
         if generation is not None and generation != self._scan_generation:
