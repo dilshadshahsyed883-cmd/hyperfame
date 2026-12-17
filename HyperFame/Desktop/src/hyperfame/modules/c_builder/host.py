@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
     QMainWindow, QMessageBox, QPushButton, QPlainTextEdit, QSpinBox, QTabWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QInputDialog, QScrollArea,
+    QSizePolicy,
 )
 
 from hyperfame.core.keyframes import KEYFRAME_PROPERTIES, INTERPOLATIONS, normalize_keyframes
@@ -138,39 +139,55 @@ class CBuilderHost(QWidget):
                 self._on_shared_project_changed(self.project_context.root, self.project_context.document)
 
     def _build_json_workspace(self) -> QWidget:
-        """Expose native media, timeline, clip inspector and keyframe editing."""
+        """Show a compact active-project summary and timeline import action."""
         page = QWidget(self)
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(12, 14, 12, 12)
-        layout.setSpacing(12)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
 
         project_card = QFrame(page)
         project_card.setObjectName("PanelSubtle")
+        project_card.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        project_card.setMaximumHeight(86)
         project_layout = QVBoxLayout(project_card)
-        project_layout.setContentsMargins(12, 8, 12, 8)
+        project_layout.setContentsMargins(12, 7, 12, 7)
         project_layout.setSpacing(4)
-        self.json_project_status = QLabel("No project selected. Open a project using the main project selector.")
-        self.json_project_status.setWordWrap(True)
-        project_layout.addWidget(self.json_project_status)
-        self.json_inventory_status = QLabel("Media inventory is scanned automatically when a project opens.")
-        self.json_inventory_status.setObjectName("Muted")
-        project_layout.addWidget(self.json_inventory_status)
-        self.json_timeline_status = QLabel("No timeline loaded.")
-        project_layout.addWidget(self.json_timeline_status)
-        layout.addWidget(project_card)
 
-        import_row = QHBoxLayout()
+        project_header = QHBoxLayout()
+        project_header.setSpacing(12)
+        self.json_project_status = QLabel("No active project")
+        self.json_project_status.setWordWrap(False)
+        self.json_project_status.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        project_header.addWidget(self.json_project_status, 1)
+
         self.import_timeline_json_button = QPushButton("Import Timeline JSON")
         self.import_timeline_json_button.setObjectName("Primary")
         self.import_timeline_json_button.clicked.connect(self._import_timeline_json)
-        import_row.addWidget(self.import_timeline_json_button)
-        import_row.addStretch(1)
-        layout.addLayout(import_row)
+        project_header.addWidget(self.import_timeline_json_button)
+        project_layout.addLayout(project_header)
+
+        project_metrics = QHBoxLayout()
+        project_metrics.setSpacing(16)
+        self.json_inventory_status = QLabel("No media inventory")
+        self.json_inventory_status.setObjectName("Muted")
+        self.json_inventory_status.setWordWrap(False)
+        project_metrics.addWidget(self.json_inventory_status)
+
+        self.json_timeline_status = QLabel("No timeline loaded")
+        self.json_timeline_status.setObjectName("Muted")
+        self.json_timeline_status.setWordWrap(False)
+        project_metrics.addWidget(self.json_timeline_status, 1)
+        project_layout.addLayout(project_metrics)
+
+        layout.addWidget(project_card)
         self.json_import_status = QLabel("")
-        self.json_import_status.setWordWrap(True)
         self.json_import_status.setObjectName("Muted")
+        self.json_import_status.setWordWrap(False)
         layout.addWidget(self.json_import_status)
-        self.json_import_status.hide()
 
         media_panel = QFrame(page)
         media_panel.setObjectName("PanelSubtle")
@@ -531,31 +548,30 @@ class CBuilderHost(QWidget):
         if not hasattr(self, "json_project_status"):
             return
         if not self.project or not self.project_root:
-            self.json_project_status.setText("No project selected. Open a project using the main project selector.")
-            self.json_inventory_status.setText("Media inventory is scanned automatically when a project opens.")
-            self.json_timeline_status.setText("No timeline loaded.")
+            self.json_project_status.setText("No active project")
+            self.json_inventory_status.setText("No media inventory")
+            self.json_timeline_status.setText("No timeline loaded")
             self.import_timeline_json_button.setEnabled(False)
             self._refresh_json_editor()
             return
         self.json_project_status.setText(
-            f"{self.project.get('title', self.project_root.name)}\n{self.project_root}"
+            f"{self.project.get('title', self.project_root.name)}  ·  {self.project_root}"
         )
+        self.json_project_status.setToolTip(str(self.project_root))
         self.json_inventory_status.setText(self.media_status.text())
         try:
             timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
             visual_count = sum(1 for clip in timeline.clips if clip.kind in {"video", "image"})
             self.json_timeline_status.setText(
-                f"Timeline: {visual_count} visual scenes · {len(timeline.clips)} total clips · "
+                f"{visual_count} visual scenes  ·  {len(timeline.clips)} clips  ·  "
                 f"{timeline.duration:.2f}s"
             )
         except (TypeError, ValueError):
-            self.json_timeline_status.setText("Timeline JSON needs validation.")
+            self.json_timeline_status.setText("Timeline needs validation")
         busy = bool(self.scan_worker and self.scan_worker.isRunning())
         self.import_timeline_json_button.setEnabled(not busy)
         if busy:
-            self.json_import_status.setText(
-                "Media inventory scan in progress. Timeline import will be available when it finishes."
-            )
+            self.json_import_status.setText("Scanning media…")
         self._refresh_json_editor()
 
     def _project_tab(self) -> QWidget:
