@@ -374,7 +374,8 @@ def render_native_project(
             if isinstance(native_text, dict):
                 style.update(native_text)
             style.setdefault("fontFamily", style.get("font", "Sans"))
-            style.setdefault("fontSizePx", style.get("size"))
+            if "fontSizePx" not in style and style.get("size") is not None:
+                style["fontSizePx"] = style["size"]
             style.setdefault("outlineColor", style.get("outline"))
             text_value = (
                 native_text.get("content", "") if isinstance(native_text, dict)
