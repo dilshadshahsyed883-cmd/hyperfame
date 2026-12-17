@@ -420,6 +420,12 @@ def render_native_project(
 
         if clip.clip_id in text_input_index:
             input_no = text_input_index[clip.clip_id]
+            text_props = clip.properties if isinstance(clip.properties, dict) else {}
+            text_native = text_props.get("text")
+            text_style = dict(text_props.get("style", {})) if isinstance(text_props.get("style"), dict) else {}
+            if isinstance(text_native, dict):
+                text_style.update(text_native)
+            text_style_opacity = max(0.0, min(1.0, _number(text_style.get("opacity"), 1.0)))
             text_chain = (
                 f"[{input_no}:v]trim=duration={clip.duration:.8f},"
                 f"setpts=PTS-STARTPTS+{start:.8f}/TB,"
@@ -428,7 +434,7 @@ def render_native_project(
                 f"rotate=angle='{rotation}*PI/180':ow=rotw(iw):oh=roth(ih):c=none:eval=frame,"
                 "format=rgba,"
                 f"geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':"
-                f"a='alpha(X,Y)*max(0,min(1,{_ff_expr(alpha_opacity)}))'"
+                f"a='alpha(X,Y)*max(0,min(1,{_ff_expr(alpha_opacity)}))*{text_style_opacity:.6f}'"
                 f"[vclip{index}]"
             )
             graph.append(text_chain)
