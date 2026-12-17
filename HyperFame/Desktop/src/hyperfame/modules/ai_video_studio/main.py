@@ -1248,19 +1248,21 @@ class MainWindow(QMainWindow):
 
 
     def make_windows_mcp(self):
-        page, lay = self.page_shell(
-            "Local MCP Server",
-            "Test HyperFame's local MCP tools and register them with Codex."
-        )
+        # This page is embedded inside Settings > Automation Controls, so it
+        # deliberately has no second page title or oversized outer margins.
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
 
         local_panel, local_layout = panel("Local MCP server")
         local_layout.addWidget(label(
-            "The server runs through a connected Codex or compatible MCP host using STDIO. "
-            "HyperFame does not start it automatically.", "Muted"
+            "Run the HyperFame MCP server through Codex or another compatible "
+            "STDIO host. HyperFame does not start it automatically.",
+            "Muted"
         ))
 
-        # Keep the established server identifier internally; users do not need
-        # to edit it for the normal HyperFame setup.
+        # Keep the established server identifier internal; no extra field is needed.
         self.mcp_server_name_input = QLineEdit("powershell", page)
         self.mcp_server_name_input.hide()
         config_path = Path.home() / ".codex" / "config.toml"
@@ -1274,7 +1276,7 @@ class MainWindow(QMainWindow):
         register.setObjectName("Primary")
         register.clicked.connect(self._register_mcp_server)
         local_actions.addWidget(test)
-        local_actions.addStretch()
+        local_actions.addStretch(1)
         local_actions.addWidget(register)
         local_layout.addLayout(local_actions)
 
@@ -1285,24 +1287,19 @@ class MainWindow(QMainWindow):
         log_panel, log_layout = panel("MCP activity")
         self.mcp_log = QTextEdit()
         self.mcp_log.setReadOnly(True)
-        self.mcp_log.setMinimumHeight(110)
+        self.mcp_log.setMinimumHeight(90)
+        self.mcp_log.setMaximumHeight(150)
         self.mcp_log.setFont(QFont("Consolas", 9))
         log_layout.addWidget(self.mcp_log)
+
         clear_log = QPushButton("Clear log")
         clear_log.clicked.connect(self.mcp_log.clear)
         log_actions = QHBoxLayout()
-        log_actions.addStretch()
+        log_actions.addStretch(1)
         log_actions.addWidget(clear_log)
         log_layout.addLayout(log_actions)
         lay.addWidget(log_panel)
 
-        lay.addWidget(label(
-            "Security: PowerShell commands run with your Windows account permissions. "
-            "Keep MCP access restricted to trusted clients and leave tool approval prompts enabled. "
-            "Never expose the MCP server directly to the public internet.",
-            "Muted"
-        ))
-        lay.addStretch()
         self._append_mcp_log("Local MCP controls ready. No server is auto-started.")
         return page
 
