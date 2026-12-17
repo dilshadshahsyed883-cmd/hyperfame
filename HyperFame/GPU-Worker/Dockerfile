@@ -3,7 +3,7 @@
 # Desktop packaging and runtime remain fully native to HyperFame.
 FROM rust:1.93-bookworm AS motion-generator
 WORKDIR /src
-COPY upstream/src/ ./
+COPY upstream/upstream/src/ ./
 RUN cargo build --locked --release -p concat-project --bin concat-motion-expand
 RUN cargo build --locked --release -p concat-text --bin concat-title-raster
 
@@ -26,9 +26,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=motion-generator /src/target/release/concat-motion-expand /usr/local/bin/concat-motion-expand
 COPY --from=motion-generator /src/target/release/concat-title-raster /usr/local/bin/concat-title-raster
 COPY upstream/cloud_render/scenebuilder/hybrid/ /opt/app/cloud_render/scenebuilder/hybrid/
-COPY upstream/src/crates/concat-effects/cinematic-luts/ /opt/app/cloud_render/scenebuilder/hybrid/cinematic_luts/
-COPY upstream/src/crates/concat-text/fonts/HankenGrotesk-SemiBold.ttf /opt/app/cloud_render/scenebuilder/hybrid/HankenGrotesk-SemiBold.ttf
-COPY upstream/src/crates/concat-text/fonts/ /opt/app/cloud_render/scenebuilder/hybrid/fonts/
+COPY upstream/upstream/src/crates/concat-effects/cinematic-luts/ /opt/app/cloud_render/scenebuilder/hybrid/cinematic_luts/
+COPY upstream/upstream/src/crates/concat-text/fonts/HankenGrotesk-SemiBold.ttf /opt/app/cloud_render/scenebuilder/hybrid/HankenGrotesk-SemiBold.ttf
+COPY upstream/upstream/src/crates/concat-text/fonts/ /opt/app/cloud_render/scenebuilder/hybrid/fonts/
 
 # Retry truncated package-index responses without changing pinned dependencies.
 RUN set -eu; \
@@ -56,7 +56,7 @@ ENV PATH=/opt/venv/bin:$PATH
 ENV LD_LIBRARY_PATH=/opt/venv/lib/python3.12/site-packages/nvidia/cublas/lib:/opt/venv/lib/python3.12/site-packages/nvidia/cudnn/lib:/opt/venv/lib/python3.12/site-packages/nvidia/cuda_runtime/lib:/opt/venv/lib/python3.12/site-packages/nvidia/cuda_nvrtc/lib:/usr/local/nvidia/lib64
 COPY upstream/cloud_render/scenebuilder/project_bundle.py /opt/app/cloud_render/scenebuilder/project_bundle.py
 COPY upstream/cloud_render/scenebuilder/gpu/ /opt/app/cloud_render/scenebuilder/gpu/
-COPY upstream/src/crates/concat/text-presets/ /opt/app/cloud_render/scenebuilder/gpu/text-presets/
+COPY upstream/upstream/src/crates/concat/text-presets/ /opt/app/cloud_render/scenebuilder/gpu/text-presets/
 
 # Build-time software capability checks; these do not claim a physical GPU test.
 RUN ffmpeg -hide_banner -decoders 2>/dev/null | grep -q mjpeg_cuvid \
