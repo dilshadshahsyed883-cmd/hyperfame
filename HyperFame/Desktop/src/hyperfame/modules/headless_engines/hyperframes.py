@@ -12,7 +12,10 @@ from typing import Any
 
 from hyperfame.integrations.hyperframes.adapter import HyperFramesAdapter
 from .context import project_context, revision_for, resolve_path
-from hyperfame.integrations.hyperframes.project_sync import (\n    WORKSPACE_DIRECTORY, is_current_sync, sync_project,\n    _normalize_nested_composition_source, _replace_impact_font_family,\n)
+from hyperfame.integrations.hyperframes.project_sync import (
+    WORKSPACE_DIRECTORY, is_current_sync, sync_project,
+    _normalize_nested_composition_source, _replace_impact_font_family,
+)
 from hyperfame.integrations.hyperframes.render_config import HyperFramesRenderConfig
 from .jobs import JobManager
 
@@ -302,7 +305,7 @@ def compose(path: str, composition_id: str, source_html: str, *, css: str = "",
         inline_css = _replace_impact_font_family(css)
         source_html = re.sub(
             r"</template\s*>",
-            lambda _match: "<style>\\n" + inline_css + "\\n</style>\\n</template>",
+            lambda _match: "<style>\n" + inline_css + "\n</style>\n</template>",
             source_html, count=1, flags=re.I,
         )
     if javascript:
