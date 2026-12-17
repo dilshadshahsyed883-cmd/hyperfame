@@ -64,7 +64,8 @@ jobs:
           set -euo pipefail
           python3 -m pip install --disable-pip-version-check pytest
           PYTHONPATH=HyperFame/Desktop/src python3 -m pytest \
-            HyperFame/Desktop/tests/test_gpu_worker_bundle_roundtrip.py -q
+            HyperFame/Desktop/tests/test_gpu_worker_bundle_roundtrip.py \
+            HyperFame/Desktop/tests/test_gpu_worker_compatibility.py -q
 
       - name: Build HyperFame GPU Worker image
         shell: bash
