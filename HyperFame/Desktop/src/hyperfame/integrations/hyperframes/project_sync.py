@@ -437,6 +437,7 @@ def is_current_sync(workspace: str | Path, project_document: dict[str, Any]) -> 
             and manifest.get("nested_compositions_sha256") == _nested_compositions_fingerprint(workspace_root)
             and (not needs_gsap or _has_gsap_loader(composition_source))
             and _nested_compositions_are_mounted(workspace_root)
+            and _ensure_stable_composition_ids(composition_source, "hyperfame") == composition_source
             and not _nested_compositions_need_normalization(workspace_root)
         )
     except (HyperFramesSyncError, OSError, ValueError, TypeError, KeyError):
@@ -948,6 +949,9 @@ def sync_project(project_root: str | Path, project_document: dict[str, Any]) -> 
     composition = _composition_html(
         project_document, timeline, asset_map, copied_paths, nested_mounts
     )
+    # Normalize every timeline-visible root element, including legacy nested
+    # composition hosts created before stable IDs were required by Studio.
+    composition = _ensure_stable_composition_ids(composition, "hyperfame")
     composition = _ensure_gsap_loader(composition, nested_gsap_required)
     composition_file = workspace / "index.html"
     manifest_file = workspace / "hyperfame-sync.json"
