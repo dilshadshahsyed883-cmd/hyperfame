@@ -541,11 +541,11 @@ def render_native_project(
                 f"scale=w='{text_scale_x}':"
                 f"h='{text_scale_y}':eval=frame,"
                 f"rotate=angle='{rotation}*PI/180':ow=rotw(iw):oh=roth(ih):c=none,"
-                "format=rgba,"
-                f"geq=r='{_ff_expr('r(X,Y)')}':g='{_ff_expr('g(X,Y)')}':"
-                f"b='{_ff_expr('b(X,Y)')}':a='{text_alpha}'"
-                f"[vclip{index}]"
+                "format=rgba"
             )
+            if text_style_opacity < 0.999999:
+                text_chain += f",colorchannelmixer=aa={text_style_opacity:.6f}"
+            text_chain += f"[vclip{index}]"
             graph.append(text_chain)
             x_expr = f"({width}-overlay_w)/2+({px})*overlay_w"
             y_expr = f"({height}-overlay_h)/2+({py})*overlay_h"
@@ -585,10 +585,22 @@ def render_native_project(
         chain += (
             f"scale=w='{scale_w_expr}':h='{scale_h_expr}':eval=frame,"
             f"rotate=angle='{rotation}*PI/180':ow=rotw(iw):oh=roth(ih):c=none,"
-            "format=rgba,"
-            f"geq=r='{_ff_expr('r(X,Y)')}':g='{_ff_expr('g(X,Y)')}':"
-            f"b='{_ff_expr('b(X,Y)')}':a='{alpha_expr}'"
+            "format=rgba"
         )
+        # Skip per-pixel geq when opacity is constant; retain it for keyframes/fades.
+        try:
+            static_opacity = float(alpha_opacity)
+        except (TypeError, ValueError):
+            static_opacity = None
+        if static_opacity is not None:
+            static_opacity = max(0.0, min(1.0, static_opacity))
+            if static_opacity < 0.999999:
+                chain += f",colorchannelmixer=aa={static_opacity:.6f}"
+        else:
+            chain += (
+                f",geq=r='{_ff_expr('r(X,Y)')}':g='{_ff_expr('g(X,Y)')}':"
+                f"b='{_ff_expr('b(X,Y)')}':a='{alpha_expr}'"
+            )
         blur = max(0.0, min(50.0, _number(props.get("blur", 0))))
         if blur:
             chain += f",gblur=sigma={blur:.4f}"
@@ -661,7 +673,7 @@ def render_native_project(
         try:
             assert process.stdout is not None
             started_at = time.monotonic()
-            encoder_stats: dict[str, Any] = {}
+            progress_block: dict[str, str] = {}
             for line in process.stdout:
                 if cancel_event is not None and cancel_event.is_set():
                     process.terminate()
@@ -674,38 +686,44 @@ def render_native_project(
                 key, _, value = line.strip().partition("=")
                 if not key:
                     continue
-                if key == "fps":
-                    encoder_stats["fps"] = _number(value, 0.0)
-                elif key == "speed":
-                    encoder_stats["speed"] = value.strip()
-                    speed_match = re.search(r"([0-9]+(?:\.[0-9]+)?)x", value)
-                    if speed_match:
-                        encoder_stats["speed_value"] = float(speed_match.group(1))
-                elif key == "frame":
-                    try:
-                        encoder_stats["frame"] = int(value)
-                    except ValueError:
-                        pass
-                elif key == "out_time_ms" and progress:
-                    done = min(duration, max(0.0, _number(value) / 1_000_000))
-                    elapsed = max(0.0, time.monotonic() - started_at)
-                    speed_value = _number(encoder_stats.get("speed_value"), 0.0)
-                    if speed_value > 0:
-                        remaining = max(0.0, duration - done) / speed_value
-                    elif done > 0 and elapsed > 0:
-                        remaining = max(0.0, duration - done) * elapsed / done
-                    else:
-                        remaining = None
+                progress_block[key] = value.strip()
+                # Consume a complete FFmpeg progress block so all metrics are
+                # from the same sample, not one update out of sync.
+                if key != "progress":
+                    continue
+                elapsed = max(0.0, time.monotonic() - started_at)
+                time_value = progress_block.get("out_time_us") or progress_block.get("out_time_ms")
+                done = min(duration, max(0.0, _number(time_value, 0.0) / 1_000_000))
+                try:
+                    frame = max(0, int(progress_block.get("frame", "0")))
+                except (TypeError, ValueError):
+                    frame = 0
+                reported_fps = _number(progress_block.get("fps"), 0.0)
+                fps_value = reported_fps if reported_fps > 0 else (
+                    frame / elapsed if frame > 0 and elapsed > 0 else None
+                )
+                speed_text = progress_block.get("speed", "")
+                average_speed = done / elapsed if elapsed > 0 and done > 0 else 0.0
+                # Early speed samples are dominated by filtergraph startup.
+                # Wait for meaningful media output before presenting an ETA.
+                eta_threshold = max(2.0, duration * 0.02)
+                remaining = (
+                    max(0.0, duration - done) / average_speed
+                    if elapsed >= 15.0 and done >= eta_threshold and average_speed > 0
+                    else None
+                )
+                if progress:
                     progress({
                         "stage": "Native FFmpeg · Encoding",
                         "done": done,
                         "total": duration,
-                        "fps": encoder_stats.get("fps"),
-                        "speed": encoder_stats.get("speed", ""),
-                        "frame": encoder_stats.get("frame"),
+                        "fps": fps_value,
+                        "speed": speed_text,
+                        "frame": frame,
                         "elapsed_seconds": elapsed,
                         "remaining_seconds": remaining,
                     })
+                progress_block.clear()
             return_code = process.wait()
         except Exception:
             if process.poll() is None:
