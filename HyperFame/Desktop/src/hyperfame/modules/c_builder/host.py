@@ -132,7 +132,19 @@ class CBuilderHost(QWidget):
         # adapters, but expose only the JSON-first planner workflow.
         self.tabs.hide()
         self.json_workspace = self._build_json_workspace()
-        layout.addWidget(self.json_workspace, 1)
+        self.workspace_tabs = QTabWidget(self)
+        self.workspace_tabs.setDocumentMode(True)
+        self.workspace_tabs.addTab(self.json_workspace, "Timeline & Editing")
+        self.creative_assets_panel = None
+        if self.project_context is not None:
+            # Reuse the full source-backed font, title, caption and preset system
+            # inside C Builder rather than exposing disconnected placeholder controls.
+            from hyperfame.modules.creative_assets.panel import CreativeAssetsPanel
+            self.creative_assets_panel = CreativeAssetsPanel(
+                self.settings, self.project_context, parent=self
+            )
+            self.workspace_tabs.addTab(self.creative_assets_panel, "Typography & Creative Assets")
+        layout.addWidget(self.workspace_tabs, 1)
         if self.project_context is not None:
             self.project_context.projectChanged.connect(self._on_shared_project_changed)
             self.project_context.projectUpdated.connect(self._on_shared_project_updated)
@@ -314,9 +326,24 @@ class CBuilderHost(QWidget):
         for title, widget in (
             ("Font family", self.font_family),
             ("Font size", self.font_size),
+            ("Font weight", self.caption_weight),
+            ("Italic", self.caption_italic),
             ("Text color", self.caption_color),
-            ("Text outline", self.caption_outline),
+            ("Outline color", self.caption_outline),
+            ("Outline width", self.caption_stroke_width),
+            ("Text alignment", self.caption_align),
             ("Caption position", self.caption_position),
+            ("Text shadow", self.caption_shadow),
+            ("Text background", self.caption_background),
+            ("Background opacity", self.caption_background_opacity),
+            ("Background padding X", self.caption_background_padding_x),
+            ("Background padding Y", self.caption_background_padding_y),
+            ("Background corner radius", self.caption_background_radius),
+            ("Letter spacing", self.caption_tracking),
+            ("Line height", self.caption_line_height),
+            ("Text opacity", self.caption_opacity),
+            ("Maximum text width", self.caption_max_width),
+            ("Text animation", self.caption_animation),
             ("Media fit", self.fit_mode),
             ("Canvas background", self.background_color),
             ("Transition", self.transition),
@@ -1044,6 +1071,70 @@ class CBuilderHost(QWidget):
         self.caption_outline = QLineEdit("#000000")
         self.caption_position = QComboBox()
         self.caption_position.addItems(["bottom", "center", "top"])
+        self.caption_weight = QComboBox()
+        for label, weight in (
+            ("Thin (100)", 100), ("Extra Light (200)", 200), ("Light (300)", 300),
+            ("Regular (400)", 400), ("Medium (500)", 500), ("Semi Bold (600)", 600),
+            ("Bold (700)", 700), ("Extra Bold (800)", 800), ("Black (900)", 900),
+        ):
+            self.caption_weight.addItem(label, weight)
+        self.caption_italic = QCheckBox("Italic")
+        self.caption_align = QComboBox()
+        self.caption_align.addItems(["left", "center", "right"])
+        self.caption_stroke_width = QDoubleSpinBox()
+        self.caption_stroke_width.setRange(0, 20)
+        self.caption_stroke_width.setDecimals(1)
+        self.caption_stroke_width.setSingleStep(0.5)
+        self.caption_stroke_width.setValue(2.0)
+        self.caption_shadow = QCheckBox("Enable text shadow")
+        self.caption_shadow.setChecked(True)
+        self.caption_background = QLineEdit()
+        self.caption_background.setPlaceholderText("Blank = transparent; otherwise #RRGGBB")
+        self.caption_background_opacity = QDoubleSpinBox()
+        self.caption_background_opacity.setRange(0, 1)
+        self.caption_background_opacity.setSingleStep(0.05)
+        self.caption_background_opacity.setValue(0.75)
+        self.caption_background_padding_x = QDoubleSpinBox()
+        self.caption_background_padding_x.setRange(0, 0.2)
+        self.caption_background_padding_x.setDecimals(3)
+        self.caption_background_padding_x.setSingleStep(0.005)
+        self.caption_background_padding_x.setValue(0.025)
+        self.caption_background_padding_y = QDoubleSpinBox()
+        self.caption_background_padding_y.setRange(0, 0.2)
+        self.caption_background_padding_y.setDecimals(3)
+        self.caption_background_padding_y.setSingleStep(0.005)
+        self.caption_background_padding_y.setValue(0.012)
+        self.caption_background_radius = QDoubleSpinBox()
+        self.caption_background_radius.setRange(0, 0.2)
+        self.caption_background_radius.setDecimals(3)
+        self.caption_background_radius.setSingleStep(0.005)
+        self.caption_background_radius.setValue(0.015)
+        self.caption_tracking = QDoubleSpinBox()
+        self.caption_tracking.setRange(-0.05, 0.2)
+        self.caption_tracking.setDecimals(3)
+        self.caption_tracking.setSingleStep(0.005)
+        self.caption_line_height = QDoubleSpinBox()
+        self.caption_line_height.setRange(0.5, 3.0)
+        self.caption_line_height.setDecimals(2)
+        self.caption_line_height.setSingleStep(0.05)
+        self.caption_line_height.setValue(1.2)
+        self.caption_opacity = QDoubleSpinBox()
+        self.caption_opacity.setRange(0, 1)
+        self.caption_opacity.setSingleStep(0.05)
+        self.caption_opacity.setValue(1.0)
+        self.caption_max_width = QDoubleSpinBox()
+        self.caption_max_width.setRange(0.2, 1.0)
+        self.caption_max_width.setDecimals(2)
+        self.caption_max_width.setSingleStep(0.02)
+        self.caption_max_width.setValue(0.84)
+        self.caption_animation = QComboBox()
+        for label, value in (
+            ("None — keep existing motion", "none"),
+            ("Fade In", "fade-in"), ("Fade Out", "fade-out"),
+            ("Fade In + Out", "fade-in-out"), ("Pop In", "pop-in"),
+            ("Slide Up", "slide-up"),
+        ):
+            self.caption_animation.addItem(label, value)
         self.fit_mode = QComboBox()
         self.fit_mode.addItems(["cover", "contain", "stretch"])
         self.background_color = QLineEdit("#000000")
@@ -1069,10 +1160,25 @@ class CBuilderHost(QWidget):
         self.music_supporting_volume.setSingleStep(0.05)
         self.music_supporting_volume.setValue(0.05)
         form.addRow("Font family", self.font_family)
-        form.addRow("Font size", self.font_size)
+        form.addRow("Font size (px)", self.font_size)
+        form.addRow("Font weight", self.caption_weight)
+        form.addRow("Italic", self.caption_italic)
         form.addRow("Text color (#RRGGBB)", self.caption_color)
         form.addRow("Outline color (#RRGGBB)", self.caption_outline)
+        form.addRow("Outline width (px)", self.caption_stroke_width)
+        form.addRow("Text alignment", self.caption_align)
         form.addRow("Caption position", self.caption_position)
+        form.addRow("Text shadow", self.caption_shadow)
+        form.addRow("Text background (#RRGGBB)", self.caption_background)
+        form.addRow("Background opacity", self.caption_background_opacity)
+        form.addRow("Background padding X", self.caption_background_padding_x)
+        form.addRow("Background padding Y", self.caption_background_padding_y)
+        form.addRow("Background radius", self.caption_background_radius)
+        form.addRow("Letter spacing", self.caption_tracking)
+        form.addRow("Line height", self.caption_line_height)
+        form.addRow("Text opacity", self.caption_opacity)
+        form.addRow("Maximum text width", self.caption_max_width)
+        form.addRow("Text animation", self.caption_animation)
         form.addRow("Image/video fit", self.fit_mode)
         form.addRow("Canvas background (#RRGGBB)", self.background_color)
         form.addRow("Transition metadata", self.transition)
@@ -1086,8 +1192,8 @@ class CBuilderHost(QWidget):
         apply_button.clicked.connect(self._apply_style)
         layout.addWidget(apply_button)
         note = QLabel(
-            "Typography, fit, transition, opacity and background settings are stored as native composition metadata. "
-            "A rendering adapter is still required to produce a rendered preview or final video."
+            "Typography styles are saved on native text clips and shared with the browser preview and native FFmpeg renderer. "
+            "Use the Typography & Creative Assets tab for bundled fonts, custom fonts, title presets, caption presets and SRT tools."
         )
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -1514,6 +1620,25 @@ class CBuilderHost(QWidget):
         self.caption_color.setText(p.caption_color)
         self.caption_outline.setText(p.caption_outline)
         self.caption_position.setCurrentText(p.caption_position)
+        weight_index = self.caption_weight.findData(p.caption_weight)
+        if weight_index >= 0:
+            self.caption_weight.setCurrentIndex(weight_index)
+        self.caption_italic.setChecked(p.caption_italic)
+        self.caption_align.setCurrentText(p.caption_align)
+        self.caption_stroke_width.setValue(p.caption_stroke_width)
+        self.caption_shadow.setChecked(p.caption_shadow)
+        self.caption_background.setText(p.caption_background)
+        self.caption_background_opacity.setValue(p.caption_background_opacity)
+        self.caption_background_padding_x.setValue(p.caption_background_padding_x)
+        self.caption_background_padding_y.setValue(p.caption_background_padding_y)
+        self.caption_background_radius.setValue(p.caption_background_radius)
+        self.caption_tracking.setValue(p.caption_tracking)
+        self.caption_line_height.setValue(p.caption_line_height)
+        self.caption_opacity.setValue(p.caption_opacity)
+        self.caption_max_width.setValue(p.caption_max_width)
+        animation_index = self.caption_animation.findData(p.caption_animation)
+        if animation_index >= 0:
+            self.caption_animation.setCurrentIndex(animation_index)
         self.fit_mode.setCurrentText(p.fit_mode)
         self.background_color.setText(p.background_color)
         self.opacity.setValue(p.opacity)
@@ -2359,6 +2484,21 @@ class CBuilderHost(QWidget):
             caption_color=self.caption_color.text().strip(),
             caption_outline=self.caption_outline.text().strip(),
             caption_position=self.caption_position.currentText(),
+            caption_weight=int(self.caption_weight.currentData() or 700),
+            caption_italic=self.caption_italic.isChecked(),
+            caption_align=self.caption_align.currentText(),
+            caption_stroke_width=self.caption_stroke_width.value(),
+            caption_shadow=self.caption_shadow.isChecked(),
+            caption_background=self.caption_background.text().strip(),
+            caption_background_opacity=self.caption_background_opacity.value(),
+            caption_background_padding_x=self.caption_background_padding_x.value(),
+            caption_background_padding_y=self.caption_background_padding_y.value(),
+            caption_background_radius=self.caption_background_radius.value(),
+            caption_tracking=self.caption_tracking.value(),
+            caption_line_height=self.caption_line_height.value(),
+            caption_opacity=self.caption_opacity.value(),
+            caption_max_width=self.caption_max_width.value(),
+            caption_animation=str(self.caption_animation.currentData() or "none"),
             fit_mode=self.fit_mode.currentText(),
             background_color=self.background_color.text().strip(),
             transition=str(self.transition.currentData() or "cut"),
@@ -2740,19 +2880,51 @@ class CBuilderHost(QWidget):
             preferences = self._preferences()
             timeline = TimelineDocument.from_dict(self.project.get("timeline", {}))
             style = {
-                "font": preferences.caption_font, "size": preferences.caption_size,
-                "color": preferences.caption_color, "outline": preferences.caption_outline,
+                "font": preferences.caption_font,
+                "fontFamily": preferences.caption_font,
+                "size": preferences.caption_size,
+                "fontSizePx": preferences.caption_size,
+                "fontWeight": preferences.caption_weight,
+                "italic": preferences.caption_italic,
+                "color": preferences.caption_color,
+                "outline": preferences.caption_outline,
+                "outlineColor": preferences.caption_outline,
+                "strokeColor": preferences.caption_outline,
+                "strokeWidth": preferences.caption_stroke_width,
                 "position": preferences.caption_position,
+                "align": preferences.caption_align,
+                "shadow": preferences.caption_shadow,
+                "background": preferences.caption_background,
+                "backgroundOpacity": preferences.caption_background_opacity,
+                "backgroundPaddingX": preferences.caption_background_padding_x,
+                "backgroundPaddingY": preferences.caption_background_padding_y,
+                "backgroundRadius": preferences.caption_background_radius,
+                "tracking": preferences.caption_tracking,
+                "lineHeight": preferences.caption_line_height,
+                "opacity": preferences.caption_opacity,
+                "maxWidth": preferences.caption_max_width,
             }
             for clip in timeline.clips:
-                if not (
-                    clip.properties.get("c_builder_generated")
-                    or clip.properties.get("c_builder_manual")
-                ):
+                properties = clip.properties if isinstance(clip.properties, dict) else {}
+                is_c_builder_clip = bool(
+                    properties.get("c_builder_generated") or properties.get("c_builder_manual")
+                )
+                if not is_c_builder_clip:
                     continue
-                if clip.properties.get("role") == "caption":
-                    clip.properties["style"] = style
-                elif clip.properties.get("role") == "visual":
+                if clip.kind == "text" or properties.get("role") in {"caption", "typography", "title"}:
+                    properties["style"] = deepcopy(style)
+                    native_text = properties.get("text")
+                    if isinstance(native_text, dict):
+                        native_text = deepcopy(native_text)
+                        native_text.update({
+                            key: value for key, value in style.items()
+                            if key not in {"font", "size", "outline"}
+                        })
+                        properties["text"] = native_text
+                    if preferences.caption_animation != "none":
+                        self._apply_caption_animation(properties, float(clip.duration), preferences.caption_animation)
+                    clip.properties = properties
+                elif properties.get("role") == "visual":
                     clip.properties.update({
                         "fit_mode": preferences.fit_mode,
                         "background_color": preferences.background_color,
@@ -2771,6 +2943,64 @@ class CBuilderHost(QWidget):
             self.plan_status.setText("C Builder style settings saved to project composition metadata.")
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Typography & Scenes", str(exc))
+
+    @staticmethod
+    def _apply_caption_animation(properties: dict, duration: float, animation: str) -> None:
+        """Apply a small, editable entrance/exit animation using native keyframes."""
+        affected = {
+            "fade-in": {"opacity"},
+            "fade-out": {"opacity"},
+            "fade-in-out": {"opacity"},
+            "pop-in": {"opacity", "scale_x", "scale_y"},
+            "slide-up": {"opacity", "position_y"},
+        }.get(animation, set())
+        if not affected:
+            return
+        key_name = "keys" if isinstance(properties.get("keys"), list) else "keyframes"
+        current = properties.get(key_name, [])
+        existing = normalize_keyframes(current) if isinstance(current, list) else []
+        merged = [row for row in existing if row["property"] not in affected]
+        span = max(0.05, min(0.35, max(0.05, duration) * 0.25))
+        end = max(span, duration)
+        if animation == "fade-in":
+            merged.extend([
+                {"time": 0.0, "property": "opacity", "value": 0.0, "interpolation": "ease-out"},
+                {"time": min(span, end), "property": "opacity", "value": 1.0, "interpolation": "linear"},
+            ])
+        elif animation == "fade-out":
+            merged.extend([
+                {"time": max(0.0, end - span), "property": "opacity", "value": 1.0, "interpolation": "linear"},
+                {"time": end, "property": "opacity", "value": 0.0, "interpolation": "ease-in"},
+            ])
+        elif animation == "fade-in-out":
+            merged.extend([
+                {"time": 0.0, "property": "opacity", "value": 0.0, "interpolation": "ease-out"},
+                {"time": min(span, end / 2), "property": "opacity", "value": 1.0, "interpolation": "linear"},
+                {"time": max(min(span, end / 2), end - span), "property": "opacity", "value": 1.0, "interpolation": "linear"},
+                {"time": end, "property": "opacity", "value": 0.0, "interpolation": "ease-in"},
+            ])
+        elif animation == "pop-in":
+            merged.extend([
+                {"time": 0.0, "property": "opacity", "value": 0.0, "interpolation": "ease-out"},
+                {"time": min(span, end), "property": "opacity", "value": 1.0, "interpolation": "linear"},
+                {"time": 0.0, "property": "scale_x", "value": 0.82, "interpolation": "ease-out"},
+                {"time": min(span, end), "property": "scale_x", "value": 1.0, "interpolation": "linear"},
+                {"time": 0.0, "property": "scale_y", "value": 0.82, "interpolation": "ease-out"},
+                {"time": min(span, end), "property": "scale_y", "value": 1.0, "interpolation": "linear"},
+            ])
+        elif animation == "slide-up":
+            merged.extend([
+                {"time": 0.0, "property": "opacity", "value": 0.0, "interpolation": "ease-out"},
+                {"time": min(span, end), "property": "opacity", "value": 1.0, "interpolation": "linear"},
+                {"time": 0.0, "property": "position_y", "value": 0.08, "interpolation": "ease-out"},
+                {"time": min(span, end), "property": "position_y", "value": 0.0, "interpolation": "linear"},
+            ])
+        normalized = normalize_keyframes(merged)
+        properties[key_name] = normalized
+        if key_name == "keys" and "keyframes" in properties:
+            properties["keyframes"] = normalized
+        elif key_name == "keyframes" and "keys" in properties:
+            properties["keys"] = normalized
 
     def _refresh_timeline(self) -> None:
         if not self.project:
