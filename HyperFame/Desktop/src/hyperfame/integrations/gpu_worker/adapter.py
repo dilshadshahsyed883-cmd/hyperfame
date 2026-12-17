@@ -457,7 +457,8 @@ def _transition_spec(clip, properties: dict[str, Any]) -> dict[str, Any] | None:
                 + ", ".join(sorted(set(raw) - allowed))
             )
         transition_id = raw.get("id")
-        if transition_id not in _supported_gpu_transition_ids():
+        if (not isinstance(transition_id, str)
+                or transition_id not in _supported_gpu_transition_ids()):
             raise GPUCompatibilityError(
                 f"Clip {clip.clip_id} uses an unknown Scene Builder GPU transition ID: "
                 f"{transition_id!r}."
@@ -879,8 +880,13 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
         source = next((item for item in timeline.clips if item.clip_id == source_id), None)
         if source is None or source.kind not in {"audio", "video"}:
             raise GPUCompatibilityError("GPU captions must reference an existing audio/video source clip.")
-        if caption_request.get("wordTimestamps") is not True or caption_request.get("model") != "small":
-            raise GPUCompatibilityError("GPU captions require the supported small model and word timestamps.")
+        supported_asr_models = {"tiny", "base", "small", "medium", "large-v3", "turbo"}
+        if (caption_request.get("wordTimestamps") is not True
+                or caption_request.get("model") not in supported_asr_models):
+            raise GPUCompatibilityError(
+                "GPU captions require a Scene Builder-supported CUDA ASR model "
+                "and real word timestamps."
+            )
         try:
             catalogue = build_catalogue()
         except AssetSourceUnavailable as exc:
