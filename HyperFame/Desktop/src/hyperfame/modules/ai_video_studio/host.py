@@ -723,24 +723,38 @@ class AIStudioHost(QWidget):
         if controller is None or not hasattr(controller, "render_button"):
             return
         project_root = Path(root) if root else self.project_context.root
+        native_project = bool(
+            project_root and (Path(project_root) / "hyperfame.project.json").is_file()
+        )
         if project_root is None:
             ready, missing = False, ["active HyperFame project"]
         else:
             from .engines.video_renderer import check_render_capability
             ready, missing = check_render_capability(project_root)
-        ready = not missing
-        controller.render_button.setEnabled(ready)
+        controller.render_button.setEnabled(bool(ready))
         if hasattr(controller, "render_status"):
-            if ready:
+            if ready and native_project:
                 controller.render_status.setText(
-                    "Ready · original AI Video Studio FFmpeg export. This legacy renderer uses production artifacts, "
-                    "not C Builder scene timing or native keyframes."
+                    "Ready · Native FFmpeg will render the saved timeline and its imported media. "
+                    "Legacy narration/transcript pipeline files are not required."
+                )
+            elif ready:
+                controller.render_status.setText(
+                    "Ready · Original AI Video Studio pipeline export."
                 )
             else:
-                controller.render_status.setText("Not ready · missing " + ", ".join(missing))
-        controller.render_button.setToolTip(
-            "Renders the original AI Video Studio pipeline output; native C Builder timeline/keyframes are not mapped by this renderer."
-        )
+                controller.render_status.setText("Not ready · " + ", ".join(missing))
+        if native_project:
+            controller.render_button.setToolTip(
+                "Renders the active HyperFame timeline directly with native FFmpeg, including "
+                "timeline media, text overlays and keyframes. Independent of the legacy pipeline, "
+                "Scene Builder and HyperFrames."
+            )
+        else:
+            controller.render_button.setToolTip(
+                "Renders a legacy AI Video Studio project. It requires narration, transcript "
+                "and pipeline media artifacts."
+            )
     def set_active_project(self, root, document) -> None:
         if self._controller is None:
             return
