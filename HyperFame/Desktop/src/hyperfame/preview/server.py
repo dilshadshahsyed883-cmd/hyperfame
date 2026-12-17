@@ -478,8 +478,11 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
    const x=safeNumber(p.offsetX),y=safeNumber(p.offsetY),scale=safeNumber(p.scale,1),rotation=safeNumber(p.rotation);
    el.style.zIndex=String(scene.order||0);
    if(scene.kind!=='audio'){
-     el.style.opacity=String(Math.max(0,Math.min(1,scene.opacity)));
+     const clipOpacity=Math.max(0,Math.min(1,safeNumber(scene.opacity,1)));
+     el.style.opacity=String(clipOpacity);
      if(scene.kind==='text'&&p.textStyle){
+       const textOpacity=Math.max(0,Math.min(1,safeNumber(style.opacity,1)));
+       el.style.opacity=String(clipOpacity*textOpacity);
        const family=String(style.fontFamily||'Hanken Grotesk').replace(/[^a-zA-Z0-9 _-]/g,'');
        const stack=[family,...(Array.isArray(style.fontStack)?style.fontStack:[])]
          .map(name=>String(name).replace(/[^a-zA-Z0-9 _-]/g,''))
@@ -498,7 +501,14 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
        el.style.wordSpacing=(safeNumber(style.wordSpacing)*100)+'cqh';
        const maxWidth=safeNumber(style.maxWidth,0);
        el.style.maxWidth=maxWidth>0?(Math.min(1,maxWidth)*100)+'%':'none';
-       if(style.background)el.style.background=String(style.background);
+       if(style.background){
+         const bg=String(style.background),match=/^#([0-9a-fA-F]{6})$/.exec(bg);
+         if(match){
+           const hex=match[1],alpha=Math.max(0,Math.min(1,safeNumber(style.backgroundOpacity,1)));
+           const red=parseInt(hex.slice(0,2),16),green=parseInt(hex.slice(2,4),16),blue=parseInt(hex.slice(4,6),16);
+           el.style.background='rgba('+red+','+green+','+blue+','+alpha+')';
+         }else el.style.background=bg;
+       }
        if(style.backgroundRadius)el.style.borderRadius=(safeNumber(style.backgroundRadius)*100)+'cqh';
        if(style.backgroundPaddingX||style.backgroundPaddingY)
          el.style.padding=(safeNumber(style.backgroundPaddingY)*100)+'cqh '+(safeNumber(style.backgroundPaddingX)*100)+'cqh';
