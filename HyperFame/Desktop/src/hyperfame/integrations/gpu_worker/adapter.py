@@ -16,7 +16,9 @@ from typing import Any
 
 from hyperfame.core.keyframes import normalize_keyframes
 from hyperfame.core.timeline import TimelineDocument, TimelineError
-from hyperfame.modules.creative_assets.catalog import AssetSourceUnavailable, build_catalogue, resolve_gpu_font_family
+from hyperfame.modules.creative_assets.catalog import (
+    AssetSourceUnavailable, build_catalogue, resolve_gpu_font_family, source_root,
+)
 from hyperfame.modules.creative_assets.transition_sfx import attach_render_projection
 
 
@@ -38,7 +40,8 @@ _EDITOR_ONLY_PROPERTIES = {
     "caption_source_clip_id", "concat_native_clip", "concat_native_kind",
     "concat_native_media_id", "keyframes", "c_builder_generated", "role", "keywords",
     "match_score", "fit_mode", "fitMode", "scaleX", "scaleY", "background_color", "transition",
-    "transition_duration", "style", "textStyle", "content", "transform", "blur",
+    "transition_duration", "transition_params", "transition_intensity",
+    "style", "textStyle", "content", "transform", "blur",
     "filter", "opacity", "section_id", "ducked_for_supporting", "caption_animation", "anchor_seconds", "source_filename",
 }
 
@@ -399,6 +402,101 @@ def _map_text_style(
     native_clip["text"] = style
 
 
+_LEGACY_GPU_TRANSITIONS = {
+    "cross-fade": "concat.cross-dissolve",
+    "fade-black": "concat.fade-black",
+    "fade-white": "concat.fade-white",
+    "push": "concat.push",
+    "wipe": "concat.linear-wipe",
+    "zoom": "concat.smooth-zoom",
+}
+
+
+def _supported_gpu_transition_ids() -> set[str]:
+    """Read transition IDs from the pinned Scene Builder GPU capability contract."""
+    try:
+        path = source_root() / "cloud_render/scenebuilder/hybrid/gpu_ui_capabilities.json"
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (AssetSourceUnavailable, OSError, ValueError) as exc:
+        raise GPUCompatibilityError(
+            "The pinned Scene Builder GPU transition catalogue is unavailable; "
+            "initialize/update Source/Scene-Builder before preparing this GPU project."
+        ) from exc
+    values = payload.get("transitions") if isinstance(payload, dict) else None
+    if (not isinstance(values, list) or not values
+            or any(not isinstance(item, str) or not item.startswith("concat.") for item in values)):
+        raise GPUCompatibilityError("The pinned Scene Builder GPU transition catalogue is malformed.")
+    # These two native IDs are accepted by the worker's validator even though
+    # they are not exposed in the pinned desktop transition gallery.
+    return set(values) | {"concat.push", "concat.linear-wipe"}
+
+
+def _transition_spec(clip, properties: dict[str, Any]) -> dict[str, Any] | None:
+    """Normalize HyperFame transition controls into the Scene Builder native schema."""
+    raw = properties.get("transition")
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        mode = raw.strip().casefold()
+        if mode in {"", "cut", "none"}:
+            return None
+        transition_id = _LEGACY_GPU_TRANSITIONS.get(mode)
+        if transition_id is None:
+            transition_id = mode
+            if transition_id not in _supported_gpu_transition_ids():
+                raise GPUCompatibilityError(
+                    f"Clip {clip.clip_id} uses a transition not present in the pinned "
+                    f"Scene Builder GPU catalogue: '{raw}'."
+                )
+        duration = properties.get("transition_duration", 0.35)
+        params = properties.get("transition_params")
+        intensity = properties.get("transition_intensity")
+    elif isinstance(raw, dict):
+        allowed = {"id", "duration", "params", "intensity"}
+        if set(raw) - allowed:
+            raise GPUCompatibilityError(
+                f"Clip {clip.clip_id} has unsupported transition fields: "
+                + ", ".join(sorted(set(raw) - allowed))
+            )
+        transition_id = raw.get("id")
+        if isinstance(transition_id, str):
+            transition_id = _LEGACY_GPU_TRANSITIONS.get(
+                transition_id.strip().casefold(), transition_id.strip()
+            )
+        if (not isinstance(transition_id, str)
+                or transition_id not in _supported_gpu_transition_ids()):
+            raise GPUCompatibilityError(
+                f"Clip {clip.clip_id} uses an unknown Scene Builder GPU transition ID: "
+                f"{transition_id!r}."
+            )
+        duration = raw.get("duration", properties.get("transition_duration", 0.35))
+        params = raw.get("params", properties.get("transition_params"))
+        intensity = raw.get("intensity", properties.get("transition_intensity"))
+    else:
+        raise GPUCompatibilityError(
+            f"Clip {clip.clip_id} transition must be a native transition ID or object."
+        )
+
+    if (not isinstance(transition_id, str) or not transition_id
+            or type(duration) not in (int, float)
+            or not math.isfinite(float(duration)) or float(duration) <= 0):
+        raise GPUCompatibilityError(f"Clip {clip.clip_id} has invalid transition ID or duration.")
+    if params is not None and not isinstance(params, dict):
+        raise GPUCompatibilityError(f"Clip {clip.clip_id} transition params must be an object.")
+    spec: dict[str, Any] = {"id": transition_id, "duration": float(duration)}
+    if params:
+        spec["params"] = deepcopy(params)
+    if intensity is not None:
+        if (type(intensity) not in (int, float)
+                or not math.isfinite(float(intensity))
+                or not 0 <= float(intensity) <= 1):
+            raise GPUCompatibilityError(
+                f"Clip {clip.clip_id} transition intensity must be between 0 and 1."
+            )
+        spec["intensity"] = float(intensity)
+    return spec
+
+
 def _map_desktop_visual_properties(
     clip,
     properties: dict[str, Any],
@@ -550,42 +648,25 @@ def _map_desktop_visual_properties(
         native_clip["background"] = {"kind": "color", "color": color}
         native_clip["canvasRole"] = "backdrop"
 
-    transition = properties.get("transition")
-    if transition is not None and str(transition).strip().casefold() not in {"", "cut", "none"}:
-        mode = str(transition).strip().casefold()
-        transition_ids = {
-            "cross-fade": "concat.cross-dissolve",
-            "fade-black": "concat.fade-black",
-            "push": "concat.push",
-            "wipe": "concat.linear-wipe",
-        }
-        if mode not in transition_ids:
-            raise GPUCompatibilityError(
-                f"Clip {clip.clip_id} uses unsupported transition '{transition}'."
-            )
+    transition_spec = _transition_spec(clip, properties)
+    if transition_spec is not None:
         if native_kind not in {"image", "video"}:
             raise GPUCompatibilityError(
-                f"Transition '{mode}' is supported only between image/video clips."
+                f"Transition '{transition_spec['id']}' is supported only between image/video clips."
             )
-        if previous_visual is not None:
-            previous, previous_kind = previous_visual
-            if (
-                previous_kind in {"image", "video"}
-                and previous.track_id == clip.track_id
-                and abs(previous.end - clip.start) < 0.5 / 30.0
-            ):
-                try:
-                    duration = float(properties.get("transition_duration", 0.35))
-                except (TypeError, ValueError) as exc:
-                    raise GPUCompatibilityError(f"Clip {clip.clip_id} has invalid transition duration.") from exc
-                if not math.isfinite(duration) or duration <= 0:
-                    raise GPUCompatibilityError(f"Clip {clip.clip_id} transition duration must be positive.")
-                spec = {"id": transition_ids[mode], "duration": duration}
-                if mode == "push":
-                    spec["params"] = {"direction": 0}
-                elif mode == "wipe":
-                    spec["params"] = {"direction": 0, "softness": 20}
-                native_clip["transitionIn"] = spec
+        if previous_visual is None:
+            raise GPUCompatibilityError(
+                f"Clip {clip.clip_id} requests a transition but has no preceding visual clip on its track."
+            )
+        previous, previous_kind = previous_visual
+        if (previous_kind not in {"image", "video"}
+                or previous.track_id != clip.track_id
+                or abs(previous.end - clip.start) >= 0.5 / 30.0):
+            raise GPUCompatibilityError(
+                f"Clip {clip.clip_id} requests a transition without an adjacent image/video clip "
+                "on the same track."
+            )
+        native_clip["transitionIn"] = transition_spec
 
 
 def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> dict[str, Any]:
@@ -805,8 +886,13 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
         source = next((item for item in timeline.clips if item.clip_id == source_id), None)
         if source is None or source.kind not in {"audio", "video"}:
             raise GPUCompatibilityError("GPU captions must reference an existing audio/video source clip.")
-        if caption_request.get("wordTimestamps") is not True or caption_request.get("model") != "small":
-            raise GPUCompatibilityError("GPU captions require the supported small model and word timestamps.")
+        supported_asr_models = {"tiny", "base", "small", "medium", "large-v3", "turbo"}
+        if (caption_request.get("wordTimestamps") is not True
+                or caption_request.get("model") not in supported_asr_models):
+            raise GPUCompatibilityError(
+                "GPU captions require a Scene Builder-supported CUDA ASR model "
+                "and real word timestamps."
+            )
         try:
             catalogue = build_catalogue()
         except AssetSourceUnavailable as exc:

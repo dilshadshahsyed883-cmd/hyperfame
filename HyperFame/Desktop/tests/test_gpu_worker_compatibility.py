@@ -210,3 +210,127 @@ def test_raw_ffmpeg_filtergraphs_are_rejected_instead_of_dropped(tmp_path):
         assert "raw FFmpeg filter string" in str(exc)
     else:
         raise AssertionError("Raw FFmpeg filtergraphs must be rejected before GPU upload.")
+
+def _write_gpu_transition_catalogue(root: Path, monkeypatch, transition_ids):
+    catalogue = root / "cloud_render" / "scenebuilder" / "hybrid" / "gpu_ui_capabilities.json"
+    catalogue.parent.mkdir(parents=True)
+    import json
+
+    catalogue.write_text(json.dumps({"transitions": transition_ids}), encoding="utf-8")
+    monkeypatch.setattr(adapter, "source_root", lambda: root)
+
+
+def test_full_scene_builder_transition_id_and_controls_map_without_loss(tmp_path, monkeypatch):
+    _write_gpu_transition_catalogue(tmp_path, monkeypatch, ["concat.blur-dissolve"])
+    (tmp_path / "first.png").write_bytes(b"first")
+    (tmp_path / "second.png").write_bytes(b"second")
+    track = TimelineTrack(name="Visuals", kind="video", track_id="V1", order=0)
+    first = TimelineClip(
+        asset_id="first", track_id="V1", start=0, duration=2,
+        kind="image", clip_id="visual-1",
+    )
+    second = TimelineClip(
+        asset_id="second", track_id="V1", start=2, duration=2,
+        kind="image", clip_id="visual-2",
+        properties={
+            "transition": {
+                "id": "concat.blur-dissolve",
+                "duration": 0.6,
+                "params": {"softness": 1.2, "strength": 45},
+            },
+        },
+    )
+    assets = [
+        {"asset_id": "first", "path": "first.png", "media_type": "image"},
+        {"asset_id": "second", "path": "second.png", "media_type": "image"},
+    ]
+
+    manifest = adapter.build_concat_manifest(
+        tmp_path, _project(tmp_path, [first, second], [track], assets)
+    )
+    native = next(item for item in manifest["clips"] if item["id"] == "visual-2")
+
+    assert native["transitionIn"] == {
+        "id": "concat.blur-dissolve",
+        "duration": 0.6,
+        "params": {"softness": 1.2, "strength": 45},
+    }
+
+
+def test_unknown_scene_builder_transition_is_rejected_before_packaging(tmp_path, monkeypatch):
+    _write_gpu_transition_catalogue(tmp_path, monkeypatch, ["concat.blur-dissolve"])
+    (tmp_path / "first.png").write_bytes(b"first")
+    (tmp_path / "second.png").write_bytes(b"second")
+    track = TimelineTrack(name="Visuals", kind="video", track_id="V1", order=0)
+    first = TimelineClip(
+        asset_id="first", track_id="V1", start=0, duration=2,
+        kind="image", clip_id="visual-1",
+    )
+    second = TimelineClip(
+        asset_id="second", track_id="V1", start=2, duration=2,
+        kind="image", clip_id="visual-2",
+        properties={"transition": "concat.not-a-real-transition"},
+    )
+    assets = [
+        {"asset_id": "first", "path": "first.png", "media_type": "image"},
+        {"asset_id": "second", "path": "second.png", "media_type": "image"},
+    ]
+
+    try:
+        adapter.build_concat_manifest(
+            tmp_path, _project(tmp_path, [first, second], [track], assets)
+        )
+    except adapter.GPUCompatibilityError as exc:
+        assert "not present in the pinned Scene Builder GPU catalogue" in str(exc)
+    else:
+        raise AssertionError("Unknown native GPU transitions must fail before ZIP creation.")
+
+
+def test_imported_native_effects_transitions_masks_and_motion_survive_gpu_export(tmp_path):
+    media = tmp_path / "clip.mp4"
+    media.write_bytes(b"video placeholder")
+    track = TimelineTrack(name="Visuals", kind="video", track_id="V1", order=0)
+    native_clip = {
+        "id": "native-clip",
+        "kind": "video",
+        "trackId": "V1",
+        "mediaId": "asset-1",
+        "videoEffects": [
+            {"id": "concat.adjust", "params": {"exposure": 0.5}, "enabled": True},
+            {"id": "concat.lut-teal-orange", "params": {"intensity": 75}, "enabled": True},
+            {"id": "concat.particles-snow", "params": {"amount": 0.4}, "enabled": True},
+        ],
+        "transitionIn": {
+            "id": "concat.blur-dissolve",
+            "duration": 0.5,
+            "params": {"softness": 1.1, "strength": 42},
+        },
+        "mask": {"shape": "rounded-rectangle", "width": 0.8, "height": 0.8},
+        "keys": [
+            {"property": "scale", "at": 0.0, "value": 1.0, "ease": "linear"},
+            {"property": "scale", "at": 1.0, "value": 1.2, "ease": "out"},
+        ],
+        "speedCurve": [{"at": 0.0, "speed": 1.0}, {"at": 1.0, "speed": 1.5}],
+        "blend": "screen",
+    }
+    clip = TimelineClip(
+        asset_id="asset-1", track_id="V1", start=0, duration=2,
+        kind="video", clip_id="native-clip",
+        properties={"concat_native_clip": native_clip, "concat_native_kind": "video"},
+    )
+    assets = [{
+        "asset_id": "asset-1", "path": str(media), "media_type": "video",
+        "duration": 3, "has_audio": True, "has_video": True,
+    }]
+
+    manifest = adapter.build_concat_manifest(
+        tmp_path, _project(tmp_path, [clip], [track], assets)
+    )
+    exported = manifest["clips"][0]
+
+    assert exported["videoEffects"] == native_clip["videoEffects"]
+    assert exported["transitionIn"] == native_clip["transitionIn"]
+    assert exported["mask"] == native_clip["mask"]
+    assert exported["keys"] == native_clip["keys"]
+    assert exported["speedCurve"] == native_clip["speedCurve"]
+    assert exported["blend"] == "screen"

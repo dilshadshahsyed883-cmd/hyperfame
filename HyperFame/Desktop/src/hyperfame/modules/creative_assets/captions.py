@@ -30,6 +30,8 @@ _GPU_STYLE_FIELDS = {
     "wordSpacing", "maxLines",
 }
 
+GPU_ASR_MODELS = ("tiny", "base", "small", "medium", "large-v3", "turbo")
+
 
 def _timestamp_ms(value: str) -> int:
     match = _TIMESTAMP.fullmatch(value.strip())
@@ -419,7 +421,12 @@ def configure_gpu_caption_request(
     *,
     word_group: dict[str, int] | None = None,
     language: str | None = None,
+    model: str = "small",
 ) -> dict[str, Any]:
+    if model not in GPU_ASR_MODELS:
+        raise CreativeAssetError(
+            "GPU speech model must be one of: " + ", ".join(GPU_ASR_MODELS) + "."
+        )
     preset = builtin_caption_preset(preset_id)
     add_font_to_project(context, preset["style"].get("fontFamily", "Hanken Grotesk"))
     root, document = _open_project(context)
@@ -446,7 +453,7 @@ def configure_gpu_caption_request(
     request = {
         "version": 1,
         "sourceClipId": source_clip.clip_id,
-        "model": "small",
+        "model": model,
         "language": language,
         "wordTimestamps": True,
         "preset": preset_id,
@@ -465,6 +472,7 @@ def configure_gpu_caption_request(
         "style": saved_style,
         "position": position,
         "sourceClipId": source_clip.clip_id,
+        "model": model,
     }
     if word_group is not None:
         request["wordGroup"] = dict(word_group)
