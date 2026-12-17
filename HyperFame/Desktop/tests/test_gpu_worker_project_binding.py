@@ -31,3 +31,18 @@ def test_prepared_gpu_bundle_is_bound_to_active_project_revision(tmp_path):
     page.set_active_project(project_root, edited_project)
     assert not page._bundle_matches_active_project()
     assert page.prepare_button.isEnabled()
+
+    creative_change = {
+        **project,
+        "metadata": {
+            "creative_assets": {
+                "gpu_caption_request": {
+                    "sourceClipId": "audio-1",
+                    "model": "turbo",
+                    "wordTimestamps": True,
+                }
+            }
+        },
+    }
+    page.set_active_project(project_root, creative_change)
+    assert not page._bundle_matches_active_project()
