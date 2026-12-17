@@ -91,15 +91,15 @@ class GPUWorkerPage(QWidget):
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(10)
 
-        self.prepare_button = QPushButton("Prepare GPU ZIP")
-        self.prepare_button.setMinimumHeight(38)
-        layout.addWidget(self.prepare_button)
-
         layout.addWidget(QLabel("Prepared ZIP file"))
         self.bundle_path_edit = QLineEdit()
         self.bundle_path_edit.setReadOnly(True)
         self.bundle_path_edit.setPlaceholderText("The ZIP file location will appear here.")
         layout.addWidget(self.bundle_path_edit)
+
+        self.prepare_button = QPushButton("Prepare GPU ZIP")
+        self.prepare_button.setMinimumHeight(38)
+        layout.addWidget(self.prepare_button)
 
         self.bundle_status = QLabel("No ZIP prepared.")
         self.bundle_status.setWordWrap(True)
