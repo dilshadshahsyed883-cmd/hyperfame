@@ -120,7 +120,7 @@ This implementation status is based on committed source inspection. It is not a 
 ### Remaining work
 - Implement and test the native FFmpeg export path so exported videos interpret the native keyframe data; the current original AI Video Studio renderer does not yet guarantee this.
 - Complete engine-wide capability/preflight reporting and make unsupported native properties explicit before each render. FFmpeg artifact preflight, HyperFrames sync freshness and GPU bundle validation are implemented; broader native-feature compatibility reporting remains.
-- Finish C Builder parity for transitions, overlays, typography, captions, trimming and duration controls while keeping the UI scene/object-oriented.
+- Finish C Builder parity for transitions, overlays, trimming and duration controls while keeping the UI scene/object-oriented. Typography and caption editing now use the shared Creative Assets workflows; native FFmpeg still reports rounded text-background corners and automatic wrapping as unsupported.
 - Add granular MCP capability permission controls; the current Settings panel reports the prompt-approval default and existing allowlisted workflow/security behavior.
 - Validate the official HyperFrames Studio preview against the pinned upstream runtime on Windows, including playback, seek and fullscreen.
 - A dedicated CI job now verifies the original Concat ZIP pack/restore round-trip. Validate the live remote GPU Worker upload/render/download flow without modifying the worker.
@@ -139,8 +139,10 @@ This branch update records implementation and automated checks, not production r
 - SHA-256 asset manifest generation, including synthesized WAV hashes and license/source metadata.
 - Offline SFX browser, deterministic upstream waveform synthesis, persistent favorites, user WAV Mine library and project-owned sound copies.
 - Render-only transition-SFX manifest projection with reserved ID and project-local cache validation; source project data is not mutated during projection.
-- Bundled font installation with the upstream Inter/Hanken/Noto script fallback stack; custom TTF/OTF fonts are supported for local preview and explicitly rejected by GPU preflight when not portable.
+- Bundled font installation with the upstream Inter/Hanken/Noto script fallback stack; custom TTF/OTF fonts are supported for local preview and project-local native FFmpeg rendering, while remote GPU preflight rejects non-portable custom fonts.
 - General text preset import/title creation, nine GPU caption styles, staged non-destructive SRT preview, SRT/word-timing export, GPU caption request/artifact validation, custom caption preset CRUD and apply-to-selected/all actions.
+- C Builder embeds the source-backed Creative Assets panel for its font library, title presets, caption presets, custom fonts and SRT workflows; its typography inspector now exposes weight, italic, alignment, stroke, shadow, background, opacity, spacing, line height, width and entrance/exit animation presets.
+- Native FFmpeg text rendering resolves project-owned font faces by family, weight and italic style, and renders text opacity, alignment, outline, shadow, background alpha/padding, letter spacing and line height. Rounded background corners and automatic wrapping are surfaced as renderer limitations.
 - Native non-destructive Adjust + LUT grading stages, independent LUT intensity, selective clear that preserves manual effects, and a separate read-only view of the 21 source filter looks.
 - Project-owned PNG overlays on a dedicated top video track.
 - Shared project undo/redo support for Creative Assets edits and regression tests.
@@ -148,7 +150,7 @@ This branch update records implementation and automated checks, not production r
 ### Remaining issue #9 limitations
 - The four combined preset labels (Cinematic, Sports Vibrant, Dark Documentary and Natural HD) are known, but their exact LUT/filter recipes are not present in the pinned source files. They are listed but Apply remains disabled until the exact values are supplied.
 - Browser preview does not emulate the GPU Adjust/LUT renderer; final render remains authoritative.
-- User-installed custom fonts are local-preview only; GPU rendering reports a compatibility error rather than substituting a bundled face.
+- Remote GPU rendering rejects user-installed custom fonts that are not portable; local preview and project-local native FFmpeg rendering can use project-installed TTF/OTF files.
 - Remote asset shelves are optional and are not required for offline operation.
 - Regression tests have been added; execution status is pending CI.
 
