@@ -78,6 +78,116 @@ def _discover_nested_compositions(workspace: Path) -> dict[str, Path]:
 
 
 
+
+def _replace_impact_font_family(source: str) -> str:
+    """Use a deterministic Google Font substitute instead of an unavailable OS font."""
+    return re.sub(
+        r"(?i)(font-family\s*:\s*[^;{}]*?)\bImpact\b",
+        lambda match: re.sub(r"(?i)\bImpact\b", "Anton", match.group(0)),
+        source,
+    )
+
+
+def _ensure_stable_composition_ids(source: str, composition_id: str) -> str:
+    """Give every timed composition element a stable, editable DOM identity."""
+    counter = 0
+
+    def add_id(match: re.Match[str]) -> str:
+        nonlocal counter
+        tag = match.group(0)
+        if not re.search(r"\bdata-(?:start|composition-id)\s*=", tag, re.I):
+            return tag
+        if re.search(r"(?<![\w:-])id\s*=", tag, re.I):
+            return tag
+        counter += 1
+        suffix = "/>" if tag.endswith("/>") else ">"
+        body = tag[:-2] if suffix == "/>" else tag[:-1]
+        return f'{body} id="{composition_id}-scene-{counter:02d}"{suffix}'
+
+    return re.sub(r"<[A-Za-z][^>]*>", add_id, source)
+
+
+def _normalize_nested_composition_source(
+    path: Path, workspace: Path, composition_id: str
+) -> str:
+    """Inline local CSS in the template, fix fonts and assign stable edit IDs."""
+    try:
+        source = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return ""
+
+    template = re.search(r"<template\b[^>]*>(.*?)</template\s*>", source, re.I | re.S)
+    if template is None:
+        return source
+
+    content = template.group(1)
+    inline_styles: list[str] = []
+
+    def inline_local_stylesheet(match: re.Match[str]) -> str:
+        tag = match.group(0)
+        rel = re.search(r"""(?<![\w:-])rel\s*=\s*(["'])(.*?)\1""", tag, re.I | re.S)
+        href = re.search(r"""(?<![\w:-])href\s*=\s*(["'])(.*?)\1""", tag, re.I | re.S)
+        if not rel or "stylesheet" not in rel.group(2).casefold().split() or not href:
+            return tag
+        raw_href = href.group(2).strip().replace("\\", "/")
+        if not raw_href or raw_href.startswith(("/", "//")) or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", raw_href):
+            return tag
+        clean_href = raw_href.split("?", 1)[0].split("#", 1)[0]
+        candidates = [(path.parent / clean_href).resolve(), (workspace / clean_href).resolve()]
+        for candidate in candidates:
+            try:
+                candidate.relative_to(workspace.resolve())
+            except (OSError, ValueError):
+                continue
+            if candidate.is_file() and candidate.suffix.casefold() == ".css" and not candidate.is_symlink():
+                try:
+                    inline_styles.append(candidate.read_text(encoding="utf-8"))
+                    return ""
+                except (OSError, UnicodeError):
+                    return tag
+        return tag
+
+    content = re.sub(r"<link\b[^>]*>", inline_local_stylesheet, content, re.I | re.S)
+    content = _replace_impact_font_family(content)
+    content = _ensure_stable_composition_ids(content, composition_id)
+    if inline_styles:
+        style_block = "<style>\n" + "\n\n".join(
+            _replace_impact_font_family(css) for css in inline_styles
+        ) + "\n</style>\n"
+        content = re.sub(
+            r"</template\s*>", lambda _match: style_block + "</template>",
+            content, count=1, flags=re.I,
+        )
+    return source[:template.start(1)] + content + source[template.end(1):]
+
+
+def _nested_compositions_need_normalization(workspace: Path) -> bool:
+    """Detect legacy linked CSS, unresolved Impact font declarations or missing IDs."""
+    for composition_id, path in _discover_nested_compositions(workspace).items():
+        try:
+            original = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        normalized = _normalize_nested_composition_source(path, workspace, composition_id)
+        if normalized and normalized != original:
+            return True
+    return False
+
+
+def _normalize_nested_compositions(workspace: Path) -> None:
+    """Migrate existing nested compositions without touching original source media."""
+    for composition_id, path in _discover_nested_compositions(workspace).items():
+        normalized = _normalize_nested_composition_source(path, workspace, composition_id)
+        if not normalized:
+            continue
+        try:
+            original = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        if normalized != original:
+            _atomic_text(path, normalized)
+
+
 def _script_uses_gsap(source: str) -> bool:
     """Detect a composition script that expects the global GSAP runtime."""
     return bool(re.search(r"\bgsap\b", source, re.I))
@@ -203,6 +313,12 @@ def _existing_nested_composition_hosts(workspace: Path) -> dict[str, str]:
         source = _nested_mount_source(workspace, match.group(2))
         expected = discovered.get(composition_id)
         if source is not None and expected is not None and source == expected.resolve():
+            if not re.search(r"(?<![\\w:-])id\\s*=", tag, re.I):
+                tag = re.sub(
+                    r"^<div\\b",
+                    f'<div id="composition-{html.escape(composition_id, quote=True)}"',
+                    tag, count=1, flags=re.I,
+                )
             hosts.setdefault(composition_id, tag)
     return hosts
 
@@ -257,7 +373,8 @@ def _nested_composition_mounts(workspace: Path, timeline: TimelineDocument,
             continue
         nested_duration = _nested_composition_duration(source, duration)
         mounts.append(
-            f'<div class="clip" data-composition-id="{html.escape(composition_id, quote=True)}" '
+            f'<div id="composition-{html.escape(composition_id, quote=True)}" class="clip" '
+            f'data-composition-id="{html.escape(composition_id, quote=True)}" '
             f'data-composition-src="compositions/{html.escape(source.name, quote=True)}" '
             f'data-start="0.000000" data-duration="{nested_duration:.6f}" '
             f'data-track-index="{track_index}" data-width="{width}" data-height="{height}"></div>'
@@ -315,6 +432,7 @@ def is_current_sync(workspace: str | Path, project_document: dict[str, Any]) -> 
             and manifest.get("nested_compositions_sha256") == _nested_compositions_fingerprint(workspace_root)
             and (not needs_gsap or _has_gsap_loader(composition_source))
             and _nested_compositions_are_mounted(workspace_root)
+            and not _nested_compositions_need_normalization(workspace_root)
         )
     except (HyperFramesSyncError, OSError, ValueError, TypeError, KeyError):
         return False
@@ -813,6 +931,10 @@ def sync_project(project_root: str | Path, project_document: dict[str, Any]) -> 
     width = int(settings.get("width", 1920))
     height = int(settings.get("height", 1080))
     timeline_duration = max(timeline.duration, max((clip.end for clip in timeline.clips), default=0.0))
+    # Upgrade existing custom intro/title compositions before rebuilding the root
+    # document so legacy linked CSS, Impact font declarations and missing edit IDs
+    # are repaired automatically on the next preview, check or render.
+    _normalize_nested_compositions(workspace)
     nested_mounts = _nested_composition_mounts(
         workspace, timeline, timeline_duration, width, height
     )
