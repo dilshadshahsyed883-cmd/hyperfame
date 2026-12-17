@@ -169,3 +169,43 @@ def test_non_native_resolution_is_rejected_with_specific_compatibility_message(t
         assert "1920x1080, 30 fps SDR" in str(exc)
     else:
         raise AssertionError("The fixed-resolution worker must reject unsupported project dimensions.")
+
+
+def test_unmapped_desktop_properties_fail_closed(tmp_path):
+    track = TimelineTrack(name="Visuals", kind="video", track_id="V1", order=0)
+    clip = TimelineClip(
+        asset_id="missing", track_id="V1", start=0, duration=1,
+        kind="video", clip_id="unknown-property",
+        properties={"experimental_filter": {"strength": 0.5}},
+    )
+    project = _project(
+        tmp_path, [clip], [track],
+        assets=[{"asset_id": "missing", "path": "media.mp4", "media_type": "video"}],
+    )
+    try:
+        adapter.build_concat_manifest(tmp_path, project)
+    except adapter.GPUCompatibilityError as exc:
+        assert "experimental_filter" in str(exc)
+    else:
+        raise AssertionError("Unknown Desktop render properties must never be silently discarded.")
+
+
+def test_raw_ffmpeg_filtergraphs_are_rejected_instead_of_dropped(tmp_path):
+    media = tmp_path / "clip.mp4"
+    media.write_bytes(b"placeholder")
+    track = TimelineTrack(name="Visuals", kind="video", track_id="V1", order=0)
+    clip = TimelineClip(
+        asset_id="clip", track_id="V1", start=0, duration=1,
+        kind="video", clip_id="raw-filter",
+        properties={"filter": "eq=contrast=1.2"},
+    )
+    project = _project(
+        tmp_path, [clip], [track],
+        assets=[{"asset_id": "clip", "path": "clip.mp4", "media_type": "video"}],
+    )
+    try:
+        adapter.build_concat_manifest(tmp_path, project)
+    except adapter.GPUCompatibilityError as exc:
+        assert "raw FFmpeg filter string" in str(exc)
+    else:
+        raise AssertionError("Raw FFmpeg filtergraphs must be rejected before GPU upload.")
