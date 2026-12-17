@@ -87,7 +87,7 @@ def _replace_impact_font_family(source: str) -> str:
         source,
     )
     return re.sub(
-        r"(?i)(?<![\\w-])font\s*:\s*[^;{}]*?\bImpact\b",
+        r"(?i)(?<![\w-])font\s*:\s*[^;{}]*?\bImpact\b",
         lambda match: re.sub(r"(?i)\bImpact\b", "Anton", match.group(0)),
         source,
     )
