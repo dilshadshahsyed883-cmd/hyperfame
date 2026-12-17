@@ -279,5 +279,55 @@ class CreativeAssetTests(unittest.TestCase):
             context.close_project()
 
 
+    def test_gpu_caption_request_accepts_all_scene_builder_cuda_models(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            track = TimelineTrack(name="Narration", kind="audio", track_id="A1", order=0)
+            clip = TimelineClip(
+                asset_id="audio-1", track_id="A1", start=0.0, duration=12.0,
+                kind="audio", clip_id="audio-clip",
+            )
+            timeline = TimelineDocument(
+                fps=30.0, duration=12.0, tracks=[track], clips=[clip]
+            )
+            context = _FakeProjectContext(
+                root, {"metadata": {}, "assets": [], "timeline": timeline.to_dict()}
+            )
+            preset = {
+                "style": {
+                    "fontFamily": "Inter", "fontSize": 0.05, "fontWeight": 700,
+                    "karaoke": True, "karaokeColor": "#ffffff",
+                },
+                "position": {"offsetX": 0.0, "offsetY": 0.35},
+            }
+            with mock.patch.object(captions, "builtin_caption_preset", return_value=preset), \
+                    mock.patch.object(captions, "add_font_to_project"):
+                for model in ("tiny", "base", "small", "medium", "large-v3", "turbo"):
+                    request = captions.configure_gpu_caption_request(
+                        context, "audio-clip", "cuda-caption.test", model=model
+                    )
+                    self.assertEqual(request["model"], model)
+                    self.assertTrue(request["wordTimestamps"])
+
+    def test_gpu_caption_request_rejects_non_scene_builder_model(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            track = TimelineTrack(name="Narration", kind="audio", track_id="A1", order=0)
+            clip = TimelineClip(
+                asset_id="audio-1", track_id="A1", start=0.0, duration=12.0,
+                kind="audio", clip_id="audio-clip",
+            )
+            timeline = TimelineDocument(
+                fps=30.0, duration=12.0, tracks=[track], clips=[clip]
+            )
+            context = _FakeProjectContext(
+                root, {"metadata": {}, "assets": [], "timeline": timeline.to_dict()}
+            )
+            with self.assertRaises(ValueError):
+                captions.configure_gpu_caption_request(
+                    context, "audio-clip", "cuda-caption.test", model="cpu"
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
