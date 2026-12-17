@@ -1005,9 +1005,44 @@ class MainWindow(QMainWindow):
         self.render_worker.failed.connect(self.on_render_failed)
         self.render_worker.finished.connect(self.render_thread.quit)
         self.render_worker.failed.connect(self.render_thread.quit)
-        self.render_thread.finished.connect(self.render_worker.deleteLater)
+        # Delete the worker in its own thread; clear the GUI references only
+        # after the thread has stopped so a later export cannot touch a stale QThread.
+        self.render_worker.finished.connect(self.render_worker.deleteLater)
+        self.render_worker.failed.connect(self.render_worker.deleteLater)
+        self.render_thread.finished.connect(self._clear_render_thread_refs)
         self.render_thread.finished.connect(self.render_thread.deleteLater)
         self.render_thread.start()
+
+    def _clear_render_thread_refs(self):
+        self.render_worker = None
+        self.render_thread = None
+
+    def _show_nonblocking_notice(self, title, message, icon=QMessageBox.Information):
+        # The controller is embedded and hidden inside AIStudioHost. Parent the
+        # notice to the visible application window and never run a nested modal
+        # event loop from a render-completion signal handler.
+        parent = self.parentWidget()
+        dialog_parent = parent.window() if parent is not None else self
+        dialog = QMessageBox(dialog_parent)
+        dialog.setIcon(icon)
+        dialog.setWindowTitle(title)
+        dialog.setText(message)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
+        dialog.setWindowModality(Qt.WindowModality.NonModal)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dialogs = getattr(self, "_nonblocking_notice_dialogs", None)
+        if dialogs is None:
+            dialogs = []
+            self._nonblocking_notice_dialogs = dialogs
+        dialogs.append(dialog)
+        dialog.finished.connect(
+            lambda _result, current=dialog: self._release_nonblocking_notice(current)
+        )
+        dialog.show()
+
+    def _release_nonblocking_notice(self, dialog):
+        dialogs = getattr(self, "_nonblocking_notice_dialogs", [])
+        self._nonblocking_notice_dialogs = [item for item in dialogs if item is not dialog]
 
     def on_render_progress(self, event):
         stage = str(event.get("stage", "Rendering"))
@@ -1060,13 +1095,13 @@ class MainWindow(QMainWindow):
         resolution = str(result.get("resolution") or "Unknown")
         size_bytes = int(result.get("size_bytes") or exported_file.stat().st_size)
         size_mb = size_bytes / (1024 * 1024)
-        QMessageBox.information(
-            self,
+        self._show_nonblocking_notice(
             "Video exported",
             f"Final MP4 saved:\n{exported_file}\n\n"
             f"Duration: {duration:.1f} seconds\n"
             f"Resolution: {resolution}\n"
             f"File size: {size_mb:.1f} MB",
+            QMessageBox.Icon.Information,
         )
 
     def open_export_preview(self, result, preview_file, final_file, completion=None):
@@ -1150,7 +1185,9 @@ class MainWindow(QMainWindow):
             self.render_metrics.setText("FPS —  ·  Speed —  ·  Elapsed —  ·  Remaining —")
             return
         self.render_status.setText("Export failed")
-        QMessageBox.critical(self, "Render failed", error)
+        self._show_nonblocking_notice(
+            "Render failed", error, QMessageBox.Icon.Critical
+        )
 
     def cancel_render(self):
         worker = getattr(self, "render_worker", None)
