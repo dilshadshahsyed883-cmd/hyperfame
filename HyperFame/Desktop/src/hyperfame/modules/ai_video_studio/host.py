@@ -556,7 +556,8 @@ class AIStudioHost(QWidget):
             worker = getattr(controller, f"{kind}_worker", None)
             if thread is None or thread is previous_thread or worker is None or not thread.isRunning():
                 return
-            root = str(self.project_context.root or "")
+            worker_root = getattr(worker, "project_folder", None)
+            root = str(worker_root or self.project_context.root or "")
             job_id = self.render_jobs.create("ffmpeg", operation, root, status="running", message="Starting")
             self._active_render_jobs[kind] = job_id
             worker.progress.connect(lambda event, ident=job_id: self._record_worker_progress(ident, event))
@@ -566,7 +567,8 @@ class AIStudioHost(QWidget):
         def start_render(*_args, **kwargs):
             previous = getattr(controller, "render_thread", None)
             result = original_render(**kwargs)
-            root = Path(self.project_context.root) if self.project_context.root else Path()
+            worker_root = getattr(getattr(controller, "render_worker", None), "project_folder", None)
+            root = Path(worker_root or self.project_context.root or "")
             operation = "native render" if (root / "hyperfame.project.json").is_file() else "render"
             connect_worker("render", operation, previous)
             return result
