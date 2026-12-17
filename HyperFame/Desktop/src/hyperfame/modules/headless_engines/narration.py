@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -184,8 +185,6 @@ def transcribe_clip(
     if cancel_event is not None and cancel_event.is_set():
         raise InterruptedError("Narration transcription cancelled before provider request.")
     _clip, asset, audio = _source_clip(root, project, clip_id, workspace_service)
-    if audio.stat().st_size > 100 * 1024 * 1024:
-        raise ValueError("Narration audio exceeds the configured 100 MB Groq upload limit.")
     from hyperfame.modules.ai_video_studio.engines.groq_transcriber import (
         transcribe_audio_file, validate_timestamps,
     )
@@ -193,7 +192,7 @@ def transcribe_clip(
     api_key = load_groq_key()
     if not api_key:
         raise RuntimeError("Groq API key is not configured in the existing secure settings.")
-    result = transcribe_audio_file(audio, api_key)
+    result = transcribe_audio_file(audio, api_key, cancel_event=cancel_event)
     if cancel_event is not None and cancel_event.is_set():
         raise InterruptedError("Narration transcription cancellation was requested.")
     segments, words = validate_timestamps(result, float(result.get("duration") or 0) or None)
@@ -310,13 +309,56 @@ def import_transcript(root: Path, project: dict[str, Any], clip_id: str, filenam
             "wordTimingPreserved": bool(payload["words"]), "sourceUnchanged": True}
 
 
+def _subtitle_timestamp(seconds: float, separator: str) -> str:
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError("Subtitle timestamps must be finite and non-negative.")
+    milliseconds = round(seconds * 1000)
+    hours, remainder = divmod(milliseconds, 3_600_000)
+    minutes, remainder = divmod(remainder, 60_000)
+    whole_seconds, millis = divmod(remainder, 1000)
+    return f"{hours:02d}:{minutes:02d}:{whole_seconds:02d}{separator}{millis:03d}"
+
+
+def _subtitle_export_text(segments: list[dict[str, Any]], output_format: str) -> str:
+    if not segments:
+        raise ValueError("There are no transcript cues to export.")
+    rows: list[str] = []
+    previous_start = -1.0
+    for index, cue in enumerate(segments, 1):
+        start, end = float(cue["start"]), float(cue["end"])
+        text = str(cue.get("text") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not text:
+            continue
+        if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end <= start or start < previous_start:
+            raise ValueError(f"Subtitle cue {index} has invalid or unordered timing.")
+        previous_start = start
+        separator = "," if output_format == "srt" else "."
+        timestamp = f"{_subtitle_timestamp(start, separator)} --> {_subtitle_timestamp(end, separator)}"
+        if output_format == "srt":
+            rows.append(f"{index}\n{timestamp}\n{text}")
+        else:
+            rows.append(f"{timestamp}\n{text}")
+    if not rows:
+        raise ValueError("There is no caption text to export.")
+    body = "\n\n".join(rows) + "\n"
+    return body if output_format == "srt" else "WEBVTT\n\n" + body
+
+
 def export_transcript(root: Path, clip_id: str, output: str | None = None,
-                      workspace_service: Any = None) -> dict[str, Any]:
+                      workspace_service: Any = None, format: str | None = None) -> dict[str, Any]:
     cached = _existing(root, clip_id, workspace_service)
     if cached is None:
         raise FileNotFoundError(f"No local transcript exists for source clip {clip_id}.")
+    inferred_extension = Path(output).suffix.lower() if output else ""
+    inferred_format = "vtt" if inferred_extension == ".webvtt" else inferred_extension.lstrip(".")
+    output_format = str(format or inferred_format or "json").strip().lower()
+    if output_format not in {"json", "srt", "vtt"}:
+        raise ValueError("Transcript export format must be json, srt or vtt.")
+    allowed_extensions = {".vtt", ".webvtt"} if output_format == "vtt" else {f".{output_format}"}
+    if output and Path(output).suffix and Path(output).suffix.lower() not in allowed_extensions:
+        raise ValueError(f"Output filename extension must match the selected {output_format.upper()} format.")
     target = Path(output).expanduser() if output else (
-        _transcript_dir(root) / f"{_safe_id(clip_id)}.export.json"
+        _transcript_dir(root) / f"{_safe_id(clip_id)}.export.{output_format}"
     )
     if not target.is_absolute():
         target = root / target
@@ -325,9 +367,17 @@ def export_transcript(root: Path, clip_id: str, output: str | None = None,
         target.relative_to(root.resolve())
     except ValueError as exc:
         raise ValueError("Transcript export must remain inside the project folder.") from exc
-    _write_payload(target, {**cached[1], "sourceClipId": clip_id}, overwrite=False)
+    if target.exists() or target.is_symlink():
+        raise FileExistsError(f"Transcript export already exists: {target}")
+    if output_format == "json":
+        _write_payload(target, {**cached[1], "sourceClipId": clip_id}, overwrite=False)
+    else:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_suffix(target.suffix + ".tmp")
+        temporary.write_text(_subtitle_export_text(cached[1]["segments"], output_format), encoding="utf-8")
+        temporary.replace(target)
     return {"success": True, "sourceClipId": clip_id, "path": str(target),
-            "bytes": target.stat().st_size, "overwroteExisting": False}
+            "format": output_format, "bytes": target.stat().st_size, "overwroteExisting": False}
 
 
 def narration_clip_ids(project: dict[str, Any]) -> list[str]:

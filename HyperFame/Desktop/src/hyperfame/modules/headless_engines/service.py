@@ -511,7 +511,7 @@ def dispatch(name: str, arguments: dict[str, Any], services: Any) -> dict[str, A
             if args.get("confirmExport") is not True:
                 raise PermissionError("narration_export requires confirmExport:true.")
             root, _project_doc = _project(str(args["path"]), services)
-            return narration.export_transcript(root, str(args["sourceClipId"]), args.get("output"), workspace_service=_get(services, "workspace"))
+            return narration.export_transcript(root, str(args["sourceClipId"]), args.get("output"), workspace_service=_get(services, "workspace"), format=args.get("format"))
         if name == "narration_cancel":
             root, _ = _project(str(args["path"]), services)
             job_id = str(args.get("jobId") or runtime.current_narration.get(str(root), ""))
