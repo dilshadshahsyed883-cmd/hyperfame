@@ -68,7 +68,8 @@ class GPUWorkerPage(QWidget):
         metadata = project.get("metadata", {})
         if isinstance(metadata, dict):
             render_inputs["metadata"] = {
-                key: metadata.get(key) for key in ("concat_bridge", "c_builder")
+                key: metadata.get(key)
+                for key in ("concat_bridge", "c_builder", "creative_assets")
             }
         payload = json.dumps(
             render_inputs, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str
