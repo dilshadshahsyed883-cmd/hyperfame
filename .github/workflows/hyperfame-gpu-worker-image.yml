@@ -1,0 +1,156 @@
+name: HyperFame GPU Worker Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Scene Builder worker source branch, tag or commit SHA
+        required: true
+        default: main
+        type: string
+  push:
+    branches:
+      - main
+    paths:
+      - "HyperFame/GPU-Worker/**"
+      - ".github/workflows/hyperfame-gpu-worker-image.yml"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: hyperfame-gpu-worker-image
+  cancel-in-progress: false
+
+jobs:
+  build-test-publish:
+    name: Build, verify and publish HyperFame GPU Worker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout HyperFame
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout upstream worker source into HyperFame GPU-Worker build workspace
+        uses: actions/checkout@v4
+        with:
+          repository: dilshadshahsyed883-cmd/scenebuilder
+          ref: ${{ github.event.inputs.source_ref || 'main' }}
+          path: HyperFame/GPU-Worker/upstream
+          persist-credentials: false
+
+      - name: Resolve immutable worker source revision
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_sha="$(git -C HyperFame/GPU-Worker/upstream rev-parse HEAD)"
+          source_ref="${{ github.event.inputs.source_ref || 'main' }}"
+          echo "sha=$source_sha" >> "$GITHUB_OUTPUT"
+          echo "ref=$source_ref" >> "$GITHUB_OUTPUT"
+          echo "Worker source ref: $source_ref"
+          echo "Worker source SHA: $source_sha"
+
+      - name: Test HyperFame native GPU ZIP packager
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --disable-pip-version-check pytest
+          PYTHONPATH=HyperFame/Desktop/src python3 -m pytest \
+            HyperFame/Desktop/tests/test_gpu_worker_bundle_roundtrip.py -q
+
+      - name: Build HyperFame GPU Worker image
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/hyperfame-gpu-worker:$SOURCE_SHA"
+          docker build --pull \
+            --build-arg SOURCE_SHA="$SOURCE_SHA" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$SOURCE_SHA" \
+            -f HyperFame/GPU-Worker/Dockerfile \
+            -t "$image" \
+            HyperFame/GPU-Worker
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+        id: image
+
+      - name: Verify worker imports and compatibility validator
+        shell: bash
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint python3 "$IMAGE" -c \
+            "from cloud_render.scenebuilder.gpu.worker import RenderWorker; from cloud_render.scenebuilder.hybrid.project import validate_gpu_manifest; print('HyperFame GPU Worker import and validator PASS')"
+
+      - name: Run worker runtime, ASR and render-contract smoke suite
+        shell: bash
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint python3 \
+            -e EXPECTED_SOURCE_SHA="$SOURCE_SHA" \
+            -v "$PWD/HyperFame/GPU-Worker/upstream:/src:ro" \
+            "$IMAGE" /src/tools/release_image_smoke.py > image-smoke.json
+          docker run --rm --entrypoint python3 \
+            -v "$PWD/HyperFame/GPU-Worker/upstream:/src:ro" \
+            "$IMAGE" -c "import sys,unittest; sys.path.append('/src'); suite=unittest.defaultTestLoader.loadTestsFromName('cloud_render.scenebuilder.tests.test_gpu_worker.WorkerTests.test_http_auth_health_and_ingest'); result=unittest.TextTestRunner(verbosity=2).run(suite); sys.exit(0 if result.wasSuccessful() and result.testsRun == 1 else 1)"
+
+      - name: Verify actual container entrypoint and authenticated API
+        shell: bash
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE" | grep -Fx "$SOURCE_SHA"
+          export SMOKE_TOKEN="$(openssl rand -hex 32)"
+          docker run -d --name hyperfame-gpu-worker-release-smoke \
+            -p 127.0.0.1:18080:8080 \
+            -e RENDERER_API_TOKEN="$SMOKE_TOKEN" "$IMAGE"
+          trap 'docker logs hyperfame-gpu-worker-release-smoke --tail 40 >&2 || true; docker rm -f hyperfame-gpu-worker-release-smoke >/dev/null 2>&1 || true' EXIT
+          EXPECTED_SOURCE_SHA="$SOURCE_SHA" SMOKE_TOKEN="$SMOKE_TOKEN" \
+            python3 HyperFame/GPU-Worker/verify_container_entrypoint.py
+
+      - name: Publish immutable image and main alias
+        id: publish
+        shell: bash
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          SOURCE_REF: ${{ steps.source.outputs.ref }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")"
+          if [ "$SOURCE_REF" = "main" ]; then
+            latest="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/hyperfame-gpu-worker:latest"
+            docker tag "$IMAGE" "$latest"
+            docker push "$latest"
+          fi
+          docker logout ghcr.io
+          printf 'Image: `%s`\n\nDigest: `%s`\n\nUpstream source SHA: `%s`\n' \
+            "$IMAGE" "$digest" "$SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n%s\n' "$IMAGE" "$digest" > image-reference.txt
+          IMAGE_TAG="$IMAGE" IMAGE_DIGEST="$digest" SOURCE_SHA="$SOURCE_SHA" \
+            python3 -c 'import json,os; report=json.load(open("image-smoke.json")); report.update(image=os.environ["IMAGE_TAG"],digest=os.environ["IMAGE_DIGEST"],source_sha=os.environ["SOURCE_SHA"]); json.dump(report,open("image-reference.json","w"),indent=2)'
+
+      - name: Upload image reference and verification reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: HyperFame-GPU-Worker-image-reference
+          retention-days: 14
+          path: |
+            image-reference.txt
+            image-reference.json
+            image-smoke.json
+          if-no-files-found: error
