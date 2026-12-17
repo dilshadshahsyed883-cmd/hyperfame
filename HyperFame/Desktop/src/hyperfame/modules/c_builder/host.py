@@ -190,7 +190,9 @@ class CBuilderHost(QWidget):
         )
         project_layout.addLayout(project_metrics)
 
-        layout.addWidget(project_card)
+        layout.addWidget(
+            project_card, 0, Qt.AlignmentFlag.AlignTop
+        )
 
         media_panel = QFrame(page)
         media_panel.setObjectName("PanelSubtle")
@@ -227,7 +229,8 @@ class CBuilderHost(QWidget):
         media_actions.addWidget(self.media_status, 1)
         media_layout.addLayout(media_actions)
         media_layout.addWidget(self.media_table, 1)
-        layout.addWidget(media_panel, 2)
+        # Keep the legacy media widgets instantiated for internal adapters,
+        # but do not place them in the compact Timeline Planner layout.
         media_panel.hide()
 
         editor_panel = QFrame(page)
@@ -361,8 +364,10 @@ class CBuilderHost(QWidget):
         editor_scroll = QScrollArea(page)
         editor_scroll.setWidgetResizable(True)
         editor_scroll.setWidget(editor_panel)
-        layout.addWidget(editor_scroll, 3)
+        # Keep the legacy editor widgets instantiated for internal adapters,
+        # but do not let their hidden size hints affect the visible layout.
         editor_scroll.hide()
+        layout.addStretch(1)
 
         self._refresh_json_workspace_status()
         return page
