@@ -108,13 +108,11 @@ class CBuilderHost(QWidget):
         self.preview_preferences: CBuilderPreferences | None = None
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(12)
         heading = QLabel("Timeline Planner")
         heading.setStyleSheet("font-size: 22px; font-weight: 600;")
         layout.addWidget(heading)
-        layout.addWidget(QLabel(
-            "JSON-driven visual storyboard, media inventory, narration and production requirements. "
-            "The active project's native timeline JSON controls scene order and timing."
-        ))
 
         self.tabs = QTabWidget()
         if self.project_context is None:
@@ -155,18 +153,8 @@ class CBuilderHost(QWidget):
         """Expose native media, timeline, clip inspector and keyframe editing."""
         page = QWidget(self)
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(10, 12, 10, 10)
-        layout.setSpacing(8)
-
-        heading = QLabel("C Builder · Native Timeline Editor")
-        heading.setStyleSheet("font-size: 18px; font-weight: 700;")
-        layout.addWidget(heading)
-        description = QLabel(
-            "Edit the active HyperFame project directly. Media, tracks, clip timing, "
-            "transforms and keyframes are saved to the native project timeline."
-        )
-        description.setWordWrap(True)
-        layout.addWidget(description)
+        layout.setContentsMargins(12, 14, 12, 12)
+        layout.setSpacing(12)
 
         project_card = QFrame(page)
         project_card.setObjectName("PanelSubtle")
@@ -190,7 +178,7 @@ class CBuilderHost(QWidget):
         import_row.addWidget(self.import_timeline_json_button)
         import_row.addStretch(1)
         layout.addLayout(import_row)
-        self.json_import_status = QLabel("Timeline JSON is the source of truth for scene order, timing and media references.")
+        self.json_import_status = QLabel("")
         self.json_import_status.setWordWrap(True)
         self.json_import_status.setObjectName("Muted")
         layout.addWidget(self.json_import_status)
@@ -1226,9 +1214,7 @@ class CBuilderHost(QWidget):
         json_actions.addStretch(1)
         layout.addLayout(json_actions)
 
-        self.timeline_json_status = QLabel(
-            "Timeline JSON is the source of truth for scene order, timing and media references."
-        )
+        self.timeline_json_status = QLabel("")
         self.timeline_json_status.setWordWrap(True)
         layout.addWidget(self.timeline_json_status)
         self.timeline_status = QLabel("Create or import a timeline JSON to begin.")
