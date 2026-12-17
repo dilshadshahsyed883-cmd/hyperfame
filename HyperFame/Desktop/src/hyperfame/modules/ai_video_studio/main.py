@@ -1249,132 +1249,61 @@ class MainWindow(QMainWindow):
 
     def make_windows_mcp(self):
         page, lay = self.page_shell(
-            "Windows MCP & Automation",
-            "Windows automation plus HyperFame's native editing, media, narration, rendering and secure tunnel controls in the same studio."
+            "Local MCP Server",
+            "Test HyperFame's local MCP tools and register them with Codex."
         )
 
         local_panel, local_layout = panel("Local MCP server")
         local_layout.addWidget(label(
-            "The MCP server runs through the connected host (Codex/compatible MCP client) using STDIO. "
-            "This studio tests and registers it; it does not auto-start it.", "Muted"
+            "The server runs through a connected Codex or compatible MCP host using STDIO. "
+            "HyperFame does not start it automatically.", "Muted"
         ))
-        server_row = QHBoxLayout()
-        server_row.addWidget(label("Server name", "Muted"))
-        self.mcp_server_name_input = QLineEdit("powershell")
-        self.mcp_server_name_input.setMaximumWidth(180)
-        server_row.addWidget(self.mcp_server_name_input)
-        server_row.addWidget(label("Python", "Muted"))
-        server_row.addWidget(label(sys.executable, "Muted"), 1)
-        local_layout.addLayout(server_row)
+
+        # Keep the established server identifier internally; users do not need
+        # to edit it for the normal HyperFame setup.
+        self.mcp_server_name_input = QLineEdit("powershell", page)
+        self.mcp_server_name_input.hide()
         config_path = Path.home() / ".codex" / "config.toml"
         self.mcp_config_path_label = label(f"Codex config: {config_path}", "Muted")
-        self.mcp_config_path_label.setWordWrap(True)
-        local_layout.addWidget(self.mcp_config_path_label)
+        self.mcp_config_path_label.hide()
+
         local_actions = QHBoxLayout()
-        detect = QPushButton("Detect environment")
-        detect.clicked.connect(self._detect_mcp_environment)
         test = QPushButton("Test MCP server")
         test.clicked.connect(self._test_mcp_server)
         register = QPushButton("Register in Codex")
         register.setObjectName("Primary")
         register.clicked.connect(self._register_mcp_server)
-        local_actions.addWidget(detect)
         local_actions.addWidget(test)
         local_actions.addStretch()
         local_actions.addWidget(register)
         local_layout.addLayout(local_actions)
+
         self.mcp_server_status_label = label("Status: Not tested", "Muted")
         local_layout.addWidget(self.mcp_server_status_label)
         lay.addWidget(local_panel)
 
-        tunnel_panel, tunnel_layout = panel("Authenticated web tunnel")
-        tunnel_layout.addWidget(label(
-            "Optional: connect the local MCP server to ChatGPT Web through your authenticated outbound tunnel. "
-            "The tunnel stays stopped until you press Start.", "Muted"
-        ))
-        self.tunnel_exe_input = QLineEdit(self.mcp_settings.get("tunnel_exe") or "")
-        self.tunnel_exe_input.setPlaceholderText("Path to tunnel-client.exe")
-        exe_row = QHBoxLayout()
-        exe_row.addWidget(label("Tunnel client", "Muted"))
-        exe_row.addWidget(self.tunnel_exe_input, 1)
-        browse_exe = QPushButton("Browse")
-        browse_exe.clicked.connect(self._browse_mcp_tunnel_exe)
-        exe_row.addWidget(browse_exe)
-        tunnel_layout.addLayout(exe_row)
-
-        profile_row = QHBoxLayout()
-        profile_row.addWidget(label("Profile", "Muted"))
-        self.tunnel_profile_input = QLineEdit(self.mcp_settings.get("profile", "powershell-win"))
-        self.tunnel_profile_input.setMaximumWidth(220)
-        profile_row.addWidget(self.tunnel_profile_input)
-        profile_row.addWidget(label("Runtime API key", "Muted"))
-        self.tunnel_api_key_input = QLineEdit()
-        self.tunnel_api_key_input.setEchoMode(QLineEdit.Password)
-        self.tunnel_api_key_input.setPlaceholderText("Enter key or use saved DPAPI key")
-        profile_row.addWidget(self.tunnel_api_key_input, 1)
-        tunnel_layout.addLayout(profile_row)
-
-        key_row = QHBoxLayout()
-        self.tunnel_remember_key = QCheckBox("Remember API key securely on this PC (Windows DPAPI)")
-        self.tunnel_remember_key.setChecked(bool(self.mcp_settings.get("remember_key", True)))
-        key_row.addWidget(self.tunnel_remember_key, 1)
-        save_key = QPushButton("Save Key")
-        save_key.clicked.connect(self._save_mcp_api_key)
-        forget_key = QPushButton("Forget Saved Key")
-        forget_key.clicked.connect(self._forget_mcp_api_key)
-        key_row.addWidget(save_key)
-        key_row.addWidget(forget_key)
-        tunnel_layout.addLayout(key_row)
-        from .services.powershell_mcp_control import saved_api_key_exists
-        self.mcp_saved_key_label = label(
-            "Encrypted DPAPI key found." if saved_api_key_exists() else "No saved Runtime API key.", "Muted"
-        )
-        tunnel_layout.addWidget(self.mcp_saved_key_label)
-
-        tunnel_actions = QHBoxLayout()
-        self.mcp_start_tunnel_button = QPushButton("Start Tunnel")
-        self.mcp_start_tunnel_button.setObjectName("Primary")
-        self.mcp_start_tunnel_button.clicked.connect(self._start_mcp_tunnel)
-        self.mcp_stop_tunnel_button = QPushButton("Stop Tunnel")
-        self.mcp_stop_tunnel_button.clicked.connect(self._stop_mcp_tunnel)
-        self.mcp_doctor_button = QPushButton("Run Doctor")
-        self.mcp_doctor_button.clicked.connect(self._run_mcp_doctor)
-        self.mcp_dashboard_button = QPushButton("Open Dashboard")
-        self.mcp_dashboard_button.clicked.connect(self._open_mcp_dashboard)
-        tunnel_actions.addWidget(self.mcp_start_tunnel_button)
-        tunnel_actions.addWidget(self.mcp_stop_tunnel_button)
-        tunnel_actions.addWidget(self.mcp_doctor_button)
-        tunnel_actions.addStretch()
-        tunnel_actions.addWidget(self.mcp_dashboard_button)
-        tunnel_layout.addLayout(tunnel_actions)
-        self.mcp_tunnel_status_label = label("Tunnel status: Stopped", "Muted")
-        tunnel_layout.addWidget(self.mcp_tunnel_status_label)
-        lay.addWidget(tunnel_panel)
-
-        log_panel, log_layout = panel("MCP activity log")
+        log_panel, log_layout = panel("MCP activity")
         self.mcp_log = QTextEdit()
         self.mcp_log.setReadOnly(True)
-        self.mcp_log.setMinimumHeight(150)
+        self.mcp_log.setMinimumHeight(110)
         self.mcp_log.setFont(QFont("Consolas", 9))
         log_layout.addWidget(self.mcp_log)
-        log_actions = QHBoxLayout()
         clear_log = QPushButton("Clear log")
         clear_log.clicked.connect(self.mcp_log.clear)
-        save_settings_button = QPushButton("Save MCP Settings")
-        save_settings_button.clicked.connect(self._save_mcp_settings)
-        log_actions.addWidget(clear_log)
+        log_actions = QHBoxLayout()
         log_actions.addStretch()
-        log_actions.addWidget(save_settings_button)
+        log_actions.addWidget(clear_log)
         log_layout.addLayout(log_actions)
         lay.addWidget(log_panel)
+
         lay.addWidget(label(
-            "Security: PowerShell commands run with your Windows account permissions. Keep MCP access restricted "
-            "to trusted clients and leave tool approval prompts enabled. Never expose the MCP server directly to the public internet.",
+            "Security: PowerShell commands run with your Windows account permissions. "
+            "Keep MCP access restricted to trusted clients and leave tool approval prompts enabled. "
+            "Never expose the MCP server directly to the public internet.",
             "Muted"
         ))
         lay.addStretch()
-        self._refresh_mcp_controls()
-        self._append_mcp_log("Windows MCP controls ready. No server or tunnel is auto-started.")
+        self._append_mcp_log("Local MCP controls ready. No server is auto-started.")
         return page
 
     def _append_mcp_log(self, message):
