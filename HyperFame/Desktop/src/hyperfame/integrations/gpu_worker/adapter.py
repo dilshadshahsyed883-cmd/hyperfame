@@ -309,6 +309,7 @@ def _map_text_style(
     if not isinstance(legacy, dict):
         legacy = properties.get("style")
     if isinstance(legacy, dict):
+        legacy_pixel_style = any(key in legacy for key in ("font", "size", "outline"))
         aliases = {
             "font": "fontFamily",
             "outline": "strokeColor",
@@ -351,7 +352,7 @@ def _map_text_style(
             target = aliases.get(key, key)
             if target == "fontSize" and isinstance(value, (int, float)) and value > 1:
                 value = float(value) / canvas_height
-            if target == "strokeWidth" and isinstance(value, (int, float)) and value > 0.2:
+            if target == "strokeWidth" and isinstance(value, (int, float)) and (legacy_pixel_style or value > 0.2):
                 value = float(value) / canvas_height
             style[target] = deepcopy(value)
 
