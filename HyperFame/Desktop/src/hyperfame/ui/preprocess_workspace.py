@@ -113,7 +113,7 @@ class PreProcessWorkspace(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         try:
             from hyperfame.ui.b_roll_extractor_workspace import BRollExtractorWorkspace
-            layout.addWidget(BRollExtractorWorkspace(self, page), 1)
+            layout.addWidget(BRollExtractorWorkspace(self.project_context, page), 1)
         except Exception as exc:
             return self._placeholder_page("B-Roll Extractor · unavailable", str(exc))
         return page
