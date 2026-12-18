@@ -71,6 +71,29 @@ class StudioAdjustmentTests(unittest.TestCase):
         save_project(root, project)
         return project
 
+    def test_transitions_use_shared_duration_and_intensity(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            project = self.sample(root)
+            timeline = TimelineDocument.from_dict(project["timeline"])
+            timeline.clips.extend([TimelineClip("a", "v", 2, 2, kind="image", clip_id="second"),
+                                   TimelineClip("a", "v", 4, 2, kind="image", clip_id="third")])
+            timeline.duration = 6
+            project["timeline"] = timeline.to_dict()
+            save_project(root, project)
+            apply_adjustments(root, project, "Transitions",
+                              [("concat.comic-cut", {}), ("concat.red-chaos", {})], True, False,
+                              duration=.7, intensity=.6)
+            _, project = load_project(root)
+            clips = {c["id"]: c for c in build_concat_manifest(root, project)["clips"]}
+            self.assertNotIn("transitionIn", clips["source"])
+            for ident, preset in [("second", "concat.red-chaos"), ("third", "concat.comic-cut")]:
+                transition = clips[ident]["transitionIn"]
+                self.assertEqual(transition["id"], preset)
+                self.assertAlmostEqual(transition["duration"], .7)
+                self.assertAlmostEqual(transition["intensity"], .6)
+                self.assertFalse(transition.get("params"))
+
     def test_canvas_background_is_independent_from_foreground_and_transform(self):
         self.assertIn("Transform", FEATURES)
         self.assertIn("Canvas Effects", FEATURES)

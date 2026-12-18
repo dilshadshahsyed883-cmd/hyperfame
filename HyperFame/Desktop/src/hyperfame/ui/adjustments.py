@@ -24,7 +24,9 @@ class AdjustmentDialog(QDialog):
         hint = ("Select one or more controls. Only checked parameters are changed."
                 if feature in ("Transform", "Visual Adjustments", "Typography")
                 else "Select one or more presets. Effects stack; other presets cycle in timeline order.")
-        if feature == "Canvas Effects":
+        if feature == "Transitions":
+            hint = "Select transitions. Duration and Intensity apply to every selected preset."
+        elif feature == "Canvas Effects":
             hint = "Background fills the empty canvas around the original picture. Overlay and Canvas Preset clips are skipped."
         layout.addWidget(QLabel(hint, wordWrap=True))
         scroll = QScrollArea()
@@ -38,6 +40,11 @@ class AdjustmentDialog(QDialog):
             group = QCheckBox(row["name"])
             group.setChecked(row["id"] in existing)
             stack.addWidget(group)
+            if feature == "Transitions":
+                # Transition-specific settings use their native defaults.
+                # Only the shared duration/intensity fields are editable here.
+                self.rows.append((row["id"], group, {}))
+                continue
             details = QWidget()
             detail_layout = QVBoxLayout(details)
             detail_layout.setContentsMargins(22, 0, 0, 6)
