@@ -1,0 +1,505 @@
+"""Native Edge TTS section studio hosted inside the HyperFame workspace."""
+
+from __future__ import annotations
+
+import asyncio
+import tempfile
+import threading
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QThread, QUrl, Signal
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+    QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar,
+    QPushButton, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
+)
+
+from hyperfame.modules.ai_video_studio.engines.tts_engine import list_voices
+
+
+class _VoiceCatalogWorker(QObject):
+    finished = Signal(list)
+    failed = Signal(str)
+
+    def run(self):
+        try:
+            self.finished.emit(asyncio.run(list_voices()))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class _PreviewWorker(QObject):
+    ready = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, voice: str, destination: Path):
+        super().__init__()
+        self.voice = voice
+        self.destination = destination
+
+    def run(self):
+        try:
+            import edge_tts
+            self.destination.parent.mkdir(parents=True, exist_ok=True)
+            async def create():
+                communicate = edge_tts.Communicate(
+                    "Hello. This is a preview of your selected Edge TTS voice.",
+                    self.voice,
+                )
+                await communicate.save(str(self.destination))
+            asyncio.run(create())
+            if not self.destination.is_file() or self.destination.stat().st_size < 1024:
+                raise RuntimeError("The voice preview audio was incomplete.")
+            self.ready.emit(str(self.destination))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class _NarrationWorker(QObject):
+    progress = Signal(dict)
+    finished = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, project_root: Path, script: str, voice: str, options: dict):
+        super().__init__()
+        self.project_root = project_root
+        self.script = script
+        self.voice = voice
+        self.options = options
+        self.cancel_event = threading.Event()
+
+    def cancel(self):
+        self.cancel_event.set()
+
+    def run(self):
+        try:
+            from hyperfame.modules.ai_video_studio.services.section_narration import generate_sectioned_narration
+            result = generate_sectioned_narration(
+                self.project_root, self.script, self.voice,
+                rate=self.options["rate"], pitch=self.options["pitch"],
+                volume=self.options["volume"], default_gap_ms=self.options["gap"],
+                parallel_sections=self.options["parallel"],
+                progress=lambda event: self.progress.emit(event),
+                cancel_event=self.cancel_event,
+            )
+            self.finished.emit(result)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class _TranscriptionWorker(QObject):
+    progress = Signal(dict)
+    finished = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, project_root: Path, api_key: str, model: str, language: str):
+        super().__init__()
+        self.project_root = project_root
+        self.api_key = api_key
+        self.model = model
+        self.language = language
+        self.cancel_event = threading.Event()
+
+    def cancel(self):
+        self.cancel_event.set()
+
+    def run(self):
+        try:
+            from hyperfame.modules.ai_video_studio.services.section_narration import transcribe_sectioned_narration
+            result = transcribe_sectioned_narration(
+                self.project_root, api_key=self.api_key, model=self.model,
+                language=self.language,
+                progress=lambda event: self.progress.emit(event),
+                cancel_event=self.cancel_event,
+            )
+            self.finished.emit(result)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class EdgeTTSWorkspace(QWidget):
+    """Section-by-section narration generation for the currently open project."""
+
+    def __init__(self, settings, project_context, parent=None):
+        super().__init__(parent)
+        self.settings = settings
+        self.project_context = project_context
+        self._thread = self._worker = None
+        self._catalog_thread = self._catalog_worker = None
+        self._preview_thread = self._preview_worker = None
+
+        self.audio_output = QAudioOutput(self)
+        self.player = QMediaPlayer(self)
+        self.player.setAudioOutput(self.audio_output)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(10)
+        header = QHBoxLayout()
+        title = QLabel("Edge TTS Section Studio")
+        title.setStyleSheet("font-size:18px;font-weight:700;")
+        header.addWidget(title)
+        header.addStretch(1)
+        self.project_label = QLabel("No active project")
+        self.project_label.setObjectName("Muted")
+        header.addWidget(self.project_label)
+        root.addLayout(header)
+
+        root.addWidget(QLabel("Narration script"))
+        self.script = QTextEdit()
+        self.script.setPlaceholderText(
+            "Paste narration here. Place each clip marker on its own line after the section it follows.\n\n"
+            "Example:\nFirst narration section.\n\n[[CLIP_INSERT:S1C1;GAP_MS=1000]]\n\nNext section."
+        )
+        self.script.setMinimumHeight(190)
+        root.addWidget(self.script, 1)
+        script_actions = QHBoxLayout()
+        import_button = QPushButton("Import .txt")
+        import_button.clicked.connect(self.import_script)
+        clear_button = QPushButton("Clear")
+        clear_button.clicked.connect(self.script.clear)
+        script_actions.addWidget(import_button)
+        script_actions.addWidget(clear_button)
+        script_actions.addStretch(1)
+        script_actions.addWidget(QLabel("[[CLIP_INSERT:S1C1;GAP_MS=1000]]"))
+        root.addLayout(script_actions)
+
+        controls = QFrame()
+        controls.setObjectName("Panel")
+        form = QFormLayout(controls)
+        form.setContentsMargins(12, 10, 12, 10)
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(8)
+        voice_row = QHBoxLayout()
+        self.voice = QComboBox()
+        self.voice.setMinimumWidth(300)
+        self.voice.currentIndexChanged.connect(self._voice_changed)
+        self.refresh_voices_button = QPushButton("Refresh")
+        self.refresh_voices_button.clicked.connect(self.load_voices)
+        self.preview_button = QPushButton("Preview voice")
+        self.preview_button.clicked.connect(self.preview_voice)
+        voice_row.addWidget(self.voice, 1)
+        voice_row.addWidget(self.refresh_voices_button)
+        voice_row.addWidget(self.preview_button)
+        form.addRow("English voice", voice_row)
+
+        self.rate = self._spin(-50, 50, "rate", 0, "%")
+        self.pitch = self._spin(-100, 100, "pitch", 0, " Hz")
+        self.volume = self._spin(-50, 50, "volume", 0, "%")
+        self.gap = self._spin(0, 30000, "gap_ms", 1000, " ms")
+        self.parallel = self._spin(1, 10, "parallel_sections", 3)
+        tuning = QHBoxLayout()
+        for caption, widget in (("Speed", self.rate), ("Pitch", self.pitch),
+                                ("Volume", self.volume), ("Default gap", self.gap),
+                                ("Parallel sections", self.parallel)):
+            cell = QVBoxLayout()
+            label = QLabel(caption)
+            label.setObjectName("Muted")
+            cell.addWidget(label)
+            cell.addWidget(widget)
+            tuning.addLayout(cell, 1)
+        form.addRow("Voice controls", tuning)
+        root.addWidget(controls)
+
+        actions = QHBoxLayout()
+        self.generate_button = QPushButton("Generate sections")
+        self.generate_button.setObjectName("Primary")
+        self.generate_button.clicked.connect(self.generate)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(self.cancel)
+        self.transcribe_button = QPushButton("Transcribe sections")
+        self.transcribe_button.clicked.connect(self.transcribe)
+        self.retry_button = QPushButton("Retry missing / failed transcripts")
+        self.retry_button.clicked.connect(self.transcribe)
+        self.groq_button = QPushButton("Groq API settings")
+        self.groq_button.clicked.connect(self.groq_settings)
+        for button in (self.generate_button, self.cancel_button, self.transcribe_button, self.retry_button):
+            actions.addWidget(button)
+        actions.addStretch(1)
+        actions.addWidget(self.groq_button)
+        root.addLayout(actions)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        root.addWidget(self.progress)
+        self.status = QLabel("Ready · open a HyperFame project to generate narration.")
+        self.status.setObjectName("Muted")
+        self.status.setWordWrap(True)
+        root.addWidget(self.status)
+        self.output_label = QLabel("")
+        self.output_label.setObjectName("Muted")
+        self.output_label.setWordWrap(True)
+        root.addWidget(self.output_label)
+
+        self.project_context.projectChanged.connect(self._project_changed)
+        self.project_context.projectUpdated.connect(self._project_changed)
+        self._project_changed(self.project_context.root, self.project_context.document)
+        self.load_voices()
+
+    def _spin(self, minimum, maximum, key, default, suffix=""):
+        control = QSpinBox()
+        control.setRange(minimum, maximum)
+        control.setValue(int(self.settings.get(f"edge_tts.{key}", default)))
+        control.setSuffix(suffix)
+        control.valueChanged.connect(lambda value, name=key: self.settings.set(f"edge_tts.{name}", value))
+        return control
+
+    def _project_root(self):
+        return Path(self.project_context.root).expanduser().resolve() if self.project_context.root else None
+
+    def _project_changed(self, root=None, document=None):
+        if root:
+            self.project_label.setText(Path(root).name)
+            self.project_label.setToolTip(str(root))
+            self.status.setText("Ready · narration outputs will be saved inside the active project.")
+            self._refresh_manifest_state()
+        else:
+            self.project_label.setText("No active project")
+            self.project_label.setToolTip("")
+            self.status.setText("Open a HyperFame project before generating or transcribing narration.")
+            self.output_label.clear()
+        self._refresh_controls()
+
+    def _refresh_controls(self):
+        root = self._project_root()
+        busy = self._thread is not None and self._thread.isRunning()
+        active = root is not None
+        self.generate_button.setEnabled(active and not busy and self.voice.currentData() is not None)
+        self.transcribe_button.setEnabled(active and not busy and bool(root and (root / "Narration" / "narration_sections.json").is_file()))
+        self.retry_button.setEnabled(active and not busy and bool(root and (root / "Narration" / "narration_sections.json").is_file()))
+        self.cancel_button.setEnabled(busy and isinstance(self._worker, (_NarrationWorker, _TranscriptionWorker)))
+
+    def _refresh_manifest_state(self):
+        root = self._project_root()
+        if root is None:
+            return
+        manifest = root / "Narration" / "narration_sections.json"
+        self.output_label.setText(f"Existing section manifest: {manifest}" if manifest.is_file()
+                                  else "No sectioned narration generated for this project yet.")
+
+    def load_voices(self):
+        if self._catalog_thread is not None and self._catalog_thread.isRunning():
+            return
+        self.refresh_voices_button.setEnabled(False)
+        self.status.setText("Loading Edge TTS voice catalog…")
+        thread = QThread(self)
+        worker = _VoiceCatalogWorker()
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(self._voices_loaded)
+        worker.failed.connect(self._worker_error)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        self._catalog_thread, self._catalog_worker = thread, worker
+        thread.finished.connect(lambda: self._clear_catalog_thread(thread))
+        thread.start()
+
+    def _clear_catalog_thread(self, thread):
+        if self._catalog_thread is thread:
+            self._catalog_thread = self._catalog_worker = None
+        self.refresh_voices_button.setEnabled(True)
+        self._refresh_controls()
+
+    def _voices_loaded(self, rows):
+        previous = self.voice.currentData() or self.settings.get("edge_tts.voice", "")
+        self.voice.blockSignals(True)
+        self.voice.clear()
+        for row in rows:
+            name = row.get("ShortName", "")
+            self.voice.addItem(f"{name}  ·  {row.get('Locale', '')}  ·  {row.get('Gender', '')}", name)
+        index = self.voice.findData(previous)
+        if index < 0 and self.voice.count():
+            index = 0
+        if index >= 0:
+            self.voice.setCurrentIndex(index)
+        self.voice.blockSignals(False)
+        self._voice_changed(self.voice.currentIndex())
+        self.status.setText(f"Edge TTS ready · {len(rows)} English voices loaded.")
+        self._refresh_controls()
+
+    def _voice_changed(self, index):
+        value = self.voice.itemData(index)
+        if value:
+            self.settings.set("edge_tts.voice", value)
+        self._refresh_controls()
+
+    def import_script(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Import narration script", "", "Text files (*.txt);;All files (*)")
+        if path:
+            try:
+                self.script.setPlainText(Path(path).read_text(encoding="utf-8-sig"))
+            except Exception as exc:
+                QMessageBox.warning(self, "Import script", str(exc))
+
+    def preview_voice(self):
+        voice = self.voice.currentData()
+        if not voice or (self._preview_thread is not None and self._preview_thread.isRunning()):
+            return
+        destination = Path(tempfile.gettempdir()) / "HyperFame" / "edge-tts-preview.mp3"
+        thread = QThread(self)
+        worker = _PreviewWorker(voice, destination)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.ready.connect(self._play_preview)
+        worker.failed.connect(self._worker_error)
+        worker.ready.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        self._preview_thread, self._preview_worker = thread, worker
+        thread.finished.connect(lambda: self._clear_preview_thread(thread))
+        self.preview_button.setEnabled(False)
+        thread.start()
+
+    def _clear_preview_thread(self, thread):
+        if self._preview_thread is thread:
+            self._preview_thread = self._preview_worker = None
+        self.preview_button.setEnabled(True)
+
+    def _play_preview(self, path):
+        self.player.setSource(QUrl.fromLocalFile(path))
+        self.player.play()
+
+    def _options(self):
+        return {"rate": self.rate.value(), "pitch": self.pitch.value(),
+                "volume": self.volume.value(), "gap": self.gap.value(),
+                "parallel": self.parallel.value()}
+
+    def generate(self):
+        root, voice, script = self._project_root(), self.voice.currentData(), self.script.toPlainText()
+        if root is None:
+            QMessageBox.information(self, "Project required", "Open a HyperFame project first.")
+            return
+        if not script.strip():
+            QMessageBox.information(self, "Narration required", "Enter or import a narration script first.")
+            return
+        try:
+            from hyperfame.modules.ai_video_studio.services.section_narration import parse_narration_sections
+            sections = parse_narration_sections(script, self.gap.value())
+        except Exception as exc:
+            QMessageBox.warning(self, "Script validation", str(exc))
+            return
+        answer = QMessageBox.question(
+            self, "Generate sectioned narration",
+            f"Generate {len(sections)} narration section(s) into the active project?\n\n"
+            "A new run replaces the existing section audio and transcript exports.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._start_worker(_NarrationWorker(root, script, voice, self._options()), "Generating sectioned narration…")
+
+    def transcribe(self):
+        root = self._project_root()
+        if root is None:
+            QMessageBox.information(self, "Project required", "Open a HyperFame project first.")
+            return
+        manifest = root / "Narration" / "narration_sections.json"
+        if not manifest.is_file():
+            QMessageBox.information(self, "Narration not found", "Generate sectioned narration first.")
+            return
+        from hyperfame.modules.ai_video_studio.services.secure_settings import load_groq_key
+        key = load_groq_key()
+        if not key:
+            self.groq_settings()
+            key = load_groq_key()
+        if not key:
+            return
+        model = str(self.settings.get("edge_tts.groq_model", "whisper-large-v3-turbo"))
+        language = str(self.settings.get("edge_tts.groq_language", "en"))
+        self._start_worker(_TranscriptionWorker(root, key, model, language), "Transcribing / recovering section transcripts…")
+
+    def groq_settings(self):
+        from hyperfame.modules.ai_video_studio.services.secure_settings import load_groq_key, save_groq_key
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Groq transcription settings")
+        dialog.setMinimumWidth(460)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel("Groq API key is encrypted with Windows DPAPI and is not written to project files."))
+        form = QFormLayout()
+        key = QLineEdit()
+        key.setEchoMode(QLineEdit.EchoMode.Password)
+        key.setPlaceholderText("gsk_…")
+        key.setText(load_groq_key())
+        form.addRow("API key", key)
+        model = QLineEdit(str(self.settings.get("edge_tts.groq_model", "whisper-large-v3-turbo")))
+        language = QLineEdit(str(self.settings.get("edge_tts.groq_language", "en")))
+        form.addRow("Model", model)
+        form.addRow("Language", language)
+        layout.addLayout(form)
+        show = QCheckBox("Show API key")
+        show.toggled.connect(lambda checked: key.setEchoMode(QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password))
+        layout.addWidget(show)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        def save():
+            try:
+                save_groq_key(key.text())
+                self.settings.set("edge_tts.groq_model", model.text().strip() or "whisper-large-v3-turbo")
+                self.settings.set("edge_tts.groq_language", language.text().strip() or "en")
+                dialog.accept()
+            except Exception as exc:
+                QMessageBox.warning(dialog, "Secure key storage", str(exc))
+        buttons.accepted.connect(save)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
+
+    def _start_worker(self, worker, message):
+        if self._thread is not None and self._thread.isRunning():
+            return
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        if hasattr(worker, "progress"):
+            worker.progress.connect(self._progress_update)
+        worker.finished.connect(self._operation_finished)
+        worker.failed.connect(self._operation_failed)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        self._thread, self._worker = thread, worker
+        self.status.setText(message)
+        self.progress.setValue(0)
+        self._refresh_controls()
+        thread.finished.connect(lambda: self._clear_operation_thread(thread))
+        thread.start()
+
+    def _clear_operation_thread(self, thread):
+        if self._thread is thread:
+            self._thread = self._worker = None
+        self._refresh_controls()
+
+    def _progress_update(self, event):
+        done, total = event.get("done"), event.get("total")
+        if isinstance(done, (int, float)) and isinstance(total, (int, float)) and total:
+            self.progress.setValue(max(0, min(100, int(done * 100 / total))))
+        self.status.setText(f"{event.get('stage', 'Processing')} · {event.get('message', event.get('status', 'Working…'))}")
+
+    def _operation_finished(self, result):
+        self.progress.setValue(100)
+        self.status.setText("Completed · sectioned narration is ready.")
+        self.output_label.setText(f"Audio: {result.get('audio_path', '')}\nManifest: {result.get('sections_manifest_file', '')}")
+        QMessageBox.information(self, "Edge TTS complete", "Sectioned narration was generated successfully.")
+        self._refresh_manifest_state()
+        self._refresh_controls()
+
+    def _operation_failed(self, error):
+        self.status.setText("Failed · " + str(error))
+        QMessageBox.warning(self, "Edge TTS", str(error))
+        self._refresh_controls()
+
+    def _worker_error(self, error):
+        self.status.setText("Unavailable · " + str(error))
+        QMessageBox.warning(self, "Edge TTS", str(error))
+
+    def cancel(self):
+        if isinstance(self._worker, (_NarrationWorker, _TranscriptionWorker)):
+            self._worker.cancel()
+            self.status.setText("Cancellation requested…")
+        self._refresh_controls()
