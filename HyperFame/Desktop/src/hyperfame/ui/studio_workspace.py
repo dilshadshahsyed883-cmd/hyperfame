@@ -121,20 +121,22 @@ class StudioWorkspace(QWidget):
         local_title.setStyleSheet("font-weight: 650;")
         local_header_layout.addWidget(local_title)
         local_header_layout.addStretch(1)
-        local_help = QPushButton("?")
-        local_help.setObjectName("GhostButton")
-        local_help.setFixedSize(28, 28)
-        local_help.setToolTip("About Local Render")
-        local_help.setAccessibleName("Local Render help")
-        local_help.clicked.connect(
-            lambda: QMessageBox.information(
-                page,
-                "Local Render",
-                "Export the active HyperFame project locally with the FFmpeg renderer. "
-                "Render progress and job status are shown in the Unified Render Queue below.",
-            )
-        )
-        local_header_layout.addWidget(local_help)
+        local_export = QPushButton("Export Video")
+        local_export.setObjectName("PrimaryButton")
+        local_export.setMinimumHeight(34)
+        local_export.setToolTip("Start local FFmpeg export for the active project")
+        local_export.setAccessibleName("Export Video")
+        controller = self.ai_video_studio._controller
+        if controller is not None and hasattr(controller, "render_button"):
+            # Use the existing render action so validation, progress, and queue
+            # tracking remain exactly the same. Hide its old in-row button to
+            # avoid showing duplicate Export controls.
+            controller.render_button.hide()
+            local_export.clicked.connect(controller.render_button.click)
+        else:
+            local_export.setEnabled(False)
+            local_export.setToolTip("Local renderer is unavailable")
+        local_header_layout.addWidget(local_export)
         grid.addWidget(local_header, 0, 0, 1, 2)
         grid.addWidget(self.export_rows["Local Render"], 1, 0, 1, 2)
 
