@@ -1,0 +1,86 @@
+name: Automatic workflow history retention
+
+on:
+  schedule:
+    - cron: '37 1 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Preview deletions without deleting anything
+        type: boolean
+        default: true
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: automatic-workflow-history-retention
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    steps:
+      - name: Remove completed runs older than 3 days
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import datetime as dt
+          import json
+          import os
+          import subprocess
+          import time
+
+          # Repository-wide retention. Keep queued and running jobs untouched.
+          now = dt.datetime.now(dt.timezone.utc)
+          cutoff = now - dt.timedelta(days=3)
+          base = "repos/" + os.environ["REPO"] + "/actions"
+          dry_run = os.environ.get("DRY_RUN", "").lower() == "true"
+          candidates = {}
+          # Collect every page before deleting, to avoid shifting page offsets.
+          raw = subprocess.check_output(
+              ["gh", "api", "--paginate", "--slurp",
+               f"{base}/runs?per_page=100"],
+              text=True,
+          )
+          for page in json.loads(raw):
+              for run in page["workflow_runs"]:
+                  if run["status"] != "completed":
+                      continue
+                  updated = dt.datetime.fromisoformat(
+                      run["updated_at"].replace("Z", "+00:00"))
+                  if updated <= cutoff:
+                      candidates[run["id"]] = (run.get("name", ""), run.get("conclusion"))
+
+          print(f"Eligible workflow runs: {len(candidates)}; dry run: {dry_run}")
+          failures = []
+          deleted = 0
+          for run_id, (workflow, conclusion) in candidates.items():
+              print(f"{'Would delete' if dry_run else 'Deleting'} {run_id}: {workflow} ({conclusion})", flush=True)
+              if dry_run:
+                  continue
+              # Recheck status and age in case a run was rerun after listing.
+              endpoint = f"{base}/runs/{run_id}"
+              try:
+                  current = json.loads(subprocess.check_output(
+                      ["gh", "api", endpoint], text=True))
+                  updated = dt.datetime.fromisoformat(
+                      current["updated_at"].replace("Z", "+00:00"))
+                  if current["status"] != "completed" or updated > cutoff:
+                      continue
+                  subprocess.run(["gh", "api", "--method", "DELETE", endpoint], check=True)
+                  deleted += 1
+                  time.sleep(1)
+              except subprocess.CalledProcessError:
+                  failures.append(run_id)
+          print(f"Deleted: {deleted}; errors: {len(failures)}")
+          if failures:
+              raise SystemExit(f"Failed run IDs: {failures}")
+          PY
