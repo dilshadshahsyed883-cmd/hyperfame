@@ -2,7 +2,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from hyperfame.modules.youtube_downloader.engine import (
-    DownloadOptions, build_ydl_options, normalize_youtube_url, validate_options,
+    DownloadOptions, build_ydl_options, normalize_youtube_url, parse_rate_limit, validate_options,
 )
 
 class YouTubeDownloaderBackendTests(unittest.TestCase):
@@ -39,6 +39,18 @@ class YouTubeDownloaderBackendTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             with self.assertRaises(ValueError):
                 validate_options(DownloadOptions(output_dir=folder, embed_subtitles=True))
+    def test_parse_rate_limit(self):
+        self.assertEqual(parse_rate_limit("5M"), 5 * 1024 * 1024)
+        self.assertEqual(parse_rate_limit("700K"), 700 * 1024)
+        self.assertIsNone(parse_rate_limit(""))
+        with self.assertRaises(ValueError):
+            parse_rate_limit("unlimited")
+
+    def test_filename_template_cannot_escape_output_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(ValueError):
+                validate_options(DownloadOptions(output_dir=folder, filename_template="../outside.%(ext)s"))
+
     def test_format_selection_quality_cap(self):
         with tempfile.TemporaryDirectory() as folder:
             opts = build_ydl_options(DownloadOptions(output_dir=folder, quality="720p"))
