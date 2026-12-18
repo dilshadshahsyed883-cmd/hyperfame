@@ -108,7 +108,7 @@ def start(args, services, runtime):
                 return {"outputs": outputs, "completed": len(outputs)}
             _image_backend()
             if operation == "image_finish":
-                from project_tools import finish_image, project_images
+                from project_tools import finish_image, project_images, prepare_downloaded_image
                 mode = options.get("mode", "finish")
                 if mode not in {"finish", "collect", "convert"}:
                     raise ValueError("Unsupported image finishing mode.")
@@ -116,32 +116,26 @@ def start(args, services, runtime):
                 for path in project_images(root):
                     if cancel.is_set():
                         break
-                    output = finish_image(path, root, mode)
+                    output = prepare_downloaded_image(path, root) if mode == "finish" else finish_image(path, root, mode)
                     if output:
                         outputs.append(str(output))
                     progress({"stage": "finish", "done": len(outputs)})
                 return {"outputs": outputs}
             if operation == "image_search":
-                import crawler
                 import downloader
+                from project_tools import download_prepared_images
                 keyword = options.get("keyword")
                 count = options.get("count", 10)
                 if not isinstance(keyword, str) or not keyword.strip() or len(keyword) > 200 or type(count) is not int or not 1 <= count <= 100:
                     raise ValueError("Enter a search keyword and count from 1–100.")
-                quality = downloader.ImageQuality(root)
-                paths = []
-                prefix = re.sub(r"[^A-Za-z0-9._-]", "_", keyword)[:48] or "image"
-                for page, batch in enumerate(crawler.iter_bing_image_batches(keyword, safe_mode=True, max_pages=20, cancel_event=cancel)):
-                    if cancel.is_set() or len(paths) >= count:
-                        break
-                    downloader.download_images(batch, str(root), file_prefix=f"{prefix}_{page}", target=count-len(paths),
-                                               saved_paths=paths, cancel_event=cancel, quality=quality)
-                    progress({"stage": "download", "done": len(paths), "total": count})
+                quality = downloader.ImageQuality(root, 450, 800, "any")
+                result = download_prepared_images(keyword, count, root, quality=quality, cancel_event=cancel,
+                    progress=lambda done,total: progress({"stage":"prepare","done":done,"total":total}), max_pages=20)
                 report = root / f"image-sources-{uuid.uuid4().hex}.json"
                 with report.open("x", encoding="utf-8") as stream:
                     json.dump(quality.sources, stream, indent=2)
-                return {"outputs": paths, "requested": count, "sourceReport": str(report),
-                        "status": "completed" if len(paths)==count else "partial"}
+                return {**result,"requested":count,"sourceReport":str(report),
+                        "status":"completed" if len(result["outputs"])==count else "partial"}
             raise ValueError("Unknown preprocessing operation")
         result = runtime.jobs.start_callable("preprocess:" + operation, work)
         runtime.current_preprocess[str(root)] = result["jobId"]
@@ -155,3 +149,4 @@ def status(args, services, runtime, cancel=False):
     if runtime.preprocess_jobs.get(job_id) != str(Path(root).resolve()):
         raise ValueError("Unknown preprocessing job for this project.")
     return runtime.jobs.cancel(job_id, wait_seconds=0.1) if cancel else runtime.jobs.status(job_id)
+
