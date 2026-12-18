@@ -105,3 +105,34 @@ def test_segments_table_chrome_preview_uses_existing_workspace(tmp_path, monkeyp
     finally:
         page.close()
         app.processEvents()
+
+
+def test_track_toggle_is_project_scoped_and_undoable(tmp_path):
+    from hyperfame.integrations.hyperframes.segments import Segment, insert_segment
+    from hyperfame.ui.adjustments import AdjustmentsPanel
+
+    app = QApplication.instance() or QApplication([])
+    settings = SettingsStore(tmp_path / "settings.json")
+    context = ProjectContext(settings)
+    root, document = context.create(tmp_path / "project", "Test tracks")
+    output = root / "media/intro.mp4"
+    output.write_bytes(b"segment")
+    context.replace_document(insert_segment(root, document, Segment("intro", 0, 3), output))
+    panel = AdjustmentsPanel(context)
+    try:
+        assert panel.hyperframe_enabled.isChecked()
+        panel.hyperframe_enabled.click()
+        assert not context.document["timeline"]["tracks"][0]["visible"]
+        assert context.document["timeline"]["tracks"][0]["muted"]
+        context.undo()
+        assert panel.hyperframe_enabled.isChecked()
+        assert context.document["timeline"]["tracks"][0]["visible"]
+        assert not context.document["timeline"]["tracks"][0]["muted"]
+        panel.hyperframe_enabled.click()
+        context.create(tmp_path / "other", "Other project")
+        assert panel.hyperframe_enabled.isChecked()
+        context.open(root)
+        assert not panel.hyperframe_enabled.isChecked()
+    finally:
+        panel.close()
+        app.processEvents()

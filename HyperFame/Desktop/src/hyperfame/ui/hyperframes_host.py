@@ -97,25 +97,20 @@ class HyperFramesWorkspace(QWidget):
         # Keep engine diagnostics available as a tooltip, not as extra row text.
         self.native_project_status.hide()
 
-        # These are the only HyperFrames configuration controls. Keep them in
-        # Settings while the rendering configuration and actions stay in Export.
+        # Engine controls belong to the HyperFrame workspace, not General settings.
         self.settings_panel = QWidget()
-        settings_layout = QVBoxLayout(self.settings_panel)
-        settings_layout.setContentsMargins(16, 16, 16, 16)
+        settings_layout = QHBoxLayout(self.settings_panel)
+        settings_layout.setContentsMargins(0, 0, 0, 0)
         settings_layout.setSpacing(12)
-
-        self.enable_hyperframes = QCheckBox("Enable HyperFrames feature")
+        self.enable_hyperframes = QCheckBox("Enable engine")
         self.enable_hyperframes.setChecked(self.feature.enabled())
         self.enable_hyperframes.toggled.connect(self._toggle_hyperframes)
         settings_layout.addWidget(self.enable_hyperframes)
-
-        sync_row = QHBoxLayout()
-        self.sync_button = QPushButton("Sync Active Project")
-        self.sync_button.clicked.connect(self._sync_hyperframes_project)
-        sync_row.addWidget(self.sync_button)
-        sync_row.addStretch(1)
-        settings_layout.addLayout(sync_row)
         settings_layout.addStretch(1)
+        self.sync_button = QPushButton("Sync Active Project")
+        self.sync_button.setMinimumHeight(34)
+        self.sync_button.clicked.connect(self._sync_hyperframes_project)
+        settings_layout.addWidget(self.sync_button)
 
         self.hf_project_path = QLineEdit()
         self.hf_project_path.setReadOnly(True)

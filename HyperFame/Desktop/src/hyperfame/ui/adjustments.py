@@ -1,6 +1,7 @@
 """Compact Studio adjustment rows backed by native production transactions."""
 from __future__ import annotations
 
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
@@ -9,6 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from hyperfame.ui.adjustment_numbers import number_display
+from hyperfame.integrations.hyperframes.segments import hyperframes_track_state, set_hyperframes_tracks_enabled
 from hyperfame.modules.headless_production.audio_adjustments import DEFAULT_AUDIO_SETTINGS
 
 from hyperfame.modules.headless_production.adjustments import (
@@ -373,6 +375,18 @@ class AdjustmentsPanel(QWidget):
             images.toggled.connect(lambda _, f=feature: self.update_row(f))
             videos.toggled.connect(lambda _, f=feature: self.update_row(f))
             apply.clicked.connect(lambda _, f=feature: self.apply(f))
+        # Track-level control, independent of the HyperFrames composition engine.
+        hyperframe_row = len(FEATURES) + 1
+        hyperframe_title = QLabel("HyperFrame")
+        hyperframe_title.setObjectName("SectionTitle")
+        self.hyperframe_enabled = QCheckBox("Enable track")
+        self.hyperframe_enabled.setAccessibleName("Enable HyperFrame timeline tracks")
+        self.hyperframe_summary = QLabel()
+        self.hyperframe_summary.setObjectName("Muted")
+        grid.addWidget(hyperframe_title, hyperframe_row, 0)
+        grid.addWidget(self.hyperframe_enabled, hyperframe_row, 3, Qt.AlignmentFlag.AlignLeft)
+        grid.addWidget(self.hyperframe_summary, hyperframe_row, 4)
+        self.hyperframe_enabled.toggled.connect(self.toggle_hyperframe_tracks)
         layout.addLayout(grid)
         self.status = QLabel("Open a project to apply adjustments.")
         self.status.setWordWrap(True)
@@ -413,6 +427,25 @@ class AdjustmentsPanel(QWidget):
     def update_rows(self):
         for feature in FEATURES:
             self.update_row(feature)
+        document = self.context.document
+        enabled, tracks, segments = hyperframes_track_state(document) if document else (False, 0, 0)
+        with QSignalBlocker(self.hyperframe_enabled):
+            self.hyperframe_enabled.setChecked(enabled)
+            self.hyperframe_enabled.setEnabled(self.context.is_open)
+        self.hyperframe_summary.setText(
+            f"{segments} segment{'s' if segments != 1 else ''} · {tracks} track{'s' if tracks != 1 else ''}"
+            if document else "No project")
+
+    def toggle_hyperframe_tracks(self, enabled):
+        if not self.context.is_open:
+            return
+        try:
+            updated = set_hyperframes_tracks_enabled(self.context.document, enabled)
+            self.context.replace_document_undoable(updated, "Enable HyperFrame tracks" if enabled else "Disable HyperFrame tracks")
+            self.status.setText("HyperFrame tracks enabled." if enabled else "HyperFrame tracks hidden and muted.")
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.update_rows()
+            QMessageBox.warning(self, "HyperFrame", str(exc))
 
     def configure(self, feature):
         row = self.rows[feature]

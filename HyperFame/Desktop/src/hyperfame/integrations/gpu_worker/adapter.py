@@ -41,7 +41,7 @@ _EDITOR_ONLY_PROPERTIES = {
     "concat_native_media_id", "keyframes", "c_builder_generated", "role", "keywords",
     "match_score", "fit_mode", "fitMode", "scaleX", "scaleY", "background_color", "transition",
     "transition_duration", "transition_params", "transition_intensity",
-    "style", "textStyle", "content", "transform", "blur",
+    "style", "textStyle", "content", "transform", "blur", "hyperframes_segment",
     "filter", "headless_generated_motion", "headless_canvas_original", "canvas", "opacity", "section_id", "ducked_for_supporting", "caption_animation", "anchor_seconds", "source_filename",
 }
 

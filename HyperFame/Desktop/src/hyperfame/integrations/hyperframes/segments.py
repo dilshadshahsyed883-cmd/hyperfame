@@ -93,6 +93,45 @@ def validate_video(output: Path, document: dict, segment: Segment) -> bool:
     return any(stream["codec_type"] == "audio" for stream in streams)
 
 
+TRACK_ENABLED_KEY = "studio_hyperframes_enabled"
+
+
+def _dedicated_track(track: TimelineTrack, timeline: TimelineDocument) -> bool:
+    """Never apply a group change to a track containing ordinary Studio clips."""
+    members = [clip for clip in timeline.clips if clip.track_id == track.track_id]
+    named = track.name == "HyperFrames" or track.name.startswith("HyperFrames · ")
+    return track.kind == "video" and (
+        (named and not members) or (bool(members) and all(
+            clip.properties.get("hyperframes_segment") for clip in members
+        ))
+    )
+
+
+def hyperframes_track_state(document: dict) -> tuple[bool, int, int]:
+    """Return project preference, dedicated track count and rendered segment count."""
+    timeline = TimelineDocument.from_dict(document.get("timeline", {}))
+    tracks = [track for track in timeline.tracks if _dedicated_track(track, timeline)]
+    preference = document.get("metadata", {}).get(TRACK_ENABLED_KEY)
+    enabled = preference if isinstance(preference, bool) else all(t.visible for t in tracks)
+    count = sum(bool(clip.properties.get("hyperframes_segment")) for clip in timeline.clips)
+    return enabled, len(tracks), count
+
+
+def set_hyperframes_tracks_enabled(document: dict, enabled: bool) -> dict:
+    """Hide and mute only the dedicated HyperFrames group; never delete its clips."""
+    result = copy.deepcopy(document)
+    timeline = TimelineDocument.from_dict(result.get("timeline", {}))
+    if "fps" not in result.get("timeline", {}):
+        timeline.fps = float(result.get("settings", {}).get("fps", timeline.fps))
+    result.setdefault("metadata", {})[TRACK_ENABLED_KEY] = bool(enabled)
+    for track in timeline.tracks:
+        if _dedicated_track(track, timeline):
+            track.visible = bool(enabled)
+            track.muted = not enabled
+    result["timeline"] = timeline.to_dict()
+    return result
+
+
 def insert_segment(root: Path, document: dict, segment: Segment, output: Path, *, has_audio=False) -> dict:
     """Return a validated updated document, with one stable clip per composition."""
     relative = output.resolve().relative_to(root.resolve()).as_posix()
@@ -101,6 +140,7 @@ def insert_segment(root: Path, document: dict, segment: Segment, output: Path, *
     result = copy.deepcopy(document)
     timeline = TimelineDocument.from_dict(result["timeline"])
     timeline.fps = float(result["settings"]["fps"])
+    group_enabled, _, _ = hyperframes_track_state(document)
     key = segment.composition_id
     identity = lambda kind: str(uuid.uuid5(uuid.NAMESPACE_URL, f'{result["project_id"]}:hyperframes:{kind}:{key}'))
     clip_id, asset_id = identity("clip"), identity("asset")
@@ -108,18 +148,19 @@ def insert_segment(root: Path, document: dict, segment: Segment, output: Path, *
     track = next((track for track in timeline.tracks if track.track_id == (old.track_id if old else "")), None)
     # Overlapping segments get distinct tracks instead of masking one another.
     def available(candidate):
-        return not candidate.locked and not any(
+        return _dedicated_track(candidate, timeline) and not candidate.locked and not any(
             c.track_id == candidate.track_id and c.clip_id != clip_id and
             c.start < segment.start + segment.duration and c.end > segment.start
             for c in timeline.clips)
     if track is None or not available(track):
-        track = next((t for t in timeline.tracks if t.name.startswith("HyperFrames") and
-                      t.kind == "video" and available(t)), None)
+        track = next((t for t in timeline.tracks if available(t)), None)
     if track is None:
         track = TimelineTrack(name="HyperFrames" if not any(t.name == "HyperFrames" for t in timeline.tracks)
                               else f"HyperFrames · {key}", kind="video",
                               order=max((t.order for t in timeline.tracks), default=-1) + 1)
         timeline.tracks.append(track)
+    track.visible = group_enabled
+    track.muted = not group_enabled
     timeline.clips = [c for c in timeline.clips if c.clip_id != clip_id]
     timeline.clips.append(TimelineClip(asset_id=asset_id, track_id=track.track_id,
         start=segment.start, duration=segment.duration, clip_id=clip_id, label=key,

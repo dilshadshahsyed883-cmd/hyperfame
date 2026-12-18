@@ -114,6 +114,7 @@ class HyperFramesPage(QWidget):
         render_panel.layout_box.addWidget(SectionHeading("Render settings"))
         self.render_status = muted("")
         render_panel.layout_box.addWidget(self.render_status)
+        render_panel.layout_box.addWidget(engine.settings_panel)
         # Keep the existing engine controls and dialogs; only their layout changes.
         render_panel.layout_box.addWidget(muted("HyperFrames workspace"))
         engine.render_button.setObjectName("PrimaryButton")
@@ -270,21 +271,24 @@ class HyperFramesPage(QWidget):
             f"{settings.get('fps', '?')} fps · {len(segments)} segment{'s' if len(segments) != 1 else ''}"
             if document else ""
         )
-        inserted = {clip.get("properties", {}).get("hyperframes_segment")
-                    for clip in (document or {}).get("timeline", {}).get("clips", [])}
+        timeline = (document or {}).get("timeline", {})
+        tracks = {track["track_id"]: track for track in timeline.get("tracks", [])}
+        inserted = {clip.get("properties", {}).get("hyperframes_segment"): tracks.get(clip["track_id"], {})
+                    for clip in timeline.get("clips", []) if clip.get("properties", {}).get("hyperframes_segment")}
         with QSignalBlocker(self.segments):
             self.segments.setRowCount(0)
             for row, segment in enumerate(segments):
                 self.segments.insertRow(row)
                 values = (segment.composition_id, f"{segment.start:.2f}s",
                           f"{segment.start + segment.duration:.2f}s", f"{segment.duration:.2f}s",
-                          "On timeline" if segment.composition_id in inserted else "Not inserted")
+                          ("On timeline" if inserted[segment.composition_id].get("visible", True)
+                           else "Disabled") if segment.composition_id in inserted else "Not inserted")
                 for column, value in enumerate(values):
                     item = QTableWidgetItem(value)
                     item.setToolTip(value)
                     if column == 0:
                         item.setData(Qt.ItemDataRole.UserRole, segment)
-                    if column == 4 and segment.composition_id in inserted:
+                    if column == 4 and value == "On timeline":
                         item.setForeground(QColor("#15803d"))
                     self.segments.setItem(row, column, item)
                 self.segments.setRowHeight(row, 46)

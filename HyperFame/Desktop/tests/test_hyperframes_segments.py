@@ -42,3 +42,42 @@ def test_missing_render_does_not_insert(tmp_path):
     from hyperfame.integrations.hyperframes.segments import Segment
     with pytest.raises(ValueError):
         insert_segment(tmp_path, doc, Segment("intro", 0, 2), tmp_path / "missing.mp4")
+
+
+def test_track_toggle_persists_for_future_segments_and_gpu_manifest(tmp_path):
+    from hyperfame.core.timeline import TimelineTrack, TimelineClip, TimelineDocument
+    from hyperfame.integrations.hyperframes.segments import (
+        Segment, hyperframes_track_state, set_hyperframes_tracks_enabled,
+    )
+    from hyperfame.integrations.gpu_worker.adapter import build_concat_manifest
+
+    doc = create_project(tmp_path, "Track toggle")
+    regular = TimelineTrack(name="Visuals", track_id="regular")
+    regular_file = tmp_path / "media/regular.mp4"
+    regular_file.write_bytes(b"regular")
+    doc["assets"] = [{"asset_id": "regular", "path": str(regular_file),
+                      "media_type": "video", "duration": 10, "width": 1920, "height": 1080}]
+    doc["timeline"] = TimelineDocument(tracks=[regular], clips=[
+        TimelineClip(asset_id="regular", track_id="regular", start=0, duration=10)
+    ], duration=10).to_dict()
+    doc = set_hyperframes_tracks_enabled(doc, False)
+    assert hyperframes_track_state(doc) == (False, 0, 0)
+
+    file = tmp_path / "media/hf.mp4"
+    file.write_bytes(b"segment")
+    doc = insert_segment(tmp_path, doc, Segment("intro", 2, 4), file)
+    doc = insert_segment(tmp_path, doc, Segment("overlap", 4, 2), file)
+    assert hyperframes_track_state(doc) == (False, 2, 2)
+    tracks = {track["track_id"]: track for track in doc["timeline"]["tracks"]}
+    assert tracks["regular"]["visible"] and not tracks["regular"]["muted"]
+    assert all(not track["visible"] and track["muted"] for ident, track in tracks.items() if ident != "regular")
+    manifest = build_concat_manifest(tmp_path, doc)
+    gpu_tracks = {track["id"]: track for track in manifest["tracks"]}
+    assert all(not track["visible"] and track["muted"] for ident, track in gpu_tracks.items() if ident != "regular")
+
+    enabled = set_hyperframes_tracks_enabled(doc, True)
+    assert hyperframes_track_state(enabled) == (True, 2, 2)
+    assert enabled["timeline"]["clips"] == doc["timeline"]["clips"]
+    assert enabled["assets"] == doc["assets"]
+    assert all(track["visible"] and not track["muted"] for track in enabled["timeline"]["tracks"])
+    assert not doc["timeline"]["tracks"][1]["visible"]  # no in-place mutation

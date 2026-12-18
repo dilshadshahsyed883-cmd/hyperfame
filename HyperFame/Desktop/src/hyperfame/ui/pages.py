@@ -886,7 +886,7 @@ def _build_groq_settings_panel(parent: QWidget) -> Panel:
     return panel
 
 
-def build_settings_page(automation_panel=None, ai_settings_panel=None, hyperframes_settings_panel=None) -> QWidget:
+def build_settings_page(automation_panel=None, ai_settings_panel=None) -> QWidget:
     """Show all application settings in General and automation settings separately."""
     page, layout = _root()
     layout.addWidget(page_header("Settings", ""))
@@ -909,9 +909,6 @@ def build_settings_page(automation_panel=None, ai_settings_panel=None, hyperfram
     # Do not infer that a random QLineEdit means the Groq controls are present.
     general_layout.addWidget(_build_groq_settings_panel(page))
 
-    general_layout.addWidget(SectionHeading("HyperFrames"))
-    if hyperframes_settings_panel is not None:
-        general_layout.addWidget(hyperframes_settings_panel)
     general_layout.addStretch(1)
     tabs.addTab(general, "General")
 
