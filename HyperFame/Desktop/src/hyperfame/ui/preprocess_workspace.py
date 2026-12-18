@@ -10,8 +10,7 @@ from hyperfame.ui.edge_tts_workspace import EdgeTTSWorkspace
 from hyperfame.ui.media_inventory_workspace import MediaInventoryWorkspace
 
 from PySide6.QtWidgets import (
-    QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton,
-    QStackedWidget, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QTabWidget, QVBoxLayout, QWidget,
 )
 
 
@@ -32,32 +31,16 @@ class PreProcessWorkspace(QWidget):
         self.settings = settings
         self.project_context = project_context
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 10, 14, 14)
-        root.setSpacing(12)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        self.tabs_bar = QFrame()
-        self.tabs_bar.setObjectName("PanelSubtle")
-        tabs_layout = QHBoxLayout(self.tabs_bar)
-        tabs_layout.setContentsMargins(8, 7, 8, 7)
-        tabs_layout.setSpacing(6)
-
-        self.tab_group = QButtonGroup(self)
-        self.tab_group.setExclusive(True)
-        self.pages = QStackedWidget()
-        self.pages.setObjectName("PreProcessPages")
-        self.tab_buttons: dict[str, QPushButton] = {}
+        # Match Studio's native numbered QTabWidget navigation and styling.
+        self.pages = QTabWidget(self)
+        self.pages.setDocumentMode(True)
+        self.pages.setObjectName("PreProcessTabs")
 
         for index, (label, title) in enumerate(self.APPS):
-            button = QPushButton(label)
-            button.setObjectName("NavButton")
-            button.setCheckable(True)
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setMinimumHeight(34)
-            button.clicked.connect(lambda checked=False, i=index: self.pages.setCurrentIndex(i))
-            self.tab_group.addButton(button, index)
-            self.tab_buttons[label] = button
-            tabs_layout.addWidget(button)
-            if index == 0:
+            if label == "Image Downloader":
                 page = self._image_downloader_page()
             elif label == "Edge TTS":
                 page = self._edge_tts_page()
@@ -71,13 +54,9 @@ class PreProcessWorkspace(QWidget):
                 page = self._media_inventory_page()
             else:
                 page = self._placeholder_page(title)
-            self.pages.addWidget(page)
+            self.pages.addTab(page, f"{index + 1}. {label}")
 
-        tabs_layout.addStretch(1)
-        root.addWidget(self.tabs_bar)
-        root.addWidget(self.pages, 1)
-        self.tab_group.button(0).setChecked(True)
-        self.pages.setCurrentIndex(0)
+        root.addWidget(self.pages)
 
     def _image_downloader_page(self) -> QWidget:
         page = QWidget()
