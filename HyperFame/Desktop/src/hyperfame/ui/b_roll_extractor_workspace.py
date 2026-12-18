@@ -10,7 +10,7 @@ from hyperfame.ui.clip_reviewer_workspace import ClipReviewerWorkspace
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QMessageBox, QProgressBar, QPushButton, QSpinBox,
-    QTabWidget, QTextEdit, QVBoxLayout, QWidget,
+    QTabWidget, QTextEdit, QVBoxLayout, QWidget, QSizePolicy,
 )
 
 from hyperfame.modules.b_roll_extractor import FolderQueue, keep_file, recycle_file
@@ -89,12 +89,13 @@ class BRollExtractorWorkspace(QWidget):
         root.setSpacing(8)
         self.sources = QTabWidget()
         self.sources.setDocumentMode(True)
-        root.addWidget(self.sources, 3)
+        root.addWidget(self.sources, 0)
 
         online = QWidget()
         form = QVBoxLayout(online)
         form.setContentsMargins(12, 12, 12, 12)
-        form.setSpacing(10)
+        form.setSpacing(8)
+        self.online_page = online
 
         inputs = QHBoxLayout()
         inputs.setSpacing(10)
@@ -102,19 +103,29 @@ class BRollExtractorWorkspace(QWidget):
         source_column.setSpacing(5)
         source_column.addWidget(QLabel("YouTube URLs"))
         self.links = QTextEdit()
-        self.links.setPlaceholderText("One authorized YouTube URL per line, or URL | keyword")
-        self.links.setMinimumHeight(100)
+        self.links.setAcceptRichText(False)
+        self.links.setPlaceholderText("https://youtu.be/abcdefghijk\nhttps://youtu.be/ABCDEFGHIJK")
+        self.links.setFixedHeight(144)
         source_column.addWidget(self.links, 1)
         keyword_column = QVBoxLayout()
         keyword_column.setSpacing(5)
         keyword_column.addWidget(QLabel("Clip keywords"))
         self.keywords = QTextEdit()
-        self.keywords.setPlaceholderText("One keyword per URL (optional with inline keywords)")
-        self.keywords.setMinimumHeight(100)
+        self.keywords.setAcceptRichText(False)
+        self.keywords.setPlaceholderText("Stadium footage\nTraining session")
+        self.keywords.setFixedHeight(144)
         keyword_column.addWidget(self.keywords, 1)
         inputs.addLayout(source_column, 3)
         inputs.addLayout(keyword_column, 2)
-        form.addLayout(inputs, 1)
+        form.addLayout(inputs)
+        hint = QLabel("One authorized video URL per line. Inline alternative: https://youtu.be/abcdefghijk | Stadium footage")
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
+        form.addWidget(hint)
+        self.input_status = QLabel("Enter one keyword per URL, or for URLs without an inline keyword.")
+        self.input_status.setObjectName("Muted")
+        self.input_status.setWordWrap(True)
+        form.addWidget(self.input_status)
 
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -248,9 +259,10 @@ class BRollExtractorWorkspace(QWidget):
         self.cancel = QPushButton("Cancel")
         self.cancel.clicked.connect(self._cancel)
         row = QHBoxLayout()
-        row.addWidget(self.extract, 1)
+        row.addWidget(self.extract)
         row.addWidget(self.pause)
         row.addWidget(self.cancel)
+        row.addStretch(1)
         form.addRow("", row)
         root.addWidget(panel)
         self.progress = QProgressBar()
@@ -265,6 +277,8 @@ class BRollExtractorWorkspace(QWidget):
         self.log.setMinimumHeight(90)
         self.log.setPlaceholderText("Extraction activity will appear here.")
         root.addWidget(self.log, 1)
+        self.links.textChanged.connect(self._validate_inputs)
+        self.keywords.textChanged.connect(self._validate_inputs)
         self.reviewer.exportActiveChanged.connect(self._review_export_changed)
         self.sources.currentChanged.connect(self._update_controls)
         self.project_context.projectChanged.connect(self._project_changed)
@@ -289,7 +303,29 @@ class BRollExtractorWorkspace(QWidget):
             self.sources.setTabEnabled(index, not active)
         self.progress.setRange(0, 0 if active else 100)
 
+    def _validate_inputs(self):
+        if self.imported_jobs:
+            self.input_status.setText("Imported batch plan.")
+            return
+        links = self.links.toPlainText()
+        if not links.strip():
+            self.input_status.setText("Enter one keyword per URL, or for URLs without an inline keyword.")
+            return
+        try:
+            rows = parse_sources(links, self.keywords.toPlainText())
+            self.input_status.setText(f"{len(rows)} valid source(s) · keywords matched")
+        except ValueError as exc:
+            self.input_status.setText(str(exc))
+
     def _update_controls(self, *_args):
+        online = self.sources.currentWidget() is self.online_page
+        if online:
+            self.sources.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            self.sources.setMaximumHeight(self.online_page.sizeHint().height() + self.sources.tabBar().sizeHint().height() + 12)
+        else:
+            self.sources.setMaximumHeight(16777215)
+            self.sources.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.layout().setStretchFactor(self.sources, 0 if online else 3)
         busy = self.worker is not None
         reviewing = self.sources.currentWidget() is self.reviewer
         self.extraction_panel.setVisible(not reviewing)
@@ -345,9 +381,11 @@ class BRollExtractorWorkspace(QWidget):
         self.keywords.clear()
         self.batch_label.clear()
         self.save_json.setEnabled(False)
+        self._validate_inputs()
 
     def _batch_ready(self, batch):
         self.batch = batch
+        self._validate_inputs()
         self.save_json.setEnabled(True)
         self.log.append("Batch ranges generated; save JSON to review or edit before re-importing.")
         self.batch_label.setText(f"{len(batch['videos'])} sources • {sum(len(v['segments']) for v in batch['videos'])} clips")

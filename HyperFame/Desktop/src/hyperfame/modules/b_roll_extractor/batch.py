@@ -18,24 +18,48 @@ CACHE = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share")
 
 
 def parse_sources(links, keywords=""):
-    rows = []
-    keys = [s.strip() for s in keywords.splitlines() if s.strip()]
-    lines = [s.strip() for s in links.splitlines() if s.strip()]
+    """Accept separate keyword rows, inline pairs, or a mix of both."""
+    lines = [(number, line.strip()) for number, line in enumerate(links.splitlines(), 1)
+             if line.strip()]
     if not 1 <= len(lines) <= 100:
         raise ValueError("Enter 1–100 YouTube video links.")
-    if keys and len(keys) != len(lines):
-        raise ValueError("Enter one keyword per link, or use URL | keyword.")
+
+    parsed = []
     seen = set()
-    for i, line in enumerate(lines):
-        url, _, inline = line.partition("|")
-        url = youtube_url(url.strip())
+    for number, line in lines:
+        raw_url, sep, inline = line.partition("|")
+        try:
+            url = youtube_url(raw_url.strip())
+        except ValueError as exc:
+            raise ValueError(f"URL line {number}: {exc}") from exc
         if url in seen:
-            raise ValueError(f"Duplicate source on line {i+1}.")
+            raise ValueError(f"Duplicate source on URL line {number}.")
         seen.add(url)
-        keyword = keys[i] if keys else inline.strip()
-        if not keyword:
-            raise ValueError(f"Missing keyword on line {i+1}.")
-        rows.append((url, sanitize_keyword(keyword)[:100]))
+        parsed.append((number, url, inline.strip() if sep else ""))
+
+    key_lines = [line.strip() for line in keywords.splitlines()]
+    nonempty = [key for key in key_lines if key]
+    missing = [i for i, (_, _, inline) in enumerate(parsed) if not inline]
+    separate = [""] * len(parsed)
+    if nonempty:
+        if len(key_lines) == len(parsed):
+            # Explicit positional mapping, including blank rows for inline keywords.
+            separate = key_lines
+        elif len(nonempty) == len(missing):
+            # Compact mixed input: one separate keyword for each URL without an inline keyword.
+            for index, key in zip(missing, nonempty):
+                separate[index] = key
+        else:
+            raise ValueError("Enter one keyword per URL, or only for URLs without an inline keyword.")
+
+    rows = []
+    for (number, url, inline), keyword in zip(parsed, separate):
+        if inline and keyword and inline != keyword:
+            raise ValueError(f"Conflicting keywords on URL line {number}; use one keyword source.")
+        name = inline or keyword
+        if not name:
+            raise ValueError(f"Missing keyword on URL line {number}.")
+        rows.append((url, sanitize_keyword(name)[:100]))
     return rows
 
 

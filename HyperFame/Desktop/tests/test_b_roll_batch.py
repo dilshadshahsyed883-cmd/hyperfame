@@ -23,6 +23,23 @@ class BatchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_sources(URL+"\n"+URL, "a\nb")
 
+    def test_mixed_and_positional_keywords(self):
+        mixed = URL + " | Stadium footage\n" + URL2
+        expected = [(URL, "Stadium footage"), (URL2, "Training session")]
+        self.assertEqual(parse_sources(mixed, "Training session"), expected)
+        self.assertEqual(parse_sources(mixed, "\nTraining session"), expected)
+        self.assertEqual(parse_sources(mixed, "Stadium footage\nTraining session"), expected)
+        self.assertEqual(parse_sources("https://youtu.be/abcdefghijk\n\n" + URL2,
+                                       "Stadium footage\n\nTraining session"), expected)
+        with self.assertRaisesRegex(ValueError, "Conflicting keywords on URL line 1"):
+            parse_sources(mixed, "Wrong\nTraining session")
+        with self.assertRaisesRegex(ValueError, "Missing keyword on URL line 2"):
+            parse_sources(mixed)
+        with self.assertRaisesRegex(ValueError, "URL line 3"):
+            parse_sources(URL + " | Stadium\n\nnot-a-url | Training")
+        with self.assertRaisesRegex(ValueError, "Duplicate source on URL line 2"):
+            parse_sources(URL + " | Stadium\nhttps://youtu.be/abcdefghijk | Training")
+
     def test_batch_distribution_and_validation(self):
         batch = build_batch([(URL, "Game", 30), (URL2, "Game", 20)], 10, 2, 4, random.Random(2))
         segments = [s for v in batch["videos"] for s in v["segments"]]
