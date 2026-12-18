@@ -54,6 +54,8 @@ class PreProcessWorkspace(QWidget):
             tabs_layout.addWidget(button)
             if index == 0:
                 page = self._image_downloader_page()
+            elif index == 4:
+                page = self._youtube_downloader_page()
             else:
                 page = self._placeholder_page(title)
             self.pages.addWidget(page)
@@ -85,6 +87,20 @@ class PreProcessWorkspace(QWidget):
             return self._placeholder_page(
                 "Image Downloader · unavailable",
                 f"Could not load the integrated app: {exc}"
+            )
+        return page
+
+    def _youtube_downloader_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        try:
+            from hyperfame.ui.youtube_downloader_workspace import YouTubeDownloaderWorkspace
+            layout.addWidget(YouTubeDownloaderWorkspace(page), 1)
+        except Exception as exc:
+            return self._placeholder_page(
+                "YouTube Downloader · unavailable",
+                f"Could not load the integrated downloader: {exc}"
             )
         return page
 
