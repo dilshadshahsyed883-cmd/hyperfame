@@ -54,6 +54,10 @@ class PreProcessWorkspace(QWidget):
             tabs_layout.addWidget(button)
             if index == 0:
                 page = self._image_downloader_page()
+            elif index == 2:
+                page = self._supporting_clips_page()
+            elif index == 3:
+                page = self._b_roll_extractor_page()
             elif index == 4:
                 page = self._youtube_downloader_page()
             else:
@@ -92,6 +96,28 @@ class PreProcessWorkspace(QWidget):
                 "YouTube Downloader · unavailable",
                 f"Could not load the integrated downloader: {exc}"
             )
+        return page
+
+    def _supporting_clips_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        try:
+            from hyperfame.ui.supporting_clips_workspace import SupportingClipsWorkspace
+            layout.addWidget(SupportingClipsWorkspace(page), 1)
+        except Exception as exc:
+            return self._placeholder_page("Supporting Clips · unavailable", str(exc))
+        return page
+
+    def _b_roll_extractor_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        try:
+            from hyperfame.ui.b_roll_extractor_workspace import BRollExtractorWorkspace
+            layout.addWidget(BRollExtractorWorkspace(page), 1)
+        except Exception as exc:
+            return self._placeholder_page("B-Roll Extractor · unavailable", str(exc))
         return page
 
     def _placeholder_page(self, title: str, description: str | None = None) -> QWidget:
