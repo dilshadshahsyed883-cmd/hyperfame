@@ -78,7 +78,8 @@ class HyperFramesWorkspace(QWidget):
         self.native_project_status = QLabel("No active project  •  HyperFrames disabled")
         self.native_project_status.setObjectName("Muted")
         self.native_project_status.setWordWrap(True)
-        details.addWidget(self.native_project_status)
+        # Keep engine diagnostics available as a tooltip, not as extra row text.
+        self.native_project_status.hide()
 
         # These are the only HyperFrames configuration controls. Keep them in
         # Settings while the rendering configuration and actions stay in Export.
@@ -102,7 +103,8 @@ class HyperFramesWorkspace(QWidget):
 
         self.hf_project_path = QLineEdit()
         self.hf_project_path.setReadOnly(True)
-        self.hf_project_path.setPlaceholderText("HyperFrames workspace after synchronization")
+        self.hf_project_path.setPlaceholderText("HyperFrames output destination")
+        self.hf_project_path.setMinimumHeight(34)
         details.addWidget(self.hf_project_path)
 
         # Keep advanced configuration and live CLI output in a persistent
