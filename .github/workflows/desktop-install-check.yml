@@ -1,6 +1,11 @@
 name: Desktop installer checks
 on:
   workflow_dispatch:
+    inputs:
+      install_smoke:
+        description: 'Run advanced install/update/uninstall/reinstall on a disposable Windows runner'
+        type: boolean
+        default: false
   push:
     paths:
       - 'HyperFame/Desktop/scripts/*.ps1'
@@ -39,3 +44,51 @@ jobs:
           python-version: '3.12'
       - name: Compile Python entry points
         run: python -m py_compile HyperFame/Desktop/scripts/launcher.pyw HyperFame/Desktop/src/hyperfame/integrations/hyperframes/adapter.py HyperFame/Desktop/src/hyperfame/core/settings.py
+  install-smoke:
+    if: (github.event_name == 'workflow_dispatch' && inputs.install_smoke) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[installer smoke]'))
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare runner prerequisites
+        shell: powershell
+        run: |
+          if (-not (Get-Command ffmpeg.exe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'FFmpeg installation failed' }
+            $env:Path += ';C:\ProgramData\chocolatey\bin'
+            'C:\ProgramData\chocolatey\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+      - name: First install, update, uninstall, reinstall
+        shell: powershell
+        run: |
+          $installer = Join-Path $PWD 'HyperFame\Desktop\scripts\install-desktop.ps1'
+          $root = Join-Path $env:LOCALAPPDATA 'HyperFame'
+          $shortcut = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'HyperFame Studio.lnk'
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer
+          if ($LASTEXITCODE -ne 0) { throw 'Initial setup failed' }
+          if (-not (Test-Path $shortcut)) { throw 'Desktop shortcut missing' }
+          $ready = Get-Content (Join-Path $root 'data\readiness.json') -Raw | ConvertFrom-Json
+          if (-not ($ready.ffmpeg_cpu -and $ready.hyperframes -and $ready.mcp -and $ready.image_browser)) { throw 'Advanced readiness checks failed' }
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'update-desktop.ps1')
+          if ($LASTEXITCODE -ne 0) { throw 'Update failed' }
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'uninstall-desktop.ps1')
+          if ($LASTEXITCODE -ne 0 -or (Test-Path $shortcut)) { throw 'Uninstall failed' }
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer
+          if ($LASTEXITCODE -ne 0) { throw 'Reinstall failed' }
+          if (-not (Test-Path (Join-Path $root 'runtime\.venv\Scripts\python.exe'))) { throw 'Runtime missing after reinstall' }
+      - name: Collect setup logs
+        if: always()
+        shell: powershell
+        run: |
+          $logs = Join-Path $env:LOCALAPPDATA 'HyperFame\data\logs'
+          if (Test-Path $logs) { Copy-Item -LiteralPath $logs -Destination (Join-Path $env:RUNNER_TEMP 'hyperfame-setup-logs') -Recurse -Force }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-smoke-logs
+          path: ${{ runner.temp }}/hyperfame-setup-logs/
+          if-no-files-found: ignore

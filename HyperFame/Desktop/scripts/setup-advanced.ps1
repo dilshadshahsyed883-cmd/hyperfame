@@ -120,6 +120,6 @@ function Install-HyperFameAdvancedDependencies {
     Invoke-Checked $Python @('-m','playwright','install','chromium')
     Invoke-Checked $Python @('-c','import mcp, playwright, pyautogui')
     # Only select this CLI once every prerequisite has been successfully verified.
-    Set-Content -LiteralPath (Join-Path $cliRoot 'active.txt') -Value $version -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $Stage 'hyperframes-active.txt') -Value $version -Encoding ASCII
     Write-Host "HyperFrames $version ready (source $pin)."
 }

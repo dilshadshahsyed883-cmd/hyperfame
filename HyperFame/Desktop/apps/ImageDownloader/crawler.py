@@ -402,8 +402,10 @@ def crawl_image_urls(keywords, engine="Google", max_number=10000,
     if browser != "api":
         from selenium import webdriver
         browser = str.lower(browser)
-        chrome_path = shutil.which("chromedriver")
         chrome_options = webdriver.ChromeOptions()
+        managed_browser = os.environ.get("HYPERFAME_CHROME_PATH", "")
+        if managed_browser and os.path.isfile(managed_browser):
+            chrome_options.binary_location = managed_browser
         if "headless" in browser:
             chrome_options.add_argument("headless")
         if proxy is not None and proxy_type is not None:

@@ -49,7 +49,18 @@ def main():
                 managed_node = root / "runtime" / "node"
                 if (managed_node / "node.exe").is_file():
                     paths.insert(0, str(managed_node))
+                # OCR may be installed by WinGet without updating Explorer's PATH.
+                for folder in (Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Tesseract-OCR",
+                               Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tesseract-OCR"):
+                    if (folder / "tesseract.exe").is_file():
+                        paths.append(str(folder))
                 os.environ["PATH"] = os.pathsep.join(paths)
+                try:
+                    chrome = Path((root / "data" / "chrome-path.txt").read_text(encoding="utf-8-sig").strip())
+                    if chrome.is_file():
+                        os.environ["HYPERFAME_CHROME_PATH"] = str(chrome)
+                except (OSError, UnicodeError):
+                    pass
                 os.environ["HYPERFRAMES_NO_TELEMETRY"] = "1"
                 os.environ["DO_NOT_TRACK"] = "1"
                 sys.path.insert(0, str(desktop / "src"))

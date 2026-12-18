@@ -45,8 +45,7 @@ copied forward. The updated Desktop is import-tested before and after swapping
 the folder; an unsuccessful initial rename never triggers deletion of the old
 Desktop. Note that this Desktop-only overlay can make the working tree appear
 modified relative to its checked-out Git commit. Do Git development in a
-separate checkout. Dependency installation happens before the swap; pip may
-change the existing environment even if the later source update fails.
+separate checkout. A dependency change or a missing/broken virtual environment triggers a rebuild at the original installed path. The old environment is moved to a recovery backup and restored on failure, together with old Desktop source, root launchers, shortcuts, dependency state and the CLI version marker. Versioned Node/CLI/source downloads may remain as reusable caches after a failure; the active version is published only after preflight. An abrupt power loss is not covered by in-process rollback; see the backup and setup log.
 Setup refuses a running Studio rather than forcibly stopping it.
 
 ## Installed layout
@@ -76,7 +75,7 @@ invented settings location.
 
 The default advanced profile automatically installs/checks Node.js 22.19+ and npm (reusing a compatible installation or downloading a checksum-verified portable Node 22 LTS archive), the source revision pinned by the HyperFrames gitlink, the matching published official `hyperframes` npm CLI and its runtime dependencies, the CLI's pinned rendering browser, Playwright Chromium, PowerShell MCP and headless MCP Python dependencies. It checks CLI version, browser availability and Python imports before success. Source and CLI installs are versioned under `runtime` and reused on updates. The source checkout is for reference; the official published CLI supplies built JavaScript, so building the Bun monorepo is not required. Existing explicit CLI configuration and disabled feature settings are respected. New settings enable HyperFrames when the managed CLI is ready.
 
-`-Base` skips advanced engine/browser/MCP setup. Tesseract executable is still separate for OCR. A Chrome-compatible browser may be needed for web image discovery. GPU Worker runs remotely; CUDA/NVENC and NVIDIA drivers are not installed by the Desktop installer. API keys, remote GPU credentials and MCP client registration remain user configuration. No account sign-in or paid render is performed by setup.
+`-Base` skips advanced engine/browser/MCP setup. The installer attempts per-user Tesseract OCR setup via WinGet and tests it; if unavailable, OCR is reported as optional/manual. Image Downloader uses the installed Playwright Chromium with Selenium Manager; a local about:blank smoke test verifies browser/driver compatibility. The CPU encoder is tested on a small synthetic frame and NVENC is probed without requiring an NVIDIA GPU. Results are recorded in data/readiness.json. A missing optional engine produces a warning, not a false success for that feature. GPU Worker runs remotely; CUDA/NVENC and NVIDIA drivers are not installed by the Desktop installer. API keys and remote GPU credentials remain user configuration. Advanced setup generates local stdio examples in data/mcp-client.example.json and data/mcp-powershell-client.example.json. Review and import the desired example into your authorized MCP client; setup does not change any client, expose a server, or grant remote access. No account sign-in or paid render is performed by setup.
 
 ## Uninstall
 
@@ -92,8 +91,14 @@ products, settings, project files and recovery scripts. System prerequisites
 are not removed because other applications may use them. Reinstall using the
 first-install command. Use `-WhatIf` to preview the operation.
 
+## Safe cleanup
+
+After closing Studio, run `cleanup-desktop.ps1` from the installation root to preview old versioned CLI caches. Add `-IncludeBackups` to include old setup backups; `-Apply` requests deletion with confirmation. It preserves active CLI, recent backups, uninstall recovery, source checkouts, projects and settings. No backups are deleted automatically.
+
 ## Verification
 
 Run the installer on a clean Windows machine, check the shortcut and create a
 test project. Close Studio and run the updater, then verify that the project and
 settings remain intact. Test uninstall and reinstall using a disposable account.
+
+The Desktop installer checks GitHub workflow includes a disposable Windows runner smoke test (install, update, uninstall and reinstall), launched using the `install_smoke` workflow_dispatch input or an explicitly tagged `[installer smoke]` push. This does not substitute for testing on a bare Windows 10/11 device with WinGet prerequisites missing.
