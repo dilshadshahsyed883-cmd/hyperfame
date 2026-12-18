@@ -1245,7 +1245,7 @@ class HeadlessProductionService:
             ids = []
             for clip in timeline.clips:
                 kind_match = (True if kind == "any" else clip.kind in {"image", "video"} if kind == "both" else kind == clip.kind)
-                if not kind_match or track_id is not None and clip.track_id != track_id:
+                if clip.properties.get("concat_native_clip", {}).get("canvasOwner") or not kind_match or track_id is not None and clip.track_id != track_id:
                     continue
                 if start is not None and clip.end < start or end is not None and clip.start > end:
                     continue
@@ -1266,7 +1266,8 @@ class HeadlessProductionService:
             if compound is not None or any(find_clip(timeline, clip_id).properties.get("compound_group_id") for clip_id in ids):
                 raise HeadlessProductionError("Canvas layout requires ungrouped media.")
         for clip_id in ids:
-            find_clip(timeline, clip_id)
+            if find_clip(timeline, clip_id).properties.get("concat_native_clip", {}).get("canvasOwner"):
+                raise HeadlessProductionError("Canvas companion clips are protected; target their source clip.")
         return {**operation, "clipIds": ids}
 
     @staticmethod
@@ -1320,6 +1321,32 @@ class HeadlessProductionService:
             43: ("motion.rotate-right", "rotation"),
             44: ("motion.opacity-pulse", "opacity"),
         }
+        from .physics_motion import PHYSICS, physics_keys
+        from .path_motion import PATHS, PROPERTIES, path_keys
+        if preset_index in PATHS:
+            native = self._native_clip(clip)
+            transform = clip.properties.get("transform", {})
+            base = {key: float(native.get(key, transform.get(alias, default)))
+                    for key, alias, default in (("scale", "scale", 1.), ("offsetX", "x", 0.),
+                        ("offsetY", "y", 0.), ("opacity", "opacity", clip.opacity))}
+            if any(self._native_keyed(clip, native, key) for key in PROPERTIES):
+                raise HeadlessProductionError("Authored keyframes are protected.")
+            try:
+                return path_keys(preset_index, base, clip.duration, frame, settings)
+            except ValueError as exc:
+                raise HeadlessProductionError(str(exc)) from exc
+        if preset_index in PHYSICS:
+            native = self._native_clip(clip)
+            transform = clip.properties.get("transform", {})
+            base = {key: float(native.get(key, transform.get(alias, default)))
+                    for key, alias, default in (("scale", "scale", 1.), ("offsetX", "x", 0.),
+                        ("offsetY", "y", 0.), ("rotation", "rotation", 0.))}
+            if any(self._native_keyed(clip, native, key) for key in PHYSICS[preset_index][1]):
+                raise HeadlessProductionError("Authored keyframes are protected.")
+            try:
+                return physics_keys(preset_index, base, clip.duration, frame, settings)
+            except ValueError as exc:
+                raise HeadlessProductionError(str(exc)) from exc
         if preset_index not in presets:
             raise HeadlessProductionError("This animation preset requires the upstream motion catalogue provider.")
         if clip.kind not in {"image", "video"}:
@@ -1554,15 +1581,11 @@ class HeadlessProductionService:
                     clip = find_clip(timeline, clip_id)
                     native = self._native_clip(clip)
                     had = "canvasPreset" in native
-                    native.pop("canvasPreset", None)
-                    original = clip.properties.pop("headless_canvas_original", None)
-                    if isinstance(original, dict):
-                        for key in ("canvasViewportV1", "background", "canvasRole"):
-                            native.pop(key, None)
-                            if key in original.get("native", {}):
-                                native[key] = original["native"][key]
-                        clip.properties.update(original.get("properties", {}))
-                    clip.properties.pop("canvas", None)
+                    from .canvas_presets import remove_owned
+                    try:
+                        remove_owned(timeline, clip)
+                    except ValueError as exc:
+                        raise HeadlessProductionError(str(exc)) from exc
                     (changed if had else skipped).append(clip_id)
             elif mode == "apply":
                 preset = args_number = operation.get("presetNumber")
@@ -1574,8 +1597,22 @@ class HeadlessProductionService:
                 for clip_id in ids:
                     clip = find_clip(timeline, clip_id)
                     native = self._native_clip(clip)
+                    from .canvas_presets import CANVAS, apply_canvas, remove_owned
+                    if preset in CANVAS:
+                        try:
+                            apply_canvas(project, timeline, clip, preset, settings)
+                        except ValueError as exc:
+                            raise HeadlessProductionError(str(exc)) from exc
+                        changed.append(clip_id)
+                        continue
+                    if preset not in {7, 8} or settings:
+                        raise HeadlessProductionError("Unsupported Canvas preset or settings.")
+                    try:
+                        remove_owned(timeline, clip)
+                    except ValueError as exc:
+                        raise HeadlessProductionError(str(exc)) from exc
                     native["canvasPreset"] = {"presetNumber": preset, "settings": deepcopy(settings)}
-                    if preset in {7, 8} and not settings:
+                    if preset in {7, 8}:
                         # SceneBuilder Cinema Frame / Editorial Panel: these two
                         # layouts require no additional shape or overlay clips.
                         x, y, w, h, color = (
@@ -1589,7 +1626,7 @@ class HeadlessProductionService:
                             raise HeadlessProductionError("Probe media dimensions before applying Canvas presets.")
                         fit = min(cw / sw, ch / sh)
                         scale = min(w * cw / (sw * fit), h * ch / (sh * fit))
-                        keys = ("canvasViewportV1", "background", "canvasRole", "background_color")
+                        keys = ("canvasViewportV1", "background", "canvasRole", "background_color", "mask")
                         clip.properties.setdefault("headless_canvas_original", {
                             "native": {k: deepcopy(native[k]) for k in keys if k in native},
                             "properties": {k: deepcopy(clip.properties[k]) for k in keys if k in clip.properties},

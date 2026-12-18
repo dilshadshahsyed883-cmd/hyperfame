@@ -6,6 +6,9 @@ from copy import deepcopy
 from pathlib import Path
 
 from hyperfame.core.timeline import TimelineDocument
+from .physics_motion import PHYSICS
+from .path_motion import PATHS
+from .canvas_presets import CANVAS, is_companion
 from .engine import HeadlessProductionError, HeadlessProductionService, project_revision
 
 DATA = Path(__file__).with_name("data")
@@ -47,7 +50,14 @@ def catalogue(feature):
         return result
     if feature == "Animations":
         return [dict(id=i, name=name, params=[param("strength", "Strength", .1, 2, 1),
-                    param("speed", "Speed", .25, 3, 1)]) for i, name in MOTION.items()]
+                    param("speed", "Speed", .25, 3, 1)]) for i, name in MOTION.items()] + [dict(id=i, name=name, params=[
+            param("strength", "Strength", .1, 2, 1), param("duration", "Duration fraction", .1, 1, 1),
+            param("speed", "Speed", .25, 3, 1), param("intensity", "Intensity", .2, 2, 1)])
+            for i, (name, _) in PHYSICS.items()] + [dict(id=i, name=name, params=[
+            param("startScale", "Start scale", 1, 2, 1), param("middleScale", "Peak scale", 1, 2, 1.12),
+            param("endScale", "End scale", 1, 2, 1.04), param("peakTime", "Peak time", .2, .8, .5),
+            param("strength", "Strength", 0, 2, .65), param("speed", "Speed", .25, 3, 1),
+            param("intensity", "Intensity", .2, 2, 1)]) for i, name in PATHS.items()]
     if feature == "Canvas":
         return [dict(id="transform", name="Transform", params=[
             param("scale", "Scale", .05, 8, 1), param("x", "Horizontal", -1, 1, 0),
@@ -55,7 +65,9 @@ def catalogue(feature):
             param("opacity", "Opacity", 0, 1, 1)])]
     if feature == "Canvas Presets":
         return [dict(id=7, name="Cinema Frame", params=[]),
-                dict(id=8, name="Editorial Panel", params=[])]
+                dict(id=8, name="Editorial Panel", params=[])] + [
+                    dict(id=i, name=config[0], params=[param("pictureSize", "Picture size (%)", 40, 130, 120, 1)])
+                    for i, config in CANVAS.items()]
     if feature == "Typography":
         return [dict(id="style", name="Existing titles and captions", params=[
             param("size", "Font size (px)", 12, 300, 54, 1),
@@ -74,7 +86,7 @@ def build_operations(project, feature, selections, images, videos, *, duration=.
     kinds = ({"image"} if images else set()) | ({"video"} if videos else set())
     timeline = TimelineDocument.from_dict(project["timeline"])
     tracks = {t.track_id: t for t in timeline.tracks}
-    visual = sorted((c for c in timeline.clips if c.kind in kinds and
+    visual = sorted((c for c in timeline.clips if c.kind in kinds and not is_companion(c) and
                      not getattr(tracks[c.track_id], "locked", False) and
                      getattr(tracks[c.track_id], "visible", True)),
                     key=lambda c: (c.start, c.track_id, c.clip_id))

@@ -1,5 +1,6 @@
 """Integration coverage for the actual bulk-edit and GPU manifest path."""
 from pathlib import Path
+from math import isfinite
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -9,6 +10,10 @@ from hyperfame.modules.headless_production.adjustments import (
     apply_adjustments, build_operations, catalogue, FEATURES,
 )
 from hyperfame.integrations.gpu_worker.adapter import build_concat_manifest
+from hyperfame.modules.headless_production.physics_motion import PHYSICS
+from hyperfame.modules.headless_production.path_motion import PATHS
+from hyperfame.modules.headless_production.canvas_presets import CANVAS
+from hyperfame.modules.headless_production.engine import HeadlessProductionService, project_revision, HeadlessProductionError
 
 
 class StudioAdjustmentTests(unittest.TestCase):
@@ -53,6 +58,63 @@ class StudioAdjustmentTests(unittest.TestCase):
             self.assertFalse(result["2"].get("videoEffects"))
             self.assertFalse(result["3"].get("videoEffects"))
             self.assertNotIn("canvasPreset", result["0"])
+
+
+    def sample(self, root):
+        project = create_project(root, "native ports")
+        (root / "sample.png").write_bytes(b"asset")
+        project["assets"].append(dict(asset_id="a", path="sample.png", media_type="image", width=1920, height=1080))
+        project["timeline"] = TimelineDocument(
+            tracks=[TimelineTrack("Visuals", track_id="v")],
+            clips=[TimelineClip("a", "v", 0, 2, kind="image", clip_id="source")],
+            duration=2).to_dict()
+        save_project(root, project)
+        return project
+
+    def test_all_ported_motion_presets_replace_generated_keys(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            project = self.sample(root)
+            for preset in (*PHYSICS, *PATHS):
+                with self.subTest(preset=preset):
+                    apply_adjustments(root, project, "Animations", [(preset, {})], True, False)
+                    _, project = load_project(root)
+                    manifest = build_concat_manifest(root, project)
+                    keys = manifest["clips"][0]["keys"]
+                    self.assertTrue(keys)
+                    self.assertLessEqual(len(keys), 2048)
+                    self.assertEqual(len(keys), len({(k["property"], k["at"]) for k in keys}))
+                    self.assertTrue(all(0 <= k["at"] < 1 and isfinite(k["value"]) for k in keys))
+
+    def test_all_ported_canvas_presets_replace_and_remove_companions(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            project = self.sample(root)
+            for preset in (*CANVAS, 7, 8):
+                with self.subTest(preset=preset):
+                    apply_adjustments(root, project, "Canvas Presets", [(preset, {})], True, False)
+                    _, project = load_project(root)
+                    manifest = build_concat_manifest(root, project)
+                    source = next(c for c in manifest["clips"] if c["id"] == "source")
+                    self.assertIn("canvasViewportV1", source)
+                    companions = [c for c in manifest["clips"] if c.get("canvasOwner") == "source"]
+                    self.assertEqual(bool(companions), preset in CANVAS)
+                    if companions:
+                        with self.assertRaises(HeadlessProductionError):
+                            HeadlessProductionService().invoke("batch_edit", {
+                                "path": str(root), "expectedRevision": project_revision(project),
+                                "operations": [{"action": "bulk_animation", "mode": "apply",
+                                                "presetIndex": 6, "clipIds": [companions[0]["id"]]}]})
+            service=HeadlessProductionService()
+            args={"path": str(root), "expectedRevision": project_revision(project),
+                  "operations": [{"action": "bulk_canvas", "mode": "remove", "clipIds": ["source"]}]}
+            dry=service.invoke("batch_edit", args)
+            service.invoke("batch_edit", {**args, "dryRun": False,
+                           "expectedCandidateRevision": dry["candidateRevision"]})
+            _, project=load_project(root)
+            manifest=build_concat_manifest(root, project)
+            self.assertEqual(len(manifest["clips"]),1)
+            self.assertNotIn("canvasViewportV1",manifest["clips"][0])
 
 
 if __name__ == "__main__":

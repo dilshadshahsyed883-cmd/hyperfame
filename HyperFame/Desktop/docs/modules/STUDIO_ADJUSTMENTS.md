@@ -5,7 +5,9 @@ Each adjustment row has independent Image/Video targets, a modal preset/control 
 
 The UI compiles native batch-edit operations and uses the same revision-bound dry-run/commit transaction as Headless MCP. It refreshes the active project after commit. The bundled GPU catalogue is taken from the SceneBuilder worker pin `c1998ec8d4c0e2a54b310222464d4fc6703bb2ea` (`cloud_render/scenebuilder/hybrid/gpu_ui_capabilities.json`); update it when changing the worker pin.
 
-The available subset includes native numeric effect parameters, the 11 existing basic motion presets, LUTs, transforms, and two simple Canvas layouts (Cinema Frame and Editorial Panel). More elaborate Canvas layouts, curves, unsupported motion presets, and GPU text/font catalogue expansion still need upstream backend work. The browser preview and legacy local FFmpeg renderer do not implement every CUDA effect; use the native GPU worker for those effects. The integration test verifies persisted native manifest fields, not rendered pixel equality or live GPU execution.
+The native editor now exposes 59 animation presets (11 existing basic motions, 13 ported physics motions, and 35 ported independent Smart Motion paths), 8 active SceneBuilder Canvas factory layouts plus 2 legacy simple layouts, numeric effect controls, LUTs and transforms. The new Python motion and Canvas code is in the headless production package, with no separate SceneBuilder executable required for editing. Canvas companions are deterministic native timeline clips and are excluded from bulk media targets. Reapplying a Canvas cleans up the previous owned layers.
+
+These ports produce the existing native GPU manifest format. Independent Smart Motion uses Auto Fit and its editable relative scale envelope; the complete unified In/Out/Combo timing model, the three additional camera presets, curve editor and expanded typography controls remain separate work. The browser preview and legacy local FFmpeg renderer do not implement every CUDA effect. Render planner validation is not live CUDA execution or pixel-level parity.
 
 Run the standalone integration test from Desktop:
 ```
