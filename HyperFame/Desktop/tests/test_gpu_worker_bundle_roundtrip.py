@@ -92,3 +92,30 @@ def test_native_packager_rejects_overwrite(tmp_path):
     else:
         raise AssertionError("Native packager must not overwrite an existing archive.")
     assert archive.read_bytes() == b"keep"
+
+
+def test_bundle_progress_and_same_count_corruption(tmp_path, monkeypatch):
+    from hyperfame.integrations.gpu_worker import bundle
+    root, project = _project(tmp_path)
+    output = tmp_path / "bad.zip"
+    real_restore = bundle.restore
+    updates = []
+
+    def corrupt(archive, target, **kwargs):
+        real_restore(archive, target, **kwargs)
+        path = target / "concat.json"
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document["timelines"][0]["clips"][0]["opacity"] = .2
+        path.write_text(json.dumps(document), encoding="utf-8")
+
+    monkeypatch.setattr(bundle, "restore", corrupt)
+    try:
+        prepare_project_bundle(root, project, output, progress=lambda n, msg: updates.append(n))
+    except bundle.BundleError as exc:
+        assert "round-trip" in str(exc)
+    else:
+        raise AssertionError("Changed properties must invalidate the ZIP")
+    assert updates == sorted(updates)
+    assert any(25 <= n <= 65 for n in updates)
+    assert any(65 < n <= 95 for n in updates)
+    assert not output.exists()

@@ -53,3 +53,20 @@ transition mapping, unsupported transition rejection, worker contract
 handshake, upload preflight, GPU caption model selection and prepared-ZIP
 revision invalidation. Passing these software tests does not replace physical
 NVIDIA GPU acceptance on the published worker image.
+
+## NVIDIA acceptance test
+
+Automatic builds use the workflow's WORKER_PIN. Only that revision updates
+the latest alias. To verify a particular published image, run the following
+from the repository root on an NVIDIA Docker host with the image digest
+from the release report in IMAGE.
+
+```bash
+docker run --rm --gpus all --entrypoint python3 \
+  -v "$PWD/HyperFame/GPU-Worker/verify_nvidia_render.py:/tmp/check.py:ro" \
+  "${IMAGE:?Set IMAGE to the published image digest}" /tmp/check.py
+```
+
+The check creates a one-second H.264 fixture, renders a CUDA blur with the
+hybrid worker and verifies 30 decoded 1080p frames and NVENC output.
+It requires real hardware and runs separately from hosted CPU builds.

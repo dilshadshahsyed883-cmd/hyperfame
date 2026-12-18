@@ -436,6 +436,8 @@ def _transition_spec(clip, properties: dict[str, Any]) -> dict[str, Any] | None:
     raw = properties.get("transition")
     if raw is None:
         return None
+    if isinstance(raw, dict) and str(raw.get("id", "")).strip().casefold() in {"cut", "none"}:
+        return None
     if isinstance(raw, str):
         mode = raw.strip().casefold()
         if mode in {"", "cut", "none"}:
@@ -523,7 +525,7 @@ def _map_desktop_visual_properties(
             ("scale", "scale"),
         ):
             if source in transform:
-                native_clip.setdefault(target, deepcopy(transform[source]))
+                native_clip[target] = deepcopy(transform[source])
         if native_kind == "text" and ("scaleX" in transform or "scaleY" in transform):
             try:
                 sx = float(transform.get("scaleX", transform.get("scale", 1.0)))
@@ -534,11 +536,11 @@ def _map_desktop_visual_properties(
                 raise GPUCompatibilityError(
                     f"Text clip {clip.clip_id} uses non-uniform scale, which the GPU text renderer cannot represent."
                 )
-            native_clip.setdefault("scale", sx)
+            native_clip["scale"] = sx
         else:
             for source, target in (("scaleX", "stretchX"), ("scaleY", "stretchY")):
                 if source in transform:
-                    native_clip.setdefault(target, deepcopy(transform[source]))
+                    native_clip[target] = deepcopy(transform[source])
 
     if "scaleX" in properties or "scaleY" in properties:
         try:
@@ -575,22 +577,28 @@ def _map_desktop_visual_properties(
             raise GPUCompatibilityError(f"Clip {clip.clip_id} has invalid blur strength.") from exc
         if not math.isfinite(blur) or not 0 <= blur <= 50:
             raise GPUCompatibilityError(f"Clip {clip.clip_id} blur must be between 0 and 50.")
-        if blur > 0:
-            if native_kind not in {"image", "video", "layer"}:
-                raise GPUCompatibilityError(f"GPU blur is unsupported on {native_kind} clips.")
-            effects = native_clip.get("videoEffects") or []
-            if not isinstance(effects, list):
-                raise GPUCompatibilityError(f"Clip {clip.clip_id} has invalid video effects.")
-            if not any(
-                isinstance(effect, dict) and effect.get("id") == "concat.gaussian-blur"
-                for effect in effects
-            ):
-                effects = list(effects)
-                effects.append({
-                    "id": "concat.gaussian-blur",
-                    "enabled": True,
-                    "params": {"radius": max(1, min(50, round(blur)))},
-                })
+        if blur > 0 and native_kind not in {"image", "video", "layer"}:
+            raise GPUCompatibilityError(f"GPU blur is unsupported on {native_kind} clips.")
+        effects = native_clip.get("videoEffects", [])
+        if not isinstance(effects, list):
+            raise GPUCompatibilityError(f"Clip {clip.clip_id} has invalid video effects.")
+        effects = deepcopy(effects)
+        matches = [i for i, effect in enumerate(effects)
+                   if isinstance(effect, dict) and effect.get("id") == "concat.gaussian-blur"]
+        if blur == 0:
+            for index in reversed(matches):
+                del effects[index]
+        else:
+            if not matches:
+                matches.append(len(effects))
+                effects.append({"id": "concat.gaussian-blur"})
+            effect = effects[matches[0]]
+            params = effect.setdefault("params", {})
+            if not isinstance(params, dict):
+                raise GPUCompatibilityError(f"Clip {clip.clip_id} has invalid blur parameters.")
+            effect["enabled"] = True
+            params["radius"] = max(1, round(blur))
+        if matches:
             native_clip["videoEffects"] = effects
 
     raw_filter = properties.get("filter")
@@ -616,23 +624,29 @@ def _map_desktop_visual_properties(
                     raise GPUCompatibilityError(
                         f"Clip {clip.clip_id} needs probed media dimensions to preserve '{mode}' fit mode."
                     )
-                source_aspect = source_width / source_height
-                canvas_aspect = canvas_width / canvas_height
+                # The worker crops in source coordinates before fitting.
+                edges = ("left", "top", "right", "bottom")
+                crop = native_clip.get("crop")
+                if crop is None:
+                    crop = dict.fromkeys(edges, 0.0)
+                if (not isinstance(crop, dict) or set(crop) != set(edges)
+                        or any(type(v) not in (int, float) or not 0 <= v <= .9 for v in crop.values())):
+                    raise GPUCompatibilityError(f"Clip {clip.clip_id} has invalid crop fractions.")
+                left, top, right, bottom = (crop[k] for k in edges)
+                w, h = 1 - left - right, 1 - top - bottom
+                if min(w, h) < .1 - 1e-9:
+                    raise GPUCompatibilityError(f"Clip {clip.clip_id} exceeds GPU crop limits.")
+                ratio = (source_width * w / (source_height * h)) / (canvas_width / canvas_height)
                 if mode == "cover":
-                    if source_aspect > canvas_aspect:
-                        visible = canvas_aspect / source_aspect
-                        crop = {"left": (1 - visible) / 2, "top": 0.0,
-                                "right": (1 - visible) / 2, "bottom": 0.0}
-                    else:
-                        visible = source_aspect / canvas_aspect
-                        crop = {"left": 0.0, "top": (1 - visible) / 2,
-                                "right": 0.0, "bottom": (1 - visible) / 2}
-                    native_clip["crop"] = crop
+                    dx = w * (1 - 1 / ratio) / 2 if ratio > 1 else 0
+                    dy = h * (1 - ratio) / 2 if ratio < 1 else 0
+                    if min(w - 2 * dx, h - 2 * dy) < .1 - 1e-9:
+                        raise GPUCompatibilityError(f"Clip {clip.clip_id} cover exceeds GPU crop limits.")
+                    native_clip["crop"] = {"left": left + dx, "right": right + dx,
+                                           "top": top + dy, "bottom": bottom + dy}
                 else:
-                    if source_aspect > canvas_aspect:
-                        native_clip["stretchY"] = source_aspect / canvas_aspect
-                    else:
-                        native_clip["stretchX"] = canvas_aspect / source_aspect
+                    axis = "stretchY" if ratio > 1 else "stretchX"
+                    native_clip[axis] = float(native_clip.get(axis, 1)) * max(ratio, 1 / ratio)
 
     background_color = properties.get("background_color")
     if background_color:
@@ -649,6 +663,8 @@ def _map_desktop_visual_properties(
         native_clip["canvasRole"] = "backdrop"
 
     transition_spec = _transition_spec(clip, properties)
+    if transition_spec is None and "transition" in properties:
+        native_clip.pop("transitionIn", None)
     if transition_spec is not None:
         if native_kind not in {"image", "video"}:
             raise GPUCompatibilityError(

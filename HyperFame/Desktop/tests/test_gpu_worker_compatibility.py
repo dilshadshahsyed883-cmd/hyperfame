@@ -334,3 +334,37 @@ def test_imported_native_effects_transitions_masks_and_motion_survive_gpu_export
     assert exported["keys"] == native_clip["keys"]
     assert exported["speedCurve"] == native_clip["speedCurve"]
     assert exported["blend"] == "screen"
+
+
+def test_desktop_edits_override_imported_clip_without_mutating_it(tmp_path):
+    media = tmp_path / "scene.mp4"
+    media.write_bytes(b"video")
+    original = {
+        "offsetX": 0, "offsetY": 4,
+        "transitionIn": {"id": "concat.push", "duration": .4},
+        "videoEffects": [{"id": "concat.gaussian-blur", "params": {"radius": 3}}],
+        "crop": {"left": .2, "right": 0, "top": 0, "bottom": 0},
+    }
+    track = TimelineTrack(name="Visuals", kind="video", track_id="V1", order=0)
+    clip = TimelineClip(
+        asset_id="a", track_id="V1", start=0, duration=2, kind="video", clip_id="v",
+        properties={"concat_native_clip": original, "transform": {"x": 100},
+                    "blur": 20, "fit_mode": "cover", "transition": "cut"},
+    )
+    assets = [{"asset_id": "a", "path": str(media), "media_type": "video",
+               "width": 1920, "height": 1080, "duration": 2}]
+    project = _project(tmp_path, [clip], [track], assets)
+    result = adapter.build_concat_manifest(tmp_path, project)["clips"][0]
+    assert (result["offsetX"], result["offsetY"]) == (100, 4)
+    assert "transitionIn" not in result
+    assert result["videoEffects"][0]["params"]["radius"] == 20
+    assert original["videoEffects"][0]["params"]["radius"] == 3
+    assert result["crop"]["left"] == .2
+    assert abs(result["crop"]["top"] - .1) < 1e-8
+    assert abs(result["crop"]["bottom"] - .1) < 1e-8
+
+
+def test_zero_blur_keeps_unrelated_effects():
+    native = {"videoEffects": [{"id": "concat.gaussian-blur"}, {"id": "concat.contrast"}]}
+    adapter._map_desktop_visual_properties(None, {"blur": 0}, native, "video", None, 1920, 1080)
+    assert native["videoEffects"] == [{"id": "concat.contrast"}]

@@ -14,7 +14,7 @@ import stat
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 
 PROJECT_NAMES = ("concat.json", "wolfcut.json")
@@ -267,7 +267,14 @@ def _load_project(root: Path) -> tuple[str, dict[str, Any], bytes]:
     raise BundleError("No concat.json or legacy wolfcut.json found.")
 
 
-def pack(root: str | Path, destination: str | Path) -> dict[str, int]:
+def media_member(source: Path) -> str:
+    suffix = source.suffix.lower().lstrip(".")
+    suffix = "." + suffix if re.fullmatch(r"[a-z0-9]{1,12}", suffix) else ""
+    return "media/" + hashlib.sha256(str(source).encode("utf-8")).hexdigest()[:32] + suffix
+
+
+def pack(root: str | Path, destination: str | Path, *,
+         progress: Callable[[int, str], None] | None = None) -> dict[str, int]:
     """Create a worker-compatible version-1 ZIP without changing source files."""
     source_root = Path(root).expanduser().resolve(strict=True)
     output = Path(destination).expanduser().absolute()
@@ -284,6 +291,8 @@ def pack(root: str | Path, destination: str | Path) -> dict[str, int]:
     references = []
     total_bytes = 0
     for index, item in enumerate(media):
+        if progress and index % max(1, len(media) // 20) == 0:
+            progress(5 + 20 * index // len(media), "Checking media…")
         if not isinstance(item, dict):
             raise BundleError("Invalid media record.")
         raw_path = item.get("path", "")
@@ -297,9 +306,7 @@ def pack(root: str | Path, destination: str | Path) -> dict[str, int]:
             raise BundleError(f"Media path is not a file: {raw_path}")
         identity = str(source)
         if identity not in seen:
-            suffix = source.suffix.lower().lstrip(".")
-            suffix = "." + suffix if re.fullmatch(r"[a-z0-9]{1,12}", suffix) else ""
-            member = "media/" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32] + suffix
+            member = media_member(source)
             size = source.stat().st_size
             total_bytes += size
             if total_bytes > LIMIT:
@@ -337,6 +344,9 @@ def pack(root: str | Path, destination: str | Path) -> dict[str, int]:
                 project_bytes,
                 compress_type=zipfile.ZIP_DEFLATED,
             )
+            completed = 0
+            size_total = max(1, total_bytes)
+            last_percent = -1
             for member, source, expected_digest, expected_size in seen.values():
                 written = 0
                 digest = hashlib.sha256()
@@ -347,6 +357,11 @@ def pack(root: str | Path, destination: str | Path) -> dict[str, int]:
                             raise BundleError("Media changed while preparing bundle.")
                         digest.update(block)
                         writer.write(block)
+                        completed += len(block)
+                        percent = 25 + 40 * completed // size_total
+                        if progress and percent != last_percent:
+                            progress(percent, "Writing ZIP…")
+                            last_percent = percent
                 if written != expected_size or digest.hexdigest() != expected_digest:
                     raise BundleError("Media changed while preparing bundle.")
     except BaseException:
@@ -360,7 +375,8 @@ def pack(root: str | Path, destination: str | Path) -> dict[str, int]:
     }
 
 
-def restore(archive_path: str | Path, destination: str | Path) -> dict[str, Any]:
+def restore(archive_path: str | Path, destination: str | Path, *,
+            progress: Callable[[int, str], None] | None = None) -> dict[str, Any]:
     """Safely restore a version-1 worker bundle for local round-trip verification."""
     archive_path = Path(archive_path).expanduser().resolve(strict=True)
     output = Path(destination).expanduser().absolute()
@@ -463,6 +479,9 @@ def restore(archive_path: str | Path, destination: str | Path) -> dict[str, Any]
             if restored_indices != expected_indices:
                 raise BundleError("Missing bundled media reference.")
 
+            completed = 0
+            size_total = max(1, sum(size for _, size in members.values()))
+            last_percent = -1
             for member, (expected_digest, expected_size) in members.items():
                 if archive.getinfo(member).file_size != expected_size:
                     raise BundleError("Archive media size differs from its reference.")
@@ -477,6 +496,11 @@ def restore(archive_path: str | Path, destination: str | Path) -> dict[str, Any]
                             raise BundleError("Archive media exceeds its declared size.")
                         digest.update(block)
                         writer.write(block)
+                        completed += len(block)
+                        percent = 65 + 30 * completed // size_total
+                        if progress and percent != last_percent:
+                            progress(percent, "Verifying media…")
+                            last_percent = percent
                 if written != expected_size or digest.hexdigest() != expected_digest:
                     raise BundleError("Archive media checksum mismatch.")
 

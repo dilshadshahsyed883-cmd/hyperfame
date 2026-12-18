@@ -171,6 +171,10 @@ class GPUWorkerPage(QWidget):
             self.settings.set("gpu_worker.bundle_project_fingerprint", self.bundle_project_fingerprint)
             active_root, active_project = self.project_provider()
             self.set_active_project(active_root, active_project)
+            if not self._bundle_matches_active_project():
+                self.progress_label.setText("ZIP does not match the active project. Prepare a new ZIP.")
+                self.progress_bar.setValue(0)
+                return
             self.bundle_status.setText(
                 f"ZIP prepared successfully · {result['files']} media files · "
                 f"{result['references']} references. Upload this file manually on your website."
@@ -179,7 +183,7 @@ class GPUWorkerPage(QWidget):
             self.progress_label.setText("ZIP ready")
 
         self._run_task(
-            lambda _progress: prepare_project_bundle(root, project_snapshot, destination),
+            lambda progress: prepare_project_bundle(root, project_snapshot, destination, progress=progress),
             success,
         )
 

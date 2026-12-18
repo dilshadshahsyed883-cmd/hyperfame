@@ -5,10 +5,10 @@ import json
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .adapter import build_concat_manifest
-from .packager import BundleError, pack, restore
+from .packager import BundleError, _apply_transition_sfx_projection, media_member, pack, restore
 
 
 def read_bundle_manifest(bundle_path: str | Path) -> dict[str, Any]:
@@ -39,6 +39,8 @@ def prepare_project_bundle(
     project_root: str | Path,
     project: dict[str, Any],
     destination: str | Path,
+    *,
+    progress: Callable[[int, str], None] | None = None,
 ) -> dict[str, Any]:
     """Convert, package and round-trip-verify without external source dependencies."""
     root = Path(project_root).expanduser().resolve(strict=True)
@@ -46,6 +48,8 @@ def prepare_project_bundle(
     if output.exists():
         raise FileExistsError(f"Refusing to overwrite existing GPU bundle: {output}")
 
+    if progress:
+        progress(1, "Converting timeline…")
     manifest = build_concat_manifest(root, project)
     output.parent.mkdir(parents=True, exist_ok=True)
 
@@ -57,21 +61,26 @@ def prepare_project_bundle(
             encoding="utf-8",
         )
         try:
-            packed = pack(source, output)
+            expected, _ = _apply_transition_sfx_projection(manifest, source)
+            packed = pack(source, output, progress=progress)
             restored = Path(temporary) / "restored"
-            restore(output, restored)
+            restore(output, restored, progress=progress)
+            if progress:
+                progress(96, "Comparing restored timeline and media…")
             restored_manifest = json.loads(
                 (restored / "concat.json").read_text(encoding="utf-8")
             )
-            if (
-                len(restored_manifest.get("clips", [])) != len(manifest.get("clips", []))
-                or len(restored_manifest.get("media", [])) != len(manifest.get("media", []))
-            ):
-                raise BundleError(
-                    "Native GPU packager round-trip changed project clip or media references."
-                )
             with zipfile.ZipFile(output, "r") as archive:
                 control = json.loads(archive.read("bundle.json"))
+            # Only media paths may change during restore. Derive the member
+            # from its source independently so swapped references also fail.
+            for item in expected.get("media", []):
+                if item.get("path"):
+                    media_path = Path(item["path"]).expanduser()
+                    resolved = (source / media_path).resolve(strict=True)
+                    item["path"] = str(restored / media_member(resolved))
+            if json.dumps(expected, sort_keys=True) != json.dumps(restored_manifest, sort_keys=True):
+                raise BundleError("GPU ZIP round-trip changed the project manifest.")
         except BaseException:
             output.unlink(missing_ok=True)
             raise
