@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .adapter import build_concat_manifest
-from .packager import BundleError, _apply_transition_sfx_projection, media_member, pack, restore
+from .packager import BundleError, pack, restore
+from .packager import _apply_transition_sfx_projection, media_member
 
 
 def read_bundle_manifest(bundle_path: str | Path) -> dict[str, Any]:
