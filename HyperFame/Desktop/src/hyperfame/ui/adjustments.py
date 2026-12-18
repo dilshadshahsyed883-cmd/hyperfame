@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QCheckBox, QColorDialog, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
+    QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
     QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
     QScrollArea, QVBoxLayout, QWidget,
 )
@@ -11,7 +11,8 @@ from PySide6.QtWidgets import (
 from hyperfame.ui.adjustment_numbers import number_display
 
 from hyperfame.modules.headless_production.adjustments import (
-    FEATURES, apply_adjustments, catalogue,
+    FEATURES, apply_adjustments, catalogue, ANIMATION_FILTERS, animation_category,
+    animation_shared_controls, animation_settings,
 )
 
 
@@ -26,9 +27,18 @@ class AdjustmentDialog(QDialog):
                 else "Select one or more presets. Effects stack; other presets cycle in timeline order.")
         if feature == "Transitions":
             hint = "Select transitions. Duration and Intensity apply to every selected preset."
+        elif feature == "Animations":
+            hint = "Select one or more animations. Shared controls apply to the selected presets."
         elif feature == "Canvas Effects":
             hint = "Background fills the empty canvas around the original picture. Overlay and Canvas Preset clips are skipped."
         layout.addWidget(QLabel(hint, wordWrap=True))
+        self.feature = feature
+        self.animation_controls = {}
+        self.animation_filter = None
+        if feature == "Animations":
+            self.animation_filter = QComboBox()
+            self.animation_filter.addItems(ANIMATION_FILTERS)
+            layout.addWidget(self.animation_filter)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         body = QWidget()
@@ -40,9 +50,8 @@ class AdjustmentDialog(QDialog):
             group = QCheckBox(row["name"])
             group.setChecked(row["id"] in existing)
             stack.addWidget(group)
-            if feature == "Transitions":
-                # Transition-specific settings use their native defaults.
-                # Only the shared duration/intensity fields are editable here.
+            if feature in ("Transitions", "Animations"):
+                # These features use a single shared parameter panel.
                 self.rows.append((row["id"], group, {}))
                 continue
             details = QWidget()
@@ -106,6 +115,12 @@ class AdjustmentDialog(QDialog):
         stack.addStretch()
         scroll.setWidget(body)
         layout.addWidget(scroll, 1)
+        if feature == "Animations":
+            self.build_animation_controls(layout, previous)
+            self.animation_filter.currentTextChanged.connect(self.filter_animations)
+            for _, group, _ in self.rows:
+                group.toggled.connect(self.filter_animations)
+            self.filter_animations()
         self.duration = QDoubleSpinBox()
         self.duration.setDecimals(1)
         self.duration.setRange(.1, 10)
@@ -138,6 +153,57 @@ class AdjustmentDialog(QDialog):
         buttons.button(QDialogButtonBox.StandardButton.Reset).clicked.connect(self.reset)
         layout.addWidget(buttons)
 
+    def build_animation_controls(self, layout, previous):
+        self.animation_panel = QWidget()
+        panel = QVBoxLayout(self.animation_panel)
+        panel.setContentsMargins(0, 0, 0, 0)
+        form = QFormLayout()
+        panel.addLayout(form)
+        self.path_controls = QWidget()
+        path_form = QFormLayout(self.path_controls)
+        path_form.setContentsMargins(0, 0, 0, 0)
+        panel.addWidget(self.path_controls)
+        self.path_toggle = QPushButton("Smart Motion scale controls")
+        self.path_toggle.setCheckable(True)
+        panel.insertWidget(1, self.path_toggle)
+        self.path_toggle.toggled.connect(self.path_controls.setVisible)
+        # Restore the shared values from the previous selection, even when
+        # a basic preset was first and did not carry path-specific controls.
+        existing = {}
+        for _, settings in previous:
+            for key, value in settings.items():
+                existing.setdefault(key, value)
+        for i, spec in enumerate(animation_shared_controls()):
+            initial = existing.get(spec["key"], spec["default"])
+            display = number_display(spec, "Animations", initial)
+            spin = QDoubleSpinBox()
+            spin.setDecimals(display.decimals)
+            spin.setRange(display.minimum, display.maximum)
+            spin.setSingleStep(display.step)
+            spin.setSuffix(" " + display.suffix if display.suffix else "")
+            spin.setValue(display.display(initial))
+            (path_form if i >= 4 else form).addRow(spec["label"], spin)
+            self.animation_controls[spec["key"]] = (spin, display, initial)
+        self.path_toggle.setChecked(False)
+        self.path_controls.hide()
+        layout.addWidget(self.animation_panel)
+
+    def filter_animations(self, *_):
+        category = self.animation_filter.currentText()
+        selected = []
+        for ident, checkbox, _ in self.rows:
+            checked = checkbox.isChecked()
+            if checked:
+                selected.append(ident)
+            checkbox.setVisible(category == "All animations" or
+                                (checked if category == "Selected" else animation_category(ident) == category))
+        self.animation_panel.setVisible(bool(selected))
+        any_path = any(animation_category(ident) == "Smart Motion" for ident in selected)
+        self.animation_controls["intensity"][0].setEnabled(
+            any(animation_category(ident) != "Basic" for ident in selected))
+        self.path_toggle.setVisible(any_path)
+        self.path_controls.setVisible(any_path and self.path_toggle.isChecked())
+
     def pick_color(self, field):
         initial = QColor(field.text())
         chosen = QColorDialog.getColor(initial if initial.isValid() else QColor("#ffffff"), self)
@@ -162,6 +228,11 @@ class AdjustmentDialog(QDialog):
         return display.native(field.value())
 
     def selections(self):
+        if self.feature == "Animations":
+            shared = {key: self.control_value(*control)
+                      for key, control in self.animation_controls.items()}
+            return [(ident, animation_settings(ident, shared))
+                    for ident, group, _ in self.rows if group.isChecked()]
         return [(ident, {key: self.control_value(field, display, initial)
                          for key, (enabled, field, display, initial) in controls.items()
                          if enabled is None or enabled.isChecked()})

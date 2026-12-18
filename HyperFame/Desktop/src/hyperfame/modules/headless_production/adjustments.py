@@ -24,6 +24,44 @@ def param(key, label, minimum, maximum, default, step=0.01):
     return dict(key=key, label=label, min=minimum, max=maximum, default=default, step=step)
 
 
+ANIMATION_FILTERS = ("All animations", "Basic", "Physics", "Smart Motion", "Selected")
+
+
+def animation_category(preset):
+    if preset in MOTION:
+        return "Basic"
+    if preset in PHYSICS:
+        return "Physics"
+    if preset in PATHS:
+        return "Smart Motion"
+    raise HeadlessProductionError("Unknown animation preset.")
+
+
+def animation_shared_controls():
+    """One set of controls for all animation choices; path envelope is optional."""
+    return [
+        param("strength", "Strength", .1, 2, 1),
+        param("speed", "Speed", .25, 3, 1),
+        param("duration", "Duration (% of clip)", .1, 1, 1),
+        param("intensity", "Intensity (Physics / Smart)", .2, 2, 1),
+        param("startScale", "Start scale", 1, 2, 1),
+        param("middleScale", "Peak scale", 1, 2, 1.12),
+        param("endScale", "End scale", 1, 2, 1.04),
+        param("peakTime", "Peak time", .2, .8, .5),
+    ]
+
+
+def animation_settings(preset, shared):
+    """Send only the parameters understood by each native motion family."""
+    category = animation_category(preset)
+    keys = {"strength", "speed", "duration"}
+    if category != "Basic":
+        keys.add("intensity")
+    if category == "Smart Motion":
+        keys.update(("startScale", "middleScale", "endScale", "peakTime"))
+    return {key: value for key, value in shared.items() if key in keys}
+
+
 def catalogue(feature):
     """Only expose presets backed by the pinned GPU contract and native editor."""
     service = HeadlessProductionService()
@@ -50,14 +88,14 @@ def catalogue(feature):
         return result
     if feature == "Animations":
         return [dict(id=i, name=name, params=[param("strength", "Strength", .1, 2, 1),
-                    param("speed", "Speed", .25, 3, 1)]) for i, name in MOTION.items()] + [dict(id=i, name=name, params=[
+                    param("speed", "Speed", .25, 3, 1), param("duration", "Duration fraction", .1, 1, .1 if i == 41 else 1)]) for i, name in MOTION.items()] + [dict(id=i, name=name, params=[
             param("strength", "Strength", .1, 2, 1), param("duration", "Duration fraction", .1, 1, 1),
             param("speed", "Speed", .25, 3, 1), param("intensity", "Intensity", .2, 2, 1)])
             for i, (name, _) in PHYSICS.items()] + [dict(id=i, name=name, params=[
             param("startScale", "Start scale", 1, 2, 1), param("middleScale", "Peak scale", 1, 2, 1.12),
             param("endScale", "End scale", 1, 2, 1.04), param("peakTime", "Peak time", .2, .8, .5),
             param("strength", "Strength", 0, 2, .65), param("speed", "Speed", .25, 3, 1),
-            param("intensity", "Intensity", .2, 2, 1)]) for i, name in PATHS.items()]
+            param("intensity", "Intensity", .2, 2, 1), param("duration", "Duration fraction", .1, 1, 1)]) for i, name in PATHS.items()]
     if feature == "Canvas Effects":
         return [
             dict(id="none", name="None", params=[]),

@@ -83,7 +83,8 @@ def path_at(n,t,a,b,speed,intensity,seconds):
 
 def path_keys(index,base,seconds,frame,settings):
     limits={"startScale":(1.,2.,1.),"middleScale":(1.,2.,1.12),"endScale":(1.,2.,1.04),
-            "peakTime":(.2,.8,.5),"strength":(0.,2.,.65),"speed":(.25,3.,1.),"intensity":(.2,2.,1.)}
+            "peakTime":(.2,.8,.5),"strength":(0.,2.,.65),"speed":(.25,3.,1.),"intensity":(.2,2.,1.),
+            "duration":(.1,1.,1.)}
     if set(settings)-set(limits):raise ValueError("Unsupported Smart Motion setting.")
     values={}
     for key,(lo,hi,default) in limits.items():
@@ -93,15 +94,16 @@ def path_keys(index,base,seconds,frame,settings):
         values[key]=v
     n=NAMES.index(PATHS[index]); last=ceil(seconds/frame-1e-9)-1
     if last<2:raise ValueError("Smart Motion requires at least three visible frames.")
-    peak=clamp(rounded(last*values["peakTime"]),1,last-1)
-    steps=min(last,190 if n in (18,22,26,29,32) else 96)
-    frames={rounded(i*last/steps) for i in range(steps+1)}|{peak}
-    entry=max(1,rounded(last*.25)); exit_at=last-entry
+    active=clamp(ceil(last*values["duration"]),2,last)
+    peak=clamp(rounded(active*values["peakTime"]),1,active-1)
+    steps=min(active,190 if n in (18,22,26,29,32) else 96)
+    frames={rounded(i*active/steps) for i in range(steps+1)}|{peak}
+    entry=max(1,rounded(active*.25)); exit_at=active-entry
     if n==19:frames.update((entry,exit_at))
     a,b=ANCHORS.get(n,((0.,0.),(0.,0.)))
     keys=[]
     for f in sorted(frames):
-        u=f/last; p=peak/last; first=u<=p
+        u=f/active; p=peak/active; first=u<=p
         q=u/p if first else (u-p)/(1-p)
         s0,s1=(values["startScale"],values["middleScale"]) if first else (values["middleScale"],values["endScale"])
         scale=s0+(s1-s0)*smooth(q)

@@ -8,6 +8,7 @@ from hyperfame.core.project import create_project, load_project, save_project
 from hyperfame.core.timeline import TimelineClip, TimelineDocument, TimelineTrack
 from hyperfame.modules.headless_production.adjustments import (
     apply_adjustments, build_operations, catalogue, FEATURES,
+    animation_category, animation_shared_controls, animation_settings,
 )
 from hyperfame.integrations.gpu_worker.adapter import build_concat_manifest
 from hyperfame.modules.headless_production.physics_motion import PHYSICS
@@ -125,6 +126,30 @@ class StudioAdjustmentTests(unittest.TestCase):
             _, project = load_project(root)
             with self.assertRaises(HeadlessProductionError):
                 apply_adjustments(root, project, "Canvas Effects", [("blur", {})], True, False)
+
+    def test_shared_animation_controls_and_categories(self):
+        presets = catalogue("Animations")
+        categories = {animation_category(row["id"]) for row in presets}
+        self.assertEqual(categories, {"Basic", "Physics", "Smart Motion"})
+        shared = {spec["key"]: spec["default"] for spec in animation_shared_controls()}
+        shared.update(strength=.8, speed=1.2, duration=.5, intensity=.7)
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            project = self.sample(root)
+            for preset in (6, 0, 9):
+                settings = animation_settings(preset, shared)
+                self.assertEqual(settings["strength"], .8)
+                self.assertEqual(settings["speed"], 1.2)
+                self.assertEqual(settings["duration"], .5)
+                self.assertEqual("intensity" in settings, preset != 6)
+                self.assertEqual("middleScale" in settings, preset == 9)
+                apply_adjustments(root, project, "Animations", [(preset, settings)], True, False)
+                _, project = load_project(root)
+                keys = build_concat_manifest(root, project)["clips"][0]["keys"]
+                self.assertTrue(keys)
+                self.assertTrue(all(0 <= key["at"] < 1 for key in keys))
+                if preset == 9:
+                    self.assertLessEqual(max(key["at"] for key in keys), .5)
 
     def test_all_ported_motion_presets_replace_generated_keys(self):
         with TemporaryDirectory() as folder:
