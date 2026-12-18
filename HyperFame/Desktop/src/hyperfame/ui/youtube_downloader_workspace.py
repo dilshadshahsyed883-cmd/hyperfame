@@ -8,8 +8,8 @@ from dataclasses import asdict
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout,
-    QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QSpinBox,
+    QComboBox, QFormLayout, QFrame, QHBoxLayout,
+    QLabel, QMessageBox, QProgressBar, QPushButton,
     QTextEdit, QVBoxLayout, QWidget,
 )
 
@@ -90,70 +90,45 @@ class YouTubeDownloaderWorkspace(QWidget):
         form.setVerticalSpacing(10)
 
         self.url = QTextEdit()
-        self.url.setMaximumHeight(82)
-        self.url.setPlaceholderText("One authorized YouTube video or playlist URL per line")
-        form.addRow("YouTube URL", self.url)
+        self.url.setFixedHeight(104)
+        self.url.setAcceptRichText(False)
+        self.url.setPlaceholderText("One authorized YouTube video URL per line")
+        form.addRow(QLabel("YouTube URLs (one per line)"))
+        form.addRow(self.url)
 
         self.mode = QComboBox()
         self.mode.addItem("Video", "video")
         self.mode.addItem("Audio only", "audio")
-        form.addRow("Download type", self.mode)
 
         self.quality = QComboBox()
         self.quality.addItems(["Best available", "4K · 2160p", "1440p", "1080p", "720p", "480p", "360p"])
-        form.addRow("Video quality", self.quality)
 
         self.container = QComboBox()
         self.container.addItems(["MP4", "MKV", "WebM"])
-        form.addRow("Video format", self.container)
 
         self.audio_format = QComboBox()
         self.audio_format.addItems(["MP3", "M4A", "WAV", "FLAC", "OPUS"])
-        form.addRow("Audio format", self.audio_format)
 
         self.audio_quality = QComboBox()
         self.audio_quality.addItems(["Best", "128 kbps", "192 kbps", "256 kbps", "320 kbps"])
-        form.addRow("Audio quality", self.audio_quality)
 
-        self.playlist = QCheckBox("Download playlist")
-        self.subtitles = QCheckBox("Download subtitles")
-        self.auto_subtitles = QCheckBox("Include automatic subtitles")
-        self.embed_subtitles = QCheckBox("Embed subtitles in video")
-        self.thumbnail = QCheckBox("Embed thumbnail")
-        self.metadata = QCheckBox("Embed metadata")
-        self.metadata.setChecked(True)
-        self.chapters = QCheckBox("Preserve chapters")
-        self.chapters.setChecked(True)
-        self.info_json = QCheckBox("Save info JSON")
-        options_row = QVBoxLayout()
-        for control in (self.playlist, self.subtitles, self.auto_subtitles,
-                        self.embed_subtitles, self.thumbnail, self.metadata,
-                        self.chapters, self.info_json):
-            options_row.addWidget(control)
-        form.addRow("Extra options", options_row)
-
-        self.subtitle_languages = QLineEdit("en")
-        form.addRow("Subtitle languages", self.subtitle_languages)
-        self.format_selector = QLineEdit()
-        self.format_selector.setPlaceholderText("Optional format ID from preview")
-        form.addRow("Format ID", self.format_selector)
-        self.playlist_start = QSpinBox(); self.playlist_start.setRange(1,100000)
-        self.playlist_end = QSpinBox(); self.playlist_end.setRange(0,100000)
-        self.playlist_end.setSpecialValueText("All")
-        bounds = QHBoxLayout(); bounds.addWidget(self.playlist_start); bounds.addWidget(self.playlist_end)
-        form.addRow("Playlist range", bounds)
-        self.retries = QSpinBox(); self.retries.setRange(0, 20); self.retries.setValue(10)
-        form.addRow("Retries", self.retries)
-        self.archive = QCheckBox("Skip previously downloaded IDs")
-        form.addRow("",self.archive)
-        self.fragments = QSpinBox()
-        self.fragments.setRange(1, 16)
-        self.fragments.setValue(4)
-        form.addRow("Concurrent fragments", self.fragments)
-
-        self.rate_limit = QLineEdit()
-        self.rate_limit.setPlaceholderText("No limit · e.g. 5M")
-        form.addRow("Speed limit", self.rate_limit)
+        formats = QHBoxLayout()
+        formats.setSpacing(12)
+        for label, control in (
+            ("Mode", self.mode),
+            ("Video quality", self.quality),
+            ("Video format", self.container),
+            ("Audio format", self.audio_format),
+            ("Audio quality", self.audio_quality),
+        ):
+            column = QVBoxLayout()
+            column.setSpacing(4)
+            column.addWidget(QLabel(label))
+            control.setMinimumWidth(120)
+            column.addWidget(control)
+            formats.addLayout(column)
+        formats.addStretch(1)
+        form.addRow(formats)
 
         self.output_label = QLabel(str(self.output_dir))
         self.output_label.setWordWrap(True)
@@ -192,8 +167,6 @@ class YouTubeDownloaderWorkspace(QWidget):
         root.addWidget(self.log, 1)
 
         self.mode.currentIndexChanged.connect(self._sync_mode)
-        self.subtitles.toggled.connect(self._sync_subtitle_options)
-        self.auto_subtitles.toggled.connect(self._auto_subtitles_changed)
         self._sync_mode()
         self.project_context.projectChanged.connect(self._project_changed)
         self.project_context.projectUpdated.connect(self._project_changed)
@@ -214,16 +187,6 @@ class YouTubeDownloaderWorkspace(QWidget):
         self.container.setEnabled(not audio)
         self.audio_format.setEnabled(audio)
         self.audio_quality.setEnabled(audio)
-        self.subtitles.setEnabled(True)
-        self.auto_subtitles.setEnabled(True)
-        self.embed_subtitles.setEnabled(not audio and self.subtitles.isChecked())
-
-    def _sync_subtitle_options(self, enabled):
-        self.embed_subtitles.setEnabled(enabled and self.mode.currentData() == "video")
-
-    def _auto_subtitles_changed(self, enabled):
-        if enabled and not self.subtitles.isChecked():
-            self.subtitles.setChecked(True)
 
     def _options(self):
         quality_map = {
@@ -240,22 +203,7 @@ class YouTubeDownloaderWorkspace(QWidget):
             container=self.container.currentText().lower(),
             audio_format=self.audio_format.currentText().lower(),
             audio_quality=audio_quality_map[self.audio_quality.currentText()],
-            playlist=self.playlist.isChecked(),
-            subtitles=self.subtitles.isChecked(),
-            auto_subtitles=self.auto_subtitles.isChecked() and self.subtitles.isChecked(),
-            embed_subtitles=self.embed_subtitles.isChecked() and self.subtitles.isChecked() and self.mode.currentData()=="video",
-            subtitle_languages=tuple(x.strip() for x in self.subtitle_languages.text().split(",") if x.strip()),
-            format_selector=self.format_selector.text().strip(),
-            playlist_start=self.playlist_start.value(), playlist_end=self.playlist_end.value(),
-            retries=self.retries.value(), fragment_retries=self.retries.value(),
-            download_archive=str(self.output_dir / ".youtube-download-archive.txt") if self.archive.isChecked() else "",
-            embed_thumbnail=self.thumbnail.isChecked(),
-            write_thumbnail=self.thumbnail.isChecked(),
-            embed_metadata=self.metadata.isChecked(),
-            embed_chapters=self.chapters.isChecked(),
-            write_info_json=self.info_json.isChecked(),
-            concurrent_fragments=self.fragments.value(),
-            rate_limit=self.rate_limit.text().strip(),
+            # Advanced options use the backend defaults; no extra UI controls.
         )
 
     def _resume(self):
