@@ -103,6 +103,21 @@ def _validate_date(value, field_name):
     return value
 
 
+def parse_rate_limit(value: str) -> int | None:
+    """Parse yt-dlp-style byte rates such as 750K, 5M or 1G."""
+    raw = str(value or "").strip().upper()
+    if not raw:
+        return None
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([KMG]?)", raw)
+    if not match:
+        raise ValueError("Rate limit must be a number optionally followed by K, M or G.")
+    multiplier = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3}[match.group(2)]
+    rate = int(float(match.group(1)) * multiplier)
+    if rate <= 0:
+        raise ValueError("Rate limit must be greater than zero.")
+    return rate
+
+
 def validate_options(options: DownloadOptions) -> DownloadOptions:
     if not isinstance(options, DownloadOptions):
         raise TypeError("options must be a DownloadOptions instance.")
@@ -144,8 +159,9 @@ def validate_options(options: DownloadOptions) -> DownloadOptions:
         raise ValueError("date_after cannot be later than date_before.")
     if not str(options.filename_template).strip() or len(options.filename_template) > 300:
         raise ValueError("Filename template must contain 1–300 characters.")
-    if "\x00" in options.filename_template:
-        raise ValueError("Filename template contains an invalid character.")
+    if "\x00" in options.filename_template or "/" in options.filename_template or "\\" in options.filename_template:
+        raise ValueError("Filename template must be a filename, not a path.")
+    parse_rate_limit(options.rate_limit)
     if not str(options.output_dir).strip():
         raise ValueError("Choose an output folder.")
     return options
@@ -200,7 +216,7 @@ def build_ydl_options(options: DownloadOptions, *, progress_hook=None, cancel_ev
         "datebefore": options.date_before or None,
         "download_archive": options.download_archive or None,
         "ffmpeg_location": options.ffmpeg_location or None,
-        "ratelimit": options.rate_limit or None,
+        "ratelimit": parse_rate_limit(options.rate_limit),
         "quiet": not options.verbose,
         "no_warnings": bool(options.no_warnings),
         "noprogress": False,
