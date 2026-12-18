@@ -39,8 +39,11 @@ class StudioWorkspace(QWidget):
 
         self.ai_video_studio = AIStudioHost(project_context, settings, self, render_jobs=self.render_jobs)
         self.c_builder = CBuilderHost(settings, project_context=project_context, parent=self)
-        self.hyperframes = HyperFramesWorkspace(settings, project_context=project_context, parent=self, render_jobs=self.render_jobs)
-        self.browser_preview = BrowserPreviewPanel(project_context, self.hyperframes, self)
+        self.hyperframes = HyperFramesWorkspace(settings, project_context=project_context, parent=self,
+            render_jobs=RenderJobStore(self, settings=settings, history_key="hyperframes.render_jobs.history"))
+        self.hyperframes.hide()
+        self.browser_preview = BrowserPreviewPanel(project_context, None, self)
+        self.browser_preview.open_chrome_button.hide()
         self.gpu_worker = GPUWorkerWorkspace(settings, project_context=project_context, parent=self, render_jobs=self.render_jobs)
 
         # Keep the main production workflow focused on the planner and preview.
@@ -99,7 +102,6 @@ class StudioWorkspace(QWidget):
         grid.setColumnStretch(1, 1)
         self.export_rows = {
             "Local Render": self.ai_video_studio.export_widget,
-            "HyperFrames Engine": self.hyperframes,
             "Prepare ZIP": self.gpu_worker,
             "Open in CapCut": self._build_external_action_row(
                 "Create a draft from the active project timeline.",
@@ -168,9 +170,6 @@ class StudioWorkspace(QWidget):
             controller.render_button.clicked.connect(
                 lambda: self.settings.set("export.selected_engine", "ffmpeg")
             )
-        self.hyperframes.render_button.clicked.connect(
-            lambda: self.settings.set("export.selected_engine", "hyperframes")
-        )
         self.gpu_worker.worker_page.prepare_button.clicked.connect(
             lambda: self.settings.set("export.selected_engine", "gpu_zip")
         )
@@ -244,10 +243,6 @@ class StudioWorkspace(QWidget):
             if controller is not None:
                 controller.cancel_pipeline()
                 self.render_jobs.update(job_id, status="cancelling", message="Cancellation requested")
-            return
-        if job.engine == "hyperframes":
-            self.render_jobs.update(job_id, status="cancelling", message="Stopping HyperFrames process")
-            self.hyperframes._stop_process()
             return
         if job.engine == "groq" and job.operation == "transcript recovery":
             if controller is not None:

@@ -1,0 +1,135 @@
+"""Render custom HyperFrames compositions independently of the native timeline."""
+from __future__ import annotations
+
+import copy
+import html
+import math
+import re
+import shutil
+import subprocess
+import json
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+from hyperfame.core.timeline import TimelineClip, TimelineDocument, TimelineTrack
+from hyperfame.integrations.hyperframes.project_sync import (
+    WORKSPACE_DIRECTORY, _discover_nested_compositions, _existing_nested_composition_hosts,
+    _nested_composition_duration, _ensure_gsap_loader, _nested_compositions_require_gsap,
+    _normalize_nested_compositions,
+)
+
+
+@dataclass(frozen=True)
+class Segment:
+    composition_id: str
+    start: float
+    duration: float
+
+
+def _attribute(tag: str, name: str, default: str) -> str:
+    match = re.search(r'(?<![\w-])' + re.escape(name) + r'\s*=\s*(["\'])(.*?)\1', tag, re.I)
+    return match.group(2) if match else default
+
+
+def discover_segments(root: Path, document: dict) -> list[Segment]:
+    workspace = root / WORKSPACE_DIRECTORY
+    hosts = _existing_nested_composition_hosts(workspace)
+    segments = []
+    for name, source in _discover_nested_compositions(workspace).items():
+        tag = hosts.get(name, "")
+        try:
+            start = float(_attribute(tag, "data-start", "0"))
+            duration = float(_attribute(tag, "data-duration", str(_nested_composition_duration(
+                source, float(document.get("timeline", {}).get("duration") or 1)))))
+        except ValueError:
+            continue
+        if math.isfinite(start) and math.isfinite(duration) and start >= 0 and duration > 0:
+            segments.append(Segment(name, start, duration))
+    return sorted(segments, key=lambda item: (item.start, item.composition_id))
+
+
+def prepare_segment(root: Path, document: dict, segment: Segment, destination: Path) -> None:
+    """Snapshot workspace dependencies, replacing only the snapshot's root HTML."""
+    workspace = root / WORKSPACE_DIRECTORY
+    if segment not in discover_segments(root, document):
+        raise ValueError("HyperFrames segment changed or no longer exists.")
+    shutil.copytree(workspace, destination, ignore=shutil.ignore_patterns(
+        ".hyperframes", "node_modules", ".git", "renders", "exports"))
+    _normalize_nested_compositions(destination)
+    settings = document["settings"]
+    width, height = int(settings["width"]), int(settings["height"])
+    fps = float(settings["fps"])
+    name = html.escape(segment.composition_id, quote=True)
+    source = f"""<!doctype html><html><head><meta charset="utf-8">
+<style>html,body{{margin:0;overflow:hidden;background:#000}}#main{{position:relative;width:{width}px;height:{height}px;overflow:hidden}}.clip{{position:absolute;inset:0}}</style>
+</head><body><div id="main" data-composition-id="hf-segment-root" data-start="0" data-duration="{segment.duration:.6f}" data-width="{width}" data-height="{height}" data-fps="{fps}" data-no-timeline>
+<div id="segment-{name}" class="clip" data-composition-id="{name}" data-composition-src="compositions/{name}.html" data-start="0" data-duration="{segment.duration:.6f}" data-track-index="0" data-width="{width}" data-height="{height}"></div>
+</div></body></html>"""
+    source = _ensure_gsap_loader(source, _nested_compositions_require_gsap(destination))
+    (destination / "index.html").write_text(source, encoding="utf-8")
+
+
+def validate_video(output: Path, document: dict, segment: Segment) -> bool:
+    """Validate actual video stream, dimensions and duration before insertion."""
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        raise ValueError("FFprobe is required to verify the rendered segment.")
+    try:
+        result = subprocess.run([ffprobe, "-v", "error", "-show_streams", "-show_format",
+                                 "-of", "json", str(output)], capture_output=True,
+                                text=True, timeout=20, check=True)
+        metadata = json.loads(result.stdout)
+        streams = metadata["streams"]
+        video = next(stream for stream in streams if stream["codec_type"] == "video")
+        duration = float(metadata["format"]["duration"])
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, StopIteration) as exc:
+        raise ValueError("Rendered segment is not a readable video.") from exc
+    settings = document["settings"]
+    if (video["width"], video["height"]) != (settings["width"], settings["height"]):
+        raise ValueError("Rendered video dimensions do not match the Studio project.")
+    if not math.isfinite(duration) or abs(duration - segment.duration) > max(0.1, 2 / settings["fps"]):
+        raise ValueError("Rendered video duration does not match the segment.")
+    return any(stream["codec_type"] == "audio" for stream in streams)
+
+
+def insert_segment(root: Path, document: dict, segment: Segment, output: Path, *, has_audio=False) -> dict:
+    """Return a validated updated document, with one stable clip per composition."""
+    relative = output.resolve().relative_to(root.resolve()).as_posix()
+    if not output.is_file() or not output.stat().st_size:
+        raise ValueError("Rendered video is missing or empty.")
+    result = copy.deepcopy(document)
+    timeline = TimelineDocument.from_dict(result["timeline"])
+    timeline.fps = float(result["settings"]["fps"])
+    key = segment.composition_id
+    identity = lambda kind: str(uuid.uuid5(uuid.NAMESPACE_URL, f'{result["project_id"]}:hyperframes:{kind}:{key}'))
+    clip_id, asset_id = identity("clip"), identity("asset")
+    old = next((clip for clip in timeline.clips if clip.clip_id == clip_id), None)
+    track = next((track for track in timeline.tracks if track.track_id == (old.track_id if old else "")), None)
+    # Overlapping segments get distinct tracks instead of masking one another.
+    def available(candidate):
+        return not candidate.locked and not any(
+            c.track_id == candidate.track_id and c.clip_id != clip_id and
+            c.start < segment.start + segment.duration and c.end > segment.start
+            for c in timeline.clips)
+    if track is None or not available(track):
+        track = next((t for t in timeline.tracks if t.name.startswith("HyperFrames") and
+                      t.kind == "video" and available(t)), None)
+    if track is None:
+        track = TimelineTrack(name="HyperFrames" if not any(t.name == "HyperFrames" for t in timeline.tracks)
+                              else f"HyperFrames · {key}", kind="video",
+                              order=max((t.order for t in timeline.tracks), default=-1) + 1)
+        timeline.tracks.append(track)
+    timeline.clips = [c for c in timeline.clips if c.clip_id != clip_id]
+    timeline.clips.append(TimelineClip(asset_id=asset_id, track_id=track.track_id,
+        start=segment.start, duration=segment.duration, clip_id=clip_id, label=key,
+        properties={"hyperframes_segment": key}))
+    timeline.duration = max(timeline.duration, segment.start + segment.duration)
+    result["timeline"] = timeline.to_dict()
+    settings = result["settings"]
+    result["assets"] = [a for a in result["assets"] if a.get("asset_id") != asset_id]
+    result["assets"].append(dict(asset_id=asset_id, path=str(output.resolve()), relative_path=relative,
+        filename=output.name, media_type="video", extension=output.suffix.lower(),
+        size_bytes=output.stat().st_size, duration=segment.duration, width=settings["width"],
+        height=settings["height"], frame_rate=settings["fps"], has_video=True, has_audio=has_audio))
+    return result

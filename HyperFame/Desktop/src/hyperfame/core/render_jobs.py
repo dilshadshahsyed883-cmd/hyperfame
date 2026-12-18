@@ -48,16 +48,17 @@ class RenderJobStore(QObject):
 
     jobsChanged = Signal()
 
-    def __init__(self, parent: QObject | None = None, settings=None) -> None:
+    def __init__(self, parent: QObject | None = None, settings=None, history_key="render_jobs.history") -> None:
         super().__init__(parent)
         self.settings = settings
+        self.history_key = history_key
         self._jobs: dict[str, RenderJob] = {}
         self._load_history()
 
     def _load_history(self) -> None:
         if self.settings is None:
             return
-        rows = self.settings.get("render_jobs.history", []) or []
+        rows = self.settings.get(self.history_key, []) or []
         if not isinstance(rows, list):
             return
         for row in rows[-100:]:
@@ -97,7 +98,7 @@ class RenderJobStore(QObject):
 
     def _persist_history(self) -> None:
         if self.settings is not None:
-            self.settings.set("render_jobs.history", [job.to_dict() for job in self.all()[:100]])
+            self.settings.set(self.history_key, [job.to_dict() for job in self.all()[:100]])
     def create(
         self,
         engine: str,

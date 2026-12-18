@@ -19,7 +19,8 @@ def test_main_navigation_contains_only_app_level_destinations():
     assert "Timeline Editor" not in navigation
     assert "PowerShell MCP" not in navigation
     assert '"C Builder"' not in navigation
-    assert '"HyperFrames"' not in navigation
+    assert '"HyperFrame"' in navigation
+    assert navigation.index('"Studio"') < navigation.index('"HyperFrame"')
 
 
 def test_studio_uses_one_project_context_and_one_preview_surface():
@@ -31,7 +32,7 @@ def test_studio_uses_one_project_context_and_one_preview_surface():
     assert "GPUWorkerWorkspace" in source
     assert "self.engine_tabs" not in source
     assert '"Local Render": self.ai_video_studio.export_widget' in source
-    assert '"HyperFrames Engine": self.hyperframes' in source
+    assert '"HyperFrames Engine": self.hyperframes' not in source
     assert '"Prepare ZIP": self.gpu_worker' in source
     assert "self.export_rows" in source
     assert "self.render_jobs_panel" in source

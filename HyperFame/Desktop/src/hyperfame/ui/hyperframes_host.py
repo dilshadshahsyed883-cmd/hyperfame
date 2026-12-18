@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
+import uuid
+from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QTimer, Signal
+from PySide6.QtCore import QProcess, QProcessEnvironment, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -26,11 +29,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from hyperfame.core.project import PROJECT_FILENAME, load_project
+from hyperfame.core.project import load_project, save_project
 from hyperfame.core.settings import SettingsStore
-from hyperfame.core.storage import safe_storage_name, unique_storage_path
+from hyperfame.integrations.hyperframes.segments import discover_segments, prepare_segment, insert_segment, validate_video
 from hyperfame.integrations.hyperframes.feature import HyperFramesFeature
-from hyperfame.integrations.hyperframes.project_sync import is_current_sync, sync_project
+from hyperfame.integrations.hyperframes.project_sync import is_current_sync, sync_project, _nested_compositions_fingerprint, WORKSPACE_DIRECTORY
 from hyperfame.integrations.hyperframes.render_config import HyperFramesRenderConfig
 
 
@@ -47,16 +50,26 @@ class HyperFramesWorkspace(QWidget):
         self.render_jobs = render_jobs
         self._active_render_job_id: str | None = None
         self._render_output_path: Path | None = None
+        self._pending_segments = []
+        self._segment_target = None
+        self._segment_temp = None
+        self._segment_source_revision = None
+        self._cancelled = False
         self.project_context = project_context
         self.feature = HyperFramesFeature(settings)
         self.current_project_root: Path | None = None
         self.current_project: dict | None = None
+        environment = QProcessEnvironment.systemEnvironment()
+        environment.insert("HYPERFRAMES_NO_TELEMETRY", "1")
+        environment.insert("DO_NOT_TRACK", "1")
         self.process = QProcess(self)
+        self.process.setProcessEnvironment(environment)
         self.process.readyReadStandardOutput.connect(self._read_stdout)
         self.process.readyReadStandardError.connect(self._read_stderr)
         self.process.finished.connect(self._process_finished)
         self.process.errorOccurred.connect(self._process_error)
         self.preview_process = QProcess(self)
+        self.preview_process.setProcessEnvironment(environment)
         self.preview_process.readyReadStandardOutput.connect(self._read_preview_stdout)
         self.preview_process.readyReadStandardError.connect(self._read_preview_stderr)
         self.preview_process.finished.connect(self._preview_process_finished)
@@ -121,13 +134,15 @@ class HyperFramesWorkspace(QWidget):
         render_grid.setVerticalSpacing(12)
 
         self.hf_format = QComboBox()
-        self.hf_format.addItems(["mp4", "webm", "mov", "gif", "png-sequence", "hls"])
+        self.hf_format.addItems(["mp4", "webm", "mov"])
         self.hf_quality = QComboBox()
         self.hf_quality.addItems(["looks", "draft", "delivery", "standard", "high"])
         self.hf_fps = QDoubleSpinBox()
         self.hf_fps.setRange(1.0, 240.0)
         self.hf_fps.setDecimals(3)
         self.hf_fps.setValue(30.0)
+        self.hf_fps.setEnabled(False)
+        self.hf_fps.setToolTip("Segments use the Studio project frame rate")
         self.hf_workers = QSpinBox()
         self.hf_workers.setRange(0, 24)
         self.hf_workers.setSpecialValueText("Auto")
@@ -165,10 +180,10 @@ class HyperFramesWorkspace(QWidget):
         actions = QHBoxLayout()
         self.check_button = QPushButton("Check Project")
         self.stop_button = QPushButton("Stop Process")
-        self.render_button = QPushButton("Render Video…")
+        self.render_button = QPushButton("Render Selected")
         self.check_button.clicked.connect(self._check_project)
         self.stop_button.clicked.connect(self._stop_process)
-        self.render_button.clicked.connect(self._render_project)
+        # The segment page supplies the selection and starts the batch.
         for button in (self.check_button, self.stop_button):
             button.setMinimumHeight(34)
             actions.addWidget(button)
@@ -206,6 +221,7 @@ class HyperFramesWorkspace(QWidget):
         workspace = saved.get("workspace") if isinstance(saved, dict) else None
         workspace_path = self.current_project_root / workspace if workspace else self.current_project_root / ".hyperfame" / "hyperframes"
         self.hf_project_path.setText(str(workspace_path))
+        self.hf_fps.setValue(float(document.get("settings", {}).get("fps", 30)))
         self.sync_button.setEnabled(True)
         self._refresh_hyperframes_status()
 
@@ -215,6 +231,8 @@ class HyperFramesWorkspace(QWidget):
         self.current_project = document
         self.stop_embedded_preview()
         self._project_needs_sync = self.current_project_root is not None
+        if document:
+            self.hf_fps.setValue(float(document.get("settings", {}).get("fps", 30)))
         self._refresh_hyperframes_status()
         # BrowserPreviewPanel already observes projectUpdated. Do not emit a
         # second availability event for the same edit; that caused duplicate
@@ -350,12 +368,15 @@ class HyperFramesWorkspace(QWidget):
         can_run = self.can_preview()
         if hasattr(self, "sync_button"):
             self.sync_button.setEnabled(self.current_project_root is not None)
-        for button in (
-            getattr(self, "check_button", None),
-            getattr(self, "render_button", None),
-        ):
-            if button is not None:
-                button.setEnabled(can_run)
+        self.check_button.setEnabled(can_run and self.process.state() == QProcess.ProcessState.NotRunning
+                                     and not self._pending_segments and not self._segment_target)
+        if hasattr(self, "render_button"):
+            self.render_button.setToolTip(status.message)
+            self.render_button.setEnabled(bool(status.enabled and status.installed and
+                self.current_project_root and self.current_project and
+                discover_segments(self.current_project_root, self.current_project) and
+                not self._segment_target and not self._pending_segments and
+                self.process.state() == QProcess.ProcessState.NotRunning))
         if hasattr(self, "stop_button"):
             self.stop_button.setEnabled(
                 self.process.state() != QProcess.ProcessState.NotRunning
@@ -415,37 +436,105 @@ class HyperFramesWorkspace(QWidget):
         except (OSError, ValueError, RuntimeError) as exc:
             QMessageBox.warning(self, "HyperFrames", str(exc))
 
-    def _render_project(self) -> None:
+    def render_segments(self, segments) -> None:
+        if not self.current_project_root or not self.current_project or self._segment_target or self._pending_segments or self.process.state() != QProcess.ProcessState.NotRunning:
+            return
+        if not self.feature.status().enabled or not self.feature.status().installed:
+            return
+        root = self.current_project_root
+        document = self.current_project
+        config = replace(self._hyperframes_render_config(), fps=float(document["settings"]["fps"]))
+        self._cancelled = False
+        for segment in segments:
+            job_id = self.render_jobs.create("hyperframes", f"Segment: {segment.composition_id}", str(root)) if self.render_jobs else None
+            self._pending_segments.append((root, document["project_id"], segment, config, job_id))
+        self._start_next_segment()
+
+    def _start_next_segment(self) -> None:
+        if self._cancelled or not self._pending_segments:
+            self._refresh_hyperframes_status()
+            return
+        target = self._pending_segments.pop(0)
+        root, project_id, segment, config, job_id = target
+        self._segment_target = target
+        self._active_render_job_id = job_id
         try:
-            project = self._selected_hf_project()
-            render_format = self.hf_format.currentText()
-            project_name = safe_storage_name(
-                (self.current_project or {}).get("title") or self.current_project_root.name
-            )
-            if render_format in {"png-sequence", "hls"}:
-                output = str(unique_storage_path(f"{project_name}-hyperframes-{render_format}"))
-            else:
-                output = str(unique_storage_path(f"{project_name}-hyperframes.{render_format}"))
-            if self.process.state() != QProcess.ProcessState.NotRunning:
-                QMessageBox.information(self, "HyperFrames", "A HyperFrames process is already running.")
-                return
-            command, working_directory = self.feature.adapter.render_command(
-                project, output, config=self._hyperframes_render_config()
-            )
-            self._render_output_path = Path(output)
-            if self.render_jobs is not None:
-                self._active_render_job_id = self.render_jobs.create(
-                    "hyperframes", "render", str(self.current_project_root),
-                    status="running", message="Official HyperFrames render started",
-                )
-                self.render_jobs.update(
-                    self._active_render_job_id, output_path=str(output)
-                )
-            self._start_cli(command, working_directory)
-        except (OSError, ValueError, RuntimeError) as exc:
-            QMessageBox.warning(self, "HyperFrames", str(exc))
+            _, document = load_project(root)
+            if document["project_id"] != project_id:
+                raise ValueError("Original project has changed.")
+            self._segment_temp = tempfile.TemporaryDirectory(prefix="hyperfame-segment-")
+            working = Path(self._segment_temp.name) / "workspace"
+            self._segment_source_revision = (_nested_compositions_fingerprint(root / WORKSPACE_DIRECTORY), dict(document["settings"]))
+            prepare_segment(root, document, segment, working)
+            output = root / "media" / "hyperframes" / f"{segment.composition_id}-{uuid.uuid4().hex[:12]}.{config.format}"
+            command, working = self.feature.adapter.render_command(working, output, config=config)
+            self._render_output_path = output
+            if job_id:
+                self.render_jobs.update(job_id, status="running", output_path=str(output), message="Rendering segment")
+            self._start_cli(command, working)
+        except (OSError, ValueError, RuntimeError, KeyError) as exc:
+            self._finish_segment(False, str(exc))
+
+    def _finish_segment(self, success: bool, error: str = "") -> None:
+        target, self._segment_target = self._segment_target, None
+        job_id, self._active_render_job_id = self._active_render_job_id, None
+        output, self._render_output_path = self._render_output_path, None
+        if target is not None and success and not self._cancelled:
+            try:
+                root, project_id, segment, _config, _job = target
+                _, document = load_project(root)
+                if (document["project_id"] != project_id or segment not in discover_segments(root, document) or
+                    self._segment_source_revision != (_nested_compositions_fingerprint(root / WORKSPACE_DIRECTORY), document["settings"])):
+                    raise ValueError("Source segment or project changed during render; video was retained but not inserted.")
+                context = self.project_context
+                active = context.root == root and context.document is not None
+                if active:
+                    if context.document["project_id"] != project_id:
+                        raise ValueError("Active project no longer matches the render.")
+                    document = context.document
+                has_audio = validate_video(output, document, segment)
+                updated = insert_segment(root, document, segment, output, has_audio=has_audio)
+                if active:
+                    context.replace_document_undoable(updated, "Insert HyperFrames segment")
+                else:
+                    save_project(root, updated)
+            except (OSError, ValueError, RuntimeError, KeyError, AttributeError) as exc:
+                success, error = False, str(exc)
+        if job_id and self.render_jobs:
+            status = "cancelled" if self._cancelled else "completed" if success else "failed"
+            self.render_jobs.update(job_id, status=status, progress=100 if status == "completed" else None,
+                error=error, message="Inserted on Studio timeline" if status == "completed" else status.title())
+        if error:
+            self.hf_output.appendPlainText(error)
+        if self._segment_temp:
+            self._segment_temp.cleanup()
+            self._segment_temp = None
+        self.previewAvailabilityChanged.emit()
+        self._refresh_hyperframes_status()
+        self._cancelled = False
+        if self._pending_segments:
+            QTimer.singleShot(0, self._start_next_segment)
+
+    def cancel_segment_job(self, job_id: str) -> None:
+        if job_id == self._active_render_job_id:
+            self._cancelled = True
+            self._terminate_current()
+            return
+        for target in list(self._pending_segments):
+            if target[-1] == job_id:
+                self._pending_segments.remove(target)
+                self.render_jobs.update(job_id, status="cancelled", message="Cancelled before rendering")
+                break
 
     def _stop_process(self) -> None:
+        self._cancelled = True
+        for target in self._pending_segments:
+            if target[-1] and self.render_jobs:
+                self.render_jobs.update(target[-1], status="cancelled", message="Cancelled before rendering")
+        self._pending_segments.clear()
+        self._terminate_current()
+
+    def _terminate_current(self) -> None:
         if self.process.state() == QProcess.ProcessState.NotRunning:
             return
         self.process.terminate()
@@ -454,11 +543,8 @@ class HyperFramesWorkspace(QWidget):
             if self.process.state() != QProcess.ProcessState.NotRunning:
                 self.process.kill()
         self.hf_output.appendPlainText("[HyperFrames process stopped]")
-        job_id = self._active_render_job_id
-        if job_id and self.render_jobs is not None:
-            self.render_jobs.update(job_id, status="cancelled", message="Render cancelled by user")
-            self._active_render_job_id = None
-            self._render_output_path = None
+        if self._segment_target is not None and self.process.state() == QProcess.ProcessState.NotRunning:
+            self._finish_segment(False)
         self._refresh_hyperframes_status()
 
     def _update_render_progress(self, output: str) -> None:
@@ -491,33 +577,14 @@ class HyperFramesWorkspace(QWidget):
 
     def _process_finished(self, exit_code: int, _exit_status: QProcess.ExitStatus) -> None:
         self.hf_output.appendPlainText(f"[Process finished: exit code {exit_code}]")
-        job_id = self._active_render_job_id
-        if job_id and self.render_jobs is not None:
-            job = self.render_jobs.get(job_id)
-            if job is not None and job.status not in {"cancelled", "cancelling"}:
-                output = self._render_output_path
-                exists = bool(output and (output.is_file() or output.is_dir()))
-                if exit_code == 0 and exists:
-                    self.render_jobs.update(
-                        job_id, status="completed", progress=100,
-                        message="HyperFrames render completed", output_path=str(output),
-                    )
-                else:
-                    message = (
-                        f"HyperFrames exited with code {exit_code}."
-                        if exit_code else "HyperFrames exited successfully but the requested output was not found."
-                    )
-                    self.render_jobs.update(job_id, status="failed", error=message, message="Render failed")
-            self._active_render_job_id = None
-            self._render_output_path = None
+        if self._segment_target is not None:
+            ok = exit_code == 0 and _exit_status == QProcess.ExitStatus.NormalExit
+            self._finish_segment(ok, "" if ok else f"HyperFrames exited with code {exit_code}.")
         self._refresh_hyperframes_status()
 
     def _process_error(self, _error: QProcess.ProcessError) -> None:
         message = self.process.errorString()
         self.hf_output.appendPlainText(f"[Process error: {message}]")
-        job_id = self._active_render_job_id
-        if job_id and self.render_jobs is not None:
-            self.render_jobs.update(job_id, status="failed", error=message, message="HyperFrames process error")
-            self._active_render_job_id = None
-            self._render_output_path = None
+        if self._segment_target is not None and self.process.state() == QProcess.ProcessState.NotRunning:
+            self._finish_segment(False, message)
         self._refresh_hyperframes_status()

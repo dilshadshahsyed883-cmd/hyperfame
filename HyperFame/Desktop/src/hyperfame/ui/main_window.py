@@ -19,6 +19,7 @@ from hyperfame.core.storage import new_project_directory, storage_root
 from hyperfame.ui.pages import build_logs_page, build_projects_page, build_settings_page
 from hyperfame.ui.preprocess_workspace import PreProcessWorkspace
 from hyperfame.ui.studio_workspace import StudioWorkspace
+from hyperfame.ui.hyperframes_workspace import HyperFramesPage
 from hyperfame.ui.theme import APP_STYLESHEET
 
 
@@ -29,6 +30,7 @@ class MainWindow(QMainWindow):
         ("Projects", "▦", "WORKSPACE"),
         ("Pre-Process", "⇥", "WORKSPACE"),
         ("Studio", "✧", "WORKSPACE"),
+        ("HyperFrame", "▧", "WORKSPACE"),
         ("Settings", "⚙", "SYSTEM"),
         ("Logs", "≡", "SYSTEM"),
     ]
@@ -276,7 +278,7 @@ class MainWindow(QMainWindow):
         return self._studio_workspace
 
     def navigate(self, page_name: str) -> None:
-        if page_name not in {"Projects", "Pre-Process", "Studio", "Settings", "Logs"}:
+        if page_name not in {"Projects", "Pre-Process", "Studio", "HyperFrame", "Settings", "Logs"}:
             page_name = "Projects"
         if page_name in self._pages and page_name != "Projects":
             self.stack.setCurrentWidget(self._pages[page_name])
@@ -287,6 +289,8 @@ class MainWindow(QMainWindow):
 
         if page_name == "Studio":
             page = self._ensure_studio()
+        elif page_name == "HyperFrame":
+            page = HyperFramesPage(self.project_context, self._ensure_studio().hyperframes, self)
         elif page_name == "Pre-Process":
             page = PreProcessWorkspace(self.settings, self.project_context, self)
         elif page_name == "Projects":

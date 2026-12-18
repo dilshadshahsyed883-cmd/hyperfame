@@ -31,14 +31,14 @@ def test_unified_studio_starts_without_optional_render_engines(tmp_path, monkeyp
             target = Path(screenshot_path)
             target.parent.mkdir(parents=True, exist_ok=True)
             assert window.grab().save(str(target)), "Could not capture the real Studio window."
-        assert list(window._nav_buttons) == ["Projects", "Pre-Process", "Studio", "Settings", "Logs"]
+        assert list(window._nav_buttons) == ["Projects", "Pre-Process", "Studio", "HyperFrame", "Settings", "Logs"]
         assert window._studio_workspace is not None
         workspace = window._studio_workspace
         assert [workspace.workspace_tabs.tabText(i) for i in range(workspace.workspace_tabs.count())] == [
             "1. Timeline Planner", "2. Adjustments", "3. Preview", "4. Export Queue"
         ]
         assert list(workspace.export_rows) == [
-            "Local Render", "HyperFrames Engine", "Prepare ZIP", "Open in CapCut", "Open in Scene Builder"
+            "Local Render", "Prepare ZIP", "Open in CapCut", "Open in Scene Builder"
         ]
         export_page = workspace.workspace_tabs.currentWidget()
         assert export_page.findChild(QTabWidget) is None
@@ -51,15 +51,20 @@ def test_unified_studio_starts_without_optional_render_engines(tmp_path, monkeyp
         row_positions = [row.mapTo(export_page, row.rect().topLeft()).y() for row in workspace.export_rows.values()]
         assert row_positions == sorted(set(row_positions))
         assert workspace.export_rows["Local Render"] is workspace.ai_video_studio.export_widget
-        assert workspace.export_rows["HyperFrames Engine"] is workspace.hyperframes
         assert workspace.export_rows["Prepare ZIP"] is workspace.gpu_worker
         # Settings and logs are opened only on demand and retain their values.
+        window.navigate("HyperFrame")
+        hf_page = window._pages["HyperFrame"]
+        assert [hf_page.workspace_tabs.tabText(i) for i in range(hf_page.workspace_tabs.count())] == [
+            "1. Projects", "2. Segments", "3. Render Queue"]
+        hf_page.workspace_tabs.setCurrentIndex(1)
         workspace.hyperframes.hf_fps.setValue(48)
         workspace.hyperframes.render_settings_button.click()
         app.processEvents()
         assert workspace.hyperframes.render_details_dialog.isVisible()
         workspace.hyperframes.render_details_dialog.reject()
         assert workspace.hyperframes.hf_fps.value() == 48
+        window.navigate("Studio")
         for name in ("Open in CapCut", "Open in Scene Builder"):
             workspace.export_rows[name].findChild(QPushButton).click()
         assert launches == ["CapCut", "Scene Builder"]
