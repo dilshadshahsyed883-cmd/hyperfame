@@ -70,23 +70,13 @@ class PreProcessWorkspace(QWidget):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        bundle = Path(__file__).resolve().parents[1] / "apps" / "image_downloader_bundle.zip"
-        if not bundle.is_file():
-            return self._placeholder_page(
-                "Image Downloader · setup required",
-                "The integrated app bundle is missing from this desktop build."
-            )
-        bundle_path = str(bundle)
-        if bundle_path not in sys.path:
-            sys.path.insert(0, bundle_path)
         try:
-            from hyperfame_image_downloader.integration import ImageDownloaderPanel
-            panel = ImageDownloaderPanel(page)
-            layout.addWidget(panel, 1)
+            from hyperfame.ui.image_downloader_workspace import ImageDownloaderWorkspace
+            layout.addWidget(ImageDownloaderWorkspace(page), 1)
         except Exception as exc:
             return self._placeholder_page(
                 "Image Downloader · unavailable",
-                f"Could not load the integrated app: {exc}"
+                f"Could not load the integrated downloader: {exc}"
             )
         return page
 
