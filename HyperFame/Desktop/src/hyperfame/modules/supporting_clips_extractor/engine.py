@@ -234,7 +234,7 @@ def _youtube_cut(url, temp, start, end, max_height, cancel_event, ffmpeg_path=No
         raise InterruptedError("Extraction cancelled.")
     options = {"quiet": True, "no_warnings": True, "noplaylist": True,
                "format": f"bv*[height<={max_height}][ext=mp4]+ba[ext=m4a]/b[height<={max_height}][ext=mp4]/best",
-               "download_sections": [f"*{start/1000:.3f}-{end/1000:.3f}"],
+               "download_ranges": yt_dlp.utils.download_range_func(None, [(start, end)]),
                "force_keyframes_at_cuts": True, "merge_output_format": "mp4",
                "outtmpl": str(temp), "overwrites": False,
                "ffmpeg_location": str(Path(ffmpeg_path).resolve().parent) if ffmpeg_path else None}
