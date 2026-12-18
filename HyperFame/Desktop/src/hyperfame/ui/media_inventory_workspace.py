@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal, Qt
 from PySide6.QtWidgets import (
-    QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+    QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
     QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -109,13 +109,10 @@ class MediaInventoryWorkspace(QWidget):
         self.folder_input = QLineEdit()
         self.folder_input.setPlaceholderText("Active project folder")
         self.folder_input.setReadOnly(True)
-        browse = QPushButton("Choose Folder")
-        browse.clicked.connect(self._choose_folder)
         self.scan_button = QPushButton("Scan Media")
         self.scan_button.setObjectName("PrimaryButton")
         self.scan_button.clicked.connect(self.scan)
         folder_row.addWidget(self.folder_input, 1)
-        folder_row.addWidget(browse)
         folder_row.addWidget(self.scan_button)
         panel.layout_box.addLayout(folder_row)
 
@@ -161,19 +158,11 @@ class MediaInventoryWorkspace(QWidget):
         self.export_csv_button.setEnabled(False)
         self.export_json_button.setEnabled(False)
 
-    def _choose_folder(self) -> None:
-        current = self.folder_input.text().strip()
-        folder = QFileDialog.getExistingDirectory(self, "Select media folder", current or str(Path.home()))
-        if folder:
-            self.folder_input.setText(folder)
-            self._report = None
-            self.export_csv_button.setEnabled(False)
-            self.export_json_button.setEnabled(False)
-
     def scan(self) -> None:
-        folder = self.folder_input.text().strip()
-        if not folder or not Path(folder).is_dir():
-            QMessageBox.information(self, "Media Inventory", "Open a project or choose an existing folder first.")
+        project_root = Path(self.project_context.root).expanduser().resolve() if self.project_context.root else None
+        folder = str(project_root) if project_root and project_root.is_dir() else ""
+        if not folder:
+            QMessageBox.information(self, "Media Inventory", "Open a project first.")
             return
         if self._worker is not None and self._worker.isRunning():
             return
@@ -230,12 +219,7 @@ class MediaInventoryWorkspace(QWidget):
             return
         suffix = kind
         filename = f"media-inventory.{suffix}"
-        path, _ = QFileDialog.getSaveFileName(
-            self, f"Export {kind.upper()} report", str(Path(self._report["folder"]) / filename),
-            "CSV files (*.csv)" if kind == "csv" else "JSON files (*.json)",
-        )
-        if not path:
-            return
+        path = str(Path(self._report["folder"]) / filename)
         try:
             if kind == "json":
                 payload = dict(self._report)
