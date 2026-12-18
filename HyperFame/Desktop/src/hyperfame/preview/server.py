@@ -63,12 +63,11 @@ def _preview_keyframes(
     older timeline JSON stores flat ``time`` values on the project playhead.
     Convert those absolute times into the clip-local clock used by the player.
     """
-    raw = properties.get("keys")
-    if raw is None:
+    native = properties.get("concat_native_clip")
+    native_keys = isinstance(native, dict) and "keys" in native
+    raw = native.get("keys") if native_keys else properties.get("keys")
+    if raw is None and not native_keys:
         raw = properties.get("keyframes")
-    if raw is None:
-        native = properties.get("concat_native_clip", {})
-        raw = native.get("keys") if isinstance(native, dict) else None
 
     aliases = {
         "scale": ("scale_x", "scale_y"),
@@ -110,7 +109,9 @@ def _preview_keyframes(
         if not isinstance(item, dict):
             continue
         property_name = str(item.get("property") or mapped_property or "")
-        targets = aliases.get(property_name, (property_name,))
+        targets = aliases.get(property_name, ())
+        if not targets:
+            continue
         try:
             if "time" in item:
                 at = float(item["time"]) - max(0.0, float(clip_start))
@@ -133,13 +134,15 @@ def _preview_keyframes(
                 ease_key = tuple(round(float(part), 6) for part in ease)
             except (TypeError, ValueError):
                 ease_key = ()
-            interpolation = ease_map.get(ease_key, "linear")
+            interpolation = {"in": "ease-in", "out": "ease-out", "inOut": "ease-in-out"}.get(ease, "linear") if isinstance(ease, str) else ease_map.get(ease_key, "linear")
         for target in targets:
             normalized.append({
                 "time": at,
                 "property": target,
                 "value": value,
                 "interpolation": interpolation,
+                "nativeEase": item.get("ease") if "at" in item else None,
+                "destinationEase": "at" in item,
             })
     # Multiple legacy keyframes before a clip all collapse to local time zero.
     # Keep the last value for each property/time pair so the clip starts from the
@@ -149,7 +152,17 @@ def _preview_keyframes(
         key = (str(frame["property"]), round(float(frame["time"]), 6))
         deduplicated[key] = frame
     try:
-        return normalize_keyframes(list(deduplicated.values()))
+        result = normalize_keyframes(list(deduplicated.values()))
+        for frame in result:
+            original = deduplicated[(frame["property"], frame["time"])]
+            if original["destinationEase"]:
+                frame["destinationEase"] = True
+                curve = original["nativeEase"]
+                if isinstance(curve, (list, tuple)) and len(curve) == 4 and all(
+                    isinstance(v, (int, float)) and math.isfinite(v) for v in curve
+                ):
+                    frame["nativeEase"] = curve
+        return result
     except ValueError:
         return []
 
@@ -179,9 +192,9 @@ def _native_preview_html(
         canvas_height = max(1, min(8192, int(project_settings.get("height", 1080))))
     except (TypeError, ValueError):
         canvas_width, canvas_height = 1920, 1080
-    canvas_background = str(project_settings.get("background_color") or project_settings.get("background") or "#050608")
+    canvas_background = str(project_settings.get("background_color") or project_settings.get("background") or "#000000")
     if not re.fullmatch(r"#[0-9A-Fa-f]{6}", canvas_background):
-        canvas_background = "#050608"
+        canvas_background = "#000000"
     asset_by_id = {
         str(asset.get("asset_id")): asset
         for asset in document.get("assets", [])
@@ -202,6 +215,7 @@ def _native_preview_html(
         fallback_stack = []
     scenes = []
     missing = []
+    approximations = set()
     for clip in sorted(timeline.clips, key=lambda item: (item.start, tracks.get(item.track_id).order if item.track_id in tracks else 0)):
         asset_info = asset_by_id.get(clip.asset_id, {})
         properties = clip.properties if isinstance(clip.properties, dict) else {}
@@ -224,19 +238,44 @@ def _native_preview_html(
         native_clip = properties.get("concat_native_clip", {})
         if not isinstance(native_clip, dict):
             native_clip = {}
+        def native_value(name, default=None):
+            return native_clip.get(name, properties.get(name, default))
+
+        scale = native_value("scale", transform.get("scale", 1.0))
         base_properties = {
-            "offsetX": properties.get("offsetX", transform.get("x", native_clip.get("offsetX", 0.0))),
-            "offsetY": properties.get("offsetY", transform.get("y", native_clip.get("offsetY", 0.0))),
-            "rotation": properties.get("rotation", transform.get("rotation", native_clip.get("rotation", 0.0))),
-            "scale": properties.get("scale", transform.get("scale", native_clip.get("scale", 1.0))),
-            "scaleX": properties.get("scaleX", transform.get("scaleX", 1.0)),
-            "scaleY": properties.get("scaleY", transform.get("scaleY", 1.0)),
+            "offsetX": native_value("offsetX", transform.get("x", 0.0)),
+            "offsetY": native_value("offsetY", transform.get("y", 0.0)),
+            "rotation": native_value("rotation", transform.get("rotation", 0.0)),
+            "scale": scale,
+            "scaleX": scale if native_clip else properties.get("scaleX", transform.get("scaleX", scale)),
+            "scaleY": scale if native_clip else properties.get("scaleY", transform.get("scaleY", scale)),
+            "stretchX": native_value("stretchX", 1.0),
+            "stretchY": native_value("stretchY", 1.0),
         }
         base_properties = {
             key: value for key, value in base_properties.items()
             if isinstance(value, (str, int, float)) and not isinstance(value, bool)
         }
-        native_text = properties.get("text")
+        crop = native_value("crop")
+        if not isinstance(crop, dict):
+            crop = None
+        background = native_value("background")
+        if isinstance(background, dict) and background.get("kind") not in {"none", "color"}:
+            approximations.add("Canvas " + str(background.get("kind")))
+        for field, label in (
+            ("mask", "masks"), ("canvasViewportV1", "canvas viewport"),
+            ("speedCurve", "variable speed"), ("motion", "motion presets"),
+            ("shape", "shapes"), ("animationClock", "compound animation"),
+        ):
+            if native_value(field):
+                approximations.add(label)
+        if native_value("transition") or properties.get("transition"):
+            approximations.add("transitions")
+        if native_value("blend", "normal") != "normal":
+            approximations.add("blend modes")
+        if render_kind not in {"image", "video", "audio", "text"}:
+            approximations.add("generated layers / shapes")
+        native_text = native_value("text")
         text_style = dict(native_text) if isinstance(native_text, dict) else {}
         legacy_style = properties.get("style", {})
         if isinstance(legacy_style, dict):
@@ -269,16 +308,15 @@ def _native_preview_html(
         text_value = (text_style.get("content", "") if isinstance(native_text, dict) else native_text) or properties.get("content") or clip.label
         if not text_style:
             text_style = None
-        fit_mode = str(properties.get("fit_mode") or properties.get("fitMode") or "cover").lower()
-        if fit_mode == "stretch":
-            fit_mode = "fill"
-        if fit_mode not in {"cover", "contain", "fill", "none", "scale-down"}:
-            fit_mode = "cover"
+        # GPU sources are always aspect-fitted before placement.
+        fit_mode = "contain"
         try:
             blur_value = max(0.0, min(50.0, float(properties.get("blur", 0) or 0)))
         except (TypeError, ValueError):
             blur_value = 0.0
-        video_effects = properties.get("videoEffects", [])
+        video_effects = native_value("videoEffects", native_value("effects", [])) or []
+        if video_effects:
+            approximations.add("GPU effects (browser approximation)")
         if isinstance(video_effects, list):
             for effect in video_effects:
                 if not isinstance(effect, dict) or "blur" not in str(effect.get("id") or effect.get("name") or "").lower():
@@ -324,12 +362,17 @@ def _native_preview_html(
                 },
                 "textStyle": text_style,
                 "fitMode": fit_mode,
+                "crop": crop,
+                "flipH": bool(native_value("flipH", False)),
+                "flipV": bool(native_value("flipV", False)),
+                "blend": native_value("blend", "normal"),
+                "canvasBackground": background if isinstance(background, dict) else None,
                 "blur": blur_value,
                 "filter": str(properties.get("filter") or ""),
                 "backgroundColor": str(properties.get("background_color") or ""),
                 "transition": str(properties.get("transition") or ""),
                 "transitionDuration": properties.get("transition_duration", 0.35),
-                "videoEffects": properties.get("videoEffects", []),
+                "videoEffects": video_effects,
                 "role": str(properties.get("role") or ""),
                 "keyframes": keyframes,
             },
@@ -388,7 +431,8 @@ def _native_preview_html(
          "fps": float(timeline.fps), "scenes": scenes, "missing": missing,
          "canvas": {"width": canvas_width, "height": canvas_height, "background": canvas_background},
          "colorGradePending": color_grade_pending,
-         "unsupportedTransitions": unsupported_transitions},
+         "unsupportedTransitions": unsupported_transitions,
+         "approximations": sorted(approximations)},
         ensure_ascii=False, allow_nan=False,
     ).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
@@ -398,11 +442,11 @@ def _native_preview_html(
 <style>
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;background:#0c0f16;color:#e9eaf2;font:14px Segoe UI,Arial}
 body{display:flex;flex-direction:column}.stage-wrap{flex:1;min-height:0;display:grid;place-items:center;padding:16px}
-#stage{position:relative;width:min(100%,calc((100vh - 100px)*16/9));aspect-ratio:16/9;background:#050608;overflow:hidden;border:1px solid #30384a;border-radius:8px;container-type:size}
-.layer{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}.layer[hidden]{display:none}
+#stage{position:relative;width:min(100%,calc((100vh - 100px)*16/9));aspect-ratio:16/9;background:#050608;overflow:hidden;outline:1px solid #30384a;border-radius:8px;container-type:size}
+.layer{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}.layer[hidden]{display:none}.picture-window{position:absolute;inset:0;overflow:hidden}.picture-source{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}.picture-backing{position:absolute;inset:0}.picture-backing[hidden]{display:none}
 .layer-text{position:absolute;left:50%;top:50%;display:block;width:max-content;height:auto;text-align:center;padding:0;font-weight:700;white-space:pre-wrap;max-width:88%;transform:translate(-50%,-50%)}
 /*HYPERFAME_FONT_FACES*/
-#empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:#9ba4b8;padding:30px}
+#empty[hidden]{display:none}#empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:#9ba4b8;padding:30px}
 .controls{display:none}
 button{background:#282f40;color:#f4f5fa;border:1px solid #424c62;border-radius:7px;padding:8px 14px;cursor:pointer}
 button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-color:#8b72ff}
@@ -424,13 +468,27 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
  const canvas=data.canvas||{width:1920,height:1080,background:'#050608'};
  const canvasWidth=Math.max(1,Number(canvas.width)||1920),canvasHeight=Math.max(1,Number(canvas.height)||1080);
  stage.style.aspectRatio=canvasWidth+' / '+canvasHeight;
- stage.style.width='auto';
- stage.style.height='100%';
- stage.style.maxWidth='100%';
- stage.style.maxHeight='100%';
+ const wrap=stage.parentElement;
+ function resizeStage(){
+   const css=getComputedStyle(wrap);
+   const w=wrap.clientWidth-parseFloat(css.paddingLeft)-parseFloat(css.paddingRight);
+   const h=wrap.clientHeight-parseFloat(css.paddingTop)-parseFloat(css.paddingBottom);
+   if(w<=0||h<=0)return;
+   const scale=Math.min(w/canvasWidth,h/canvasHeight);
+   stage.style.width=(canvasWidth*scale)+'px';
+   stage.style.height=(canvasHeight*scale)+'px';
+ }
+ new ResizeObserver(resizeStage).observe(wrap);resizeStage();
  stage.style.background=String(canvas.background||'#050608');
  const fmt=n=>{n=Math.max(0,Math.floor(n||0));return String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0')};
  const safeNumber=(v,fallback=0)=>Number.isFinite(Number(v))?Number(v):fallback;
+ function cubicEase(p,curve){
+   const [x1,y1,x2,y2]=curve;
+   const axis=(t,a,b)=>3*(1-t)*(1-t)*t*a+3*(1-t)*t*t*b+t*t*t;
+   let lo=0,hi=1;
+   for(let i=0;i<24;i++){const mid=(lo+hi)/2;if(axis(mid,Math.max(0,Math.min(1,x1)),Math.max(0,Math.min(1,x2)))<p)lo=mid;else hi=mid;}
+   return axis((lo+hi)/2,y1,y2);
+ }
  function animatedValue(scene,propertyName,localTime,fallback){
    const frames=(scene.properties?.keyframes||[]).filter(k=>k.property===propertyName).sort((a,b)=>a.time-b.time);
    if(!frames.length)return fallback;
@@ -439,17 +497,35 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
    for(let i=0;i<frames.length-1;i++){
      const left=frames[i],right=frames[i+1];
      if(localTime>=left.time&&localTime<=right.time){
-       if(left.interpolation==='hold')return safeNumber(left.value,fallback);
+       if(localTime===right.time)return safeNumber(right.value,fallback);
+       const easing=right.destinationEase?right:left;
+       if(easing.interpolation==='hold')return safeNumber(left.value,fallback);
        const span=right.time-left.time;if(span<=0)return safeNumber(right.value,fallback);
        let p=(localTime-left.time)/span;
-       if(left.interpolation==='ease-in')p=p*p;
-       else if(left.interpolation==='ease-out')p=1-(1-p)*(1-p);
-       else if(left.interpolation==='ease-in-out')p=p*p*(3-2*p);
+       const curves={'ease-in':[.42,0,1,1],'ease-out':[0,0,.58,1],'ease-in-out':[.42,0,.58,1]};
+       if(easing.destinationEase){const curve=easing.nativeEase||curves[easing.interpolation];if(curve)p=cubicEase(p,curve);}
+       else if(easing.interpolation==='ease-in')p=p*p;
+       else if(easing.interpolation==='ease-out')p=1-(1-p)*(1-p);
+       else if(easing.interpolation==='ease-in-out')p=p*p*(3-2*p);
        const a=safeNumber(left.value,fallback),b=safeNumber(right.value,fallback);
        return a+(b-a)*p;
      }
    }
    return safeNumber(frames[frames.length-1].value,fallback);
+ }
+ function fitPicture(item){
+   const {scene,el,holder}=item,p=scene.properties||{};
+   if(!holder)return;
+   const w=el.naturalWidth||el.videoWidth,h=el.naturalHeight||el.videoHeight;
+   if(!w||!h)return;
+   const c=p.crop||{},fraction=v=>Math.max(0,Math.min(.9,safeNumber(v)));
+   const x0=Math.min(w-1,Math.round(w*fraction(c.left))),y0=Math.min(h-1,Math.round(h*fraction(c.top)));
+   const x1=Math.min(w,Math.max(x0+1,Math.round(w*(1-fraction(c.right))))),y1=Math.min(h,Math.max(y0+1,Math.round(h*(1-fraction(c.bottom)))));
+   const cw=x1-x0,ch=y1-y0,k=Math.min(canvasWidth/cw,canvasHeight/ch);
+   const fw=Math.max(1,Math.round(cw*k)),fh=Math.max(1,Math.round(ch*k));
+   const left=Math.floor((canvasWidth-fw)/2),top=Math.floor((canvasHeight-fh)/2);
+   Object.assign(holder.style,{inset:'auto',left:((p.flipH?canvasWidth-fw-left:left)/canvasWidth*100)+'%',top:((p.flipV?canvasHeight-fh-top:top)/canvasHeight*100)+'%',width:(fw/canvasWidth*100)+'%',height:(fh/canvasHeight*100)+'%',transform:'scale('+(p.flipH?-1:1)+','+(p.flipV?-1:1)+')'});
+   Object.assign(el.style,{inset:'auto',left:(-x0/cw*100)+'%',top:(-y0/ch*100)+'%',width:(w/cw*100)+'%',height:(h/ch*100)+'%',objectFit:'fill'});
  }
  function makeScene(scene){
    let el;
@@ -470,13 +546,20 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
        });
      }else{el.textContent=scene.text||scene.label||'';}
    }
-   if(scene.kind!=='audio')el.classList.add('layer');
-   el.hidden=true;
+   const picture=scene.kind==='image'||scene.kind==='video';
+   const surface=picture?document.createElement('div'):el;
+   let holder=null,backing=null;
+   if(picture){
+     surface.className='layer';holder=document.createElement('div');holder.className='picture-window';
+     el.className='picture-source';holder.appendChild(el);surface.appendChild(holder);
+   }else if(scene.kind!=='audio')el.classList.add('layer');
+   surface.hidden=true;
+   if(picture)el.hidden=false;
    if(scene.kind==='audio')el.style.display='none';
    const p=scene.properties||{};
    const style=p.textStyle||{};
    const x=safeNumber(p.offsetX),y=safeNumber(p.offsetY),scale=safeNumber(p.scale,1),rotation=safeNumber(p.rotation);
-   el.style.zIndex=String(scene.order||0);
+   surface.style.zIndex=String(scene.order||0);
    if(scene.kind!=='audio'){
      const clipOpacity=Math.max(0,Math.min(1,safeNumber(scene.opacity,1)));
      el.style.opacity=String(clipOpacity);
@@ -490,7 +573,7 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
        el.style.fontFamily=stack.map(name=>'"'+name+'"').join(', ')+', sans-serif';
        el.style.direction='auto';el.style.unicodeBidi='plaintext';
        el.style.fontSize=style.fontSizePx
-         ?Math.max(8,Math.min(300,safeNumber(style.fontSizePx,48)))+'px'
+         ?(Math.max(8,Math.min(300,safeNumber(style.fontSizePx,48)))/canvasHeight*100)+'cqh'
          :Math.max(.5,Math.min(100,safeNumber(style.fontSize,.05)*100))+'cqh';
        el.style.fontWeight=String(Math.max(100,Math.min(900,safeNumber(style.fontWeight,600))));
        el.style.fontStyle=style.italic?'italic':'normal';
@@ -524,18 +607,28 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
        if(p.textAlign)el.style.textAlign=['left','center','right'].includes(p.textAlign)?p.textAlign:'center';
      }
      if(scene.kind==='image'||scene.kind==='video'){
-       const fit=String(p.fitMode||'cover');
-       el.style.objectFit=['cover','contain','fill','none','scale-down'].includes(fit)?fit:'cover';
+       el.style.objectFit='contain';
+       const bg=p.canvasBackground;
+       if(bg?.kind==='color'&&/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(bg.color||'')){
+         backing=document.createElement('div');backing.className='picture-backing';backing.hidden=true;
+         backing.style.backgroundColor=bg.color.slice(0,7);backing.style.zIndex=String(scene.order||0);stage.appendChild(backing);
+       }
+       if(['multiply','screen','overlay','darken','lighten','difference','exclusion','hard-light','soft-light','color-dodge','color-burn'].includes(p.blend))surface.style.mixBlendMode=p.blend;
        const blur=Math.max(0,Math.min(50,safeNumber(p.blur,0)));
        const filter=String(p.filter||'').trim();
        const safeFilter=/^[a-zA-Z0-9.%(),\s-]+$/.test(filter)?filter:'';
-       el.style.filter=[blur>0?'blur('+blur+'px)':'',safeFilter].filter(Boolean).join(' ');
+       el.style.filter=[blur>0?'blur('+(blur/canvasHeight*100)+'cqh)':'',safeFilter].filter(Boolean).join(' ');
        if(p.backgroundColor&&/^#[0-9a-fA-F]{6}$/.test(p.backgroundColor))el.style.backgroundColor=p.backgroundColor;
      }
-     stage.appendChild(el);
+     stage.appendChild(surface);
    }
    if(scene.kind==='audio')document.body.appendChild(el);
-   const item={scene,el,playPending:false,playFailed:false};
+   const item={scene,el,surface,holder,backing,playPending:false,playFailed:false};
+   if(picture){
+     const loaded=()=>{fitPicture(item);clearMediaError(scene);update(current);};
+     el.addEventListener(scene.kind==='image'?'load':'loadedmetadata',loaded);
+     if(scene.kind==='image'){el.addEventListener('error',()=>reportMediaError(scene,'failed to load image.'));fitPicture(item);}
+   }
    if(scene.kind==='audio'||scene.kind==='video'){
      el.addEventListener('error',()=>reportMediaError(scene,'failed to load the media file. Check that the source exists and uses a supported format.'));
      el.addEventListener('loadedmetadata',()=>clearMediaError(scene));
@@ -552,6 +645,7 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
  const notices=[];
  if(data.missing&&data.missing.length)notices.push('Missing media: '+data.missing.join(', '));
  if(data.colorGradePending)notices.push('Some Adjust/LUT colour effects are not reproduced by the native preview; use the HyperFrames/GPU render for final effect parity.');
+ if(data.approximations&&data.approximations.length)notices.push('Render-only / approximate: '+data.approximations.join(', '));
  if(data.unsupportedTransitions&&data.unsupportedTransitions.length)notices.push('Preview does not yet reproduce these transitions: '+data.unsupportedTransitions.join(', '));
  const statusElement=document.getElementById('status');
  function refreshStatus(){
@@ -587,11 +681,13 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
  refreshStatus();
  let selectedClip=null;
  function update(t){
-   current=Math.max(0,Math.min(duration,t));seek.value=rangeDuration?String(Math.round((current-rangeStart)/rangeDuration*1000)):'0';
+   current=Math.max(rangeStart,Math.min(rangeEnd,t));
+   const frameTime=current===rangeEnd&&rangeDuration>0?Math.max(rangeStart,rangeEnd-1/Math.max(1,data.fps||30)):current;
+   seek.value=rangeDuration?String(Math.round((current-rangeStart)/rangeDuration*1000)):'0';
    clock.textContent=fmt(current)+' / '+fmt(duration);
    const activeVisual=media.filter(item=>{
      const s=item.scene;
-     return (s.kind==='video'||s.kind==='image')&&s.visible&&current>=s.start&&current<s.start+s.duration;
+     return (s.kind==='video'||s.kind==='image')&&s.visible&&frameTime>=s.start&&frameTime<s.start+s.duration;
    }).sort((a,b)=>(a.scene.order-b.scene.order)||(a.scene.start-b.scene.start));
    const selected=activeVisual.length?activeVisual[activeVisual.length-1].scene:null;
    selectedClip=selected?{
@@ -600,12 +696,12 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
      assetName:selected.asset_name||selected.label||'Media', kind:selected.kind
    }:null;
    for(const item of media){
-     const s=item.scene,e=item.el,active=s.visible&&current>=s.start&&current<s.start+s.duration;
-     const localTime=Math.max(0,current-s.start);
+     const s=item.scene,e=item.el,surface=item.surface,active=s.visible&&frameTime>=s.start&&frameTime<s.start+s.duration;
+     const localTime=Math.max(0,frameTime-s.start);
      if(s.kind==='audio'){
        if(active){
-         const target=s.source_in+(current-s.start)*s.rate;
-         if(e.readyState>=1&&Math.abs((e.currentTime||0)-target)>.35)e.currentTime=target;
+         const target=s.source_in+localTime*s.rate;
+         if(e.readyState>=1&&Math.abs((e.currentTime||0)-target)>(playing ? .35 : .001))e.currentTime=target;
          e.playbackRate=Math.max(.1,Math.min(8,safeNumber(s.rate,1)));
          e.muted=!!s.muted;
          e.volume=Math.max(0,Math.min(1,animatedValue(s,'volume',localTime,s.volume)));
@@ -614,12 +710,13 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
        }else if(!e.paused)e.pause();
        continue;
      }
-     e.hidden=!active;
+     surface.hidden=!active;
+     if(item.backing)item.backing.hidden=!active;
      const p=s.properties||{};
      const x=animatedValue(s,'position_x',localTime,safeNumber(p.offsetX));
      const y=animatedValue(s,'position_y',localTime,safeNumber(p.offsetY));
-     const sx=animatedValue(s,'scale_x',localTime,safeNumber(p.scaleX,safeNumber(p.scale,1)));
-     const sy=animatedValue(s,'scale_y',localTime,safeNumber(p.scaleY,safeNumber(p.scale,1)));
+     const sx=animatedValue(s,'scale_x',localTime,safeNumber(p.scaleX,safeNumber(p.scale,1)))*safeNumber(p.stretchX,1);
+     const sy=animatedValue(s,'scale_y',localTime,safeNumber(p.scaleY,safeNumber(p.scale,1)))*safeNumber(p.stretchY,1);
      const rotation=animatedValue(s,'rotation',localTime,safeNumber(p.rotation));
      const opacity=animatedValue(s,'opacity',localTime,s.opacity);
      if(s.kind==='text'&&p.textStyle){
@@ -644,7 +741,7 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
          }
        }
      }else{
-       e.style.transform='translate('+x*100+'%,'+y*100+'%) scale('+Math.max(.05,Math.min(8,sx))+','+Math.max(.05,Math.min(8,sy))+') rotate('+rotation+'deg)';
+       surface.style.transform='translate('+x*100+'%,'+y*100+'%) rotate('+rotation+'deg) scale('+sx+','+sy+')';
      }
      let renderedOpacity=Math.max(0,Math.min(1,opacity));
      const transition=String(p.transition||'').toLowerCase();
@@ -654,14 +751,15 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
        const fadeOut=Math.max(0,Math.min(1,(s.start+s.duration-current)/transitionDuration));
        renderedOpacity*=Math.min(fadeIn,fadeOut);
      }
-     e.style.opacity=String(renderedOpacity);
+     if(s.kind==='text'&&p.textStyle)renderedOpacity*=Math.max(0,Math.min(1,safeNumber(p.textStyle.opacity,1)));
+     surface.style.opacity=String(renderedOpacity);
      if(s.kind==='video'){
        e.playbackRate=Math.max(.1,Math.min(8,safeNumber(s.rate,1)));
        e.muted=!!s.muted;
        e.volume=Math.max(0,Math.min(1,animatedValue(s,'volume',localTime,s.volume)));
        if(active){
-         const target=s.source_in+(current-s.start)*s.rate;
-         if(e.readyState>=1&&Math.abs((e.currentTime||0)-target)>.2)e.currentTime=target;
+         const target=s.source_in+localTime*s.rate;
+         if(e.readyState>=1&&Math.abs((e.currentTime||0)-target)>(playing ? .2 : .001))e.currentTime=target;
          if(playing)requestMediaPlay(item);
          else if(!e.paused)e.pause();
        }else if(!e.paused)e.pause();
