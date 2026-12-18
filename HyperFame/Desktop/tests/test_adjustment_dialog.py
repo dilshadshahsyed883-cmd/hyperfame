@@ -77,6 +77,26 @@ class AdjustmentDialogTests(unittest.TestCase):
         finally:
             dialog.close()
 
+    def test_canvas_presets_use_shared_scale_and_y(self):
+        app = QApplication.instance() or QApplication([])
+        from hyperfame.ui.adjustments import AdjustmentDialog
+        dialog = AdjustmentDialog("Canvas Presets", [], {})
+        dialog.show()
+        app.processEvents()
+        try:
+            self.assertTrue(all(not fields for _, _, fields in dialog.rows))
+            self.assertFalse(dialog.canvas_panel.isVisible())
+            dialog.rows[0][1].setChecked(True)
+            dialog.rows[1][1].setChecked(True)
+            app.processEvents()
+            self.assertTrue(dialog.canvas_panel.isVisible())
+            dialog.canvas_controls["pictureSize"][0].setValue(80)
+            dialog.canvas_controls["positionY"][0].setValue(10)
+            self.assertEqual(dialog.selections(), [(7, {"pictureSize": 80., "positionY": .1}),
+                                                  (8, {"pictureSize": 80., "positionY": .1})])
+        finally:
+            dialog.close()
+
 
 if __name__ == "__main__":
     unittest.main()

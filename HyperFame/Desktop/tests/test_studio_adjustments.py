@@ -182,6 +182,26 @@ class StudioAdjustmentTests(unittest.TestCase):
                     self.assertEqual(len(keys), len({(k["property"], k["at"]) for k in keys}))
                     self.assertTrue(all(0 <= k["at"] < 1 and isfinite(k["value"]) for k in keys))
 
+    def test_canvas_shared_scale_and_vertical_position_all_presets(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            project = self.sample(root)
+            for row in catalogue("Canvas Presets"):
+                with self.subTest(preset=row["id"]):
+                    measurements = []
+                    for size, y in [(60, -.1), (60, .1), (80, .1)]:
+                        apply_adjustments(root, project, "Canvas Presets",
+                                          [(row["id"], {"pictureSize": size, "positionY": y})], True, False)
+                        _, project = load_project(root)
+                        manifest = build_concat_manifest(root, project)
+                        source = next(c for c in manifest["clips"] if c["id"] == "source")
+                        viewport = source["canvasViewportV1"]
+                        self.assertGreaterEqual(viewport["y"]+.5-viewport["height"]/2, -1e-8)
+                        self.assertLessEqual(viewport["y"]+.5+viewport["height"]/2, 1+1e-8)
+                        measurements.append(viewport)
+                    self.assertGreater(measurements[1]["y"], measurements[0]["y"])
+                    self.assertGreater(measurements[2]["scale"], measurements[1]["scale"])
+
     def test_all_ported_canvas_presets_replace_and_remove_companions(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

@@ -75,14 +75,32 @@ def remove_owned(timeline, clip):
     clip.properties.pop("canvas",None)
 
 
+def canvas_settings(settings, default_size=120.):
+    """Shared percentage scale and relative vertical frame displacement."""
+    if set(settings)-{"pictureSize", "positionY"}:
+        raise ValueError("Unsupported Canvas setting")
+    percent=settings.get("pictureSize",default_size)
+    position=settings.get("positionY",0.)
+    if isinstance(percent,bool) or not isinstance(percent,(float,int)) or not isfinite(percent) or not 40<=percent<=130:
+        raise ValueError("Picture size must be 40–130%.")
+    if isinstance(position,bool) or not isinstance(position,(float,int)) or not isfinite(position) or not -.5<=position<=.5:
+        raise ValueError("Y position must be -50–50%.")
+    return percent, position
+
+
+def shifted_center_y(center, height, position, margin=0., bottom_extra=0.):
+    """Move the whole picture frame within the usable canvas, not its source crop."""
+    low=height/2+margin
+    high=1-height/2-margin-bottom_extra
+    if high<low:
+        return center
+    return min(high,max(low,center+position))
+
+
 def apply_canvas(project,timeline,clip,number,settings):
     if is_companion(clip):
         raise ValueError("Canvas companion clips are protected.")
-    if set(settings)-{"pictureSize"}:
-        raise ValueError("Unsupported Canvas setting")
-    percent=settings.get("pictureSize",120.)
-    if isinstance(percent,bool) or not isinstance(percent,(float,int)) or not isfinite(percent) or not 40<=percent<=130:
-        raise ValueError("Picture size must be 40–130%.")
+    percent, position=canvas_settings(settings)
     name,(x,y,w,h),bg,color,border,bw,radius,shadow,offset,mat,rotation=CANVAS[number]
     native=clip.properties.setdefault("concat_native_clip",{})
     remove_owned(timeline,clip)
@@ -104,6 +122,7 @@ def apply_canvas(project,timeline,clip,number,settings):
     fit=min(cw/sw,ch/sh)
     scale=min(w*cw/(sw*fit),h*ch/(sh*fit))
     w,h=sw*fit*scale/cw,sh*fit*scale/ch
+    cy=shifted_center_y(cy,h,position,extent,mat)
     x,y=cx-w/2,cy-h/2
     if x<bw*ch/cw-1e-8 or y<bw-1e-8 or x+w+bw*ch/cw>1+1e-8 or y+h+bw>1+1e-8:
         raise ValueError("Canvas border exceeds frame.")

@@ -12,7 +12,7 @@ from hyperfame.ui.adjustment_numbers import number_display
 
 from hyperfame.modules.headless_production.adjustments import (
     FEATURES, apply_adjustments, catalogue, ANIMATION_FILTERS, animation_category,
-    animation_shared_controls, animation_settings,
+    animation_shared_controls, animation_settings, canvas_shared_controls,
 )
 
 
@@ -33,11 +33,14 @@ class AdjustmentDialog(QDialog):
             hint = "Select Adjust to enable all controls. Uncheck any parameter you want to leave unchanged."
         elif feature == "Typography":
             hint = "Select Existing titles and captions to enable all typography controls."
+        elif feature == "Canvas Presets":
+            hint = "Select layouts. Shared Scale and Y Position apply to every selected preset."
         elif feature == "Canvas Effects":
             hint = "Background fills the empty canvas around the original picture. Overlay and Canvas Preset clips are skipped."
         layout.addWidget(QLabel(hint, wordWrap=True))
         self.feature = feature
         self.animation_controls = {}
+        self.canvas_controls = {}
         self.animation_filter = None
         if feature == "Animations":
             self.animation_filter = QComboBox()
@@ -58,7 +61,7 @@ class AdjustmentDialog(QDialog):
                 # The dialog already identifies the single Transform group.
                 # No redundant parent checkbox should hide the controls.
                 group.hide()
-            if feature in ("Transitions", "Animations"):
+            if feature in ("Transitions", "Animations", "Canvas Presets"):
                 # These features use a single shared parameter panel.
                 self.rows.append((row["id"], group, {}))
                 continue
@@ -138,6 +141,8 @@ class AdjustmentDialog(QDialog):
             for _, group, _ in self.rows:
                 group.toggled.connect(self.filter_animations)
             self.filter_animations()
+        if feature == "Canvas Presets":
+            self.build_canvas_controls(layout, previous)
         self.duration = QDoubleSpinBox()
         self.duration.setDecimals(1)
         self.duration.setRange(.1, 10)
@@ -169,6 +174,29 @@ class AdjustmentDialog(QDialog):
         buttons.rejected.connect(self.reject)
         buttons.button(QDialogButtonBox.StandardButton.Reset).clicked.connect(self.reset)
         layout.addWidget(buttons)
+
+    def build_canvas_controls(self, layout, previous):
+        self.canvas_panel = QWidget()
+        form = QFormLayout(self.canvas_panel)
+        form.setContentsMargins(0, 0, 0, 0)
+        existing = dict(previous[0][1]) if previous else {}
+        for spec in canvas_shared_controls():
+            initial = existing.get(spec["key"], spec["default"])
+            display = number_display(spec, "Canvas Presets", initial)
+            spin = QDoubleSpinBox()
+            spin.setDecimals(display.decimals)
+            spin.setRange(display.minimum, display.maximum)
+            spin.setSingleStep(display.step)
+            spin.setSuffix(" " + display.suffix if display.suffix else "")
+            spin.setValue(display.display(initial))
+            form.addRow(spec["label"], spin)
+            self.canvas_controls[spec["key"]] = (spin, display, initial)
+        layout.addWidget(self.canvas_panel)
+        def update_panel(*_):
+            self.canvas_panel.setVisible(any(group.isChecked() for _, group, _ in self.rows))
+        for _, group, _ in self.rows:
+            group.toggled.connect(update_panel)
+        update_panel()
 
     def build_animation_controls(self, layout, previous):
         self.animation_panel = QWidget()
@@ -245,6 +273,9 @@ class AdjustmentDialog(QDialog):
         return display.native(field.value())
 
     def selections(self):
+        if self.feature == "Canvas Presets":
+            shared = {key: self.control_value(*control) for key, control in self.canvas_controls.items()}
+            return [(ident, dict(shared)) for ident, group, _ in self.rows if group.isChecked()]
         if self.feature == "Animations":
             shared = {key: self.control_value(*control)
                       for key, control in self.animation_controls.items()}

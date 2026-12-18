@@ -62,6 +62,11 @@ def animation_settings(preset, shared):
     return {key: value for key, value in shared.items() if key in keys}
 
 
+def canvas_shared_controls():
+    return [param("pictureSize", "Scale", 40, 130, 120, 10),
+            param("positionY", "Position Y (offset)", -.5, .5, 0, .1)]
+
+
 def catalogue(feature):
     """Only expose presets backed by the pinned GPU contract and native editor."""
     service = HeadlessProductionService()
@@ -109,9 +114,9 @@ def catalogue(feature):
             param("y", "Vertical", -1, 1, 0), param("rotation", "Rotation", -180, 180, 0),
             param("opacity", "Opacity", 0, 1, 1)])]
     if feature == "Canvas Presets":
-        return [dict(id=7, name="Cinema Frame", params=[]),
-                dict(id=8, name="Editorial Panel", params=[])] + [
-                    dict(id=i, name=config[0], params=[param("pictureSize", "Picture size (%)", 40, 130, 120, 1)])
+        return [dict(id=7, name="Cinema Frame", params=canvas_shared_controls()),
+                dict(id=8, name="Editorial Panel", params=canvas_shared_controls())] + [
+                    dict(id=i, name=config[0], params=canvas_shared_controls())
                     for i, config in CANVAS.items()]
     if feature == "Typography":
         return [dict(id="style", name="Existing titles and captions", params=[

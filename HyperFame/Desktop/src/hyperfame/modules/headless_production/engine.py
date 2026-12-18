@@ -1639,7 +1639,7 @@ class HeadlessProductionService:
                 for clip_id in ids:
                     clip = find_clip(timeline, clip_id)
                     native = self._native_clip(clip)
-                    from .canvas_presets import CANVAS, apply_canvas, remove_owned
+                    from .canvas_presets import CANVAS, apply_canvas, remove_owned, canvas_settings, shifted_center_y
                     if preset in CANVAS:
                         try:
                             apply_canvas(project, timeline, clip, preset, settings)
@@ -1647,9 +1647,10 @@ class HeadlessProductionService:
                             raise HeadlessProductionError(str(exc)) from exc
                         changed.append(clip_id)
                         continue
-                    if preset not in {7, 8} or settings:
-                        raise HeadlessProductionError("Unsupported Canvas preset or settings.")
+                    if preset not in {7, 8}:
+                        raise HeadlessProductionError("Unsupported Canvas preset.")
                     try:
+                        percent, position = canvas_settings(settings, default_size=100.)
                         remove_owned(timeline, clip)
                     except ValueError as exc:
                         raise HeadlessProductionError(str(exc)) from exc
@@ -1668,6 +1669,11 @@ class HeadlessProductionService:
                             raise HeadlessProductionError("Probe media dimensions before applying Canvas presets.")
                         fit = min(cw / sw, ch / sh)
                         scale = min(w * cw / (sw * fit), h * ch / (sh * fit))
+                        cx, cy = x + w / 2, y + h / 2
+                        scale = min(scale * percent / 100,
+                                    2 * min(cx, 1-cx) * cw / (sw*fit),
+                                    2 * min(cy, 1-cy) * ch / (sh*fit))
+                        cy = shifted_center_y(cy, sh * fit * scale / ch, position)
                         keys = ("canvasViewportV1", "background", "canvasRole", "background_color", "mask")
                         clip.properties.setdefault("headless_canvas_original", {
                             "native": {k: deepcopy(native[k]) for k in keys if k in native},
@@ -1675,7 +1681,7 @@ class HeadlessProductionService:
                         })
                         native["canvasViewportV1"] = {
                             "version": 1, "scale": scale,
-                            "x": x + w / 2 - .5, "y": y + h / 2 - .5,
+                            "x": cx - .5, "y": cy - .5,
                             "width": sw * fit * scale / cw, "height": sh * fit * scale / ch, "rotation": 0, "radius": 0,
                         }
                         native["background"] = {"kind": "color", "color": color}
