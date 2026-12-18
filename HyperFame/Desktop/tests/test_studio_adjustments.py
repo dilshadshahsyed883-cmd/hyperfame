@@ -22,6 +22,51 @@ class StudioAdjustmentTests(unittest.TestCase):
         for feature in FEATURES:
             self.assertTrue(catalogue(feature), feature)
 
+    def test_supporting_media_targets_are_disjoint_for_every_visual_feature(self):
+        tracks = [TimelineTrack("Visuals", track_id="v"),
+                  TimelineTrack("Titles", kind="text", track_id="t"),
+                  TimelineTrack("Locked", track_id="locked", locked=True),
+                  TimelineTrack("Hidden", track_id="hidden", visible=False)]
+        specs = [
+            ("image", "image", "shot.png", {}),
+            ("video", "video", "ordinary.mp4", {}),
+            ("filename", "video", r"clips\s12c3.MP4", {}),
+            ("role", "video", "interview.mp4", {"role": "supporting"}),
+            ("still", "image", "photo.png", {"role": "supporting"}),
+            ("near", "video", "S1C2_extra.mp4", {}),
+            ("source", "video", "renamed.mp4", {"source_filename": "S3C7.mp4"}),
+        ]
+        clips, assets = [], []
+        for index, (ident, kind, path, props) in enumerate(specs):
+            assets.append(dict(asset_id=ident, path=path, media_type=kind))
+            clips.append(TimelineClip(ident, "v", index*2, 2, kind=kind,
+                                      clip_id=ident, properties=props))
+            clips.append(TimelineClip("title", "t", index*2, 2, kind="text",
+                                      clip_id="title-"+ident))
+        for track in ("locked", "hidden"):
+            clips.append(TimelineClip("filename", track, 0, 2, clip_id=track))
+        project = dict(assets=assets, timeline=TimelineDocument(tracks=tracks, clips=clips).to_dict())
+        for feature in FEATURES:
+            if feature == "Audio Adjustments":
+                continue
+            row = catalogue(feature)[0]
+            settings = {p["key"]: p["default"] for p in row["params"]}
+            for images, videos, supporting, expected in [
+                (True, False, False, {"image"}),
+                (False, True, False, {"video", "near"}),
+                (False, False, True, {"filename", "role", "still", "source"}),
+                (True, True, True, {spec[0] for spec in specs}),
+            ]:
+                with self.subTest(feature=feature, images=images, videos=videos, supporting=supporting):
+                    ops = build_operations(project, feature, [(row["id"], settings)],
+                                           images, videos, supporting=supporting)
+                    if feature == "Typography":
+                        self.assertEqual({op["clipId"] for op in ops}, {"title-"+ident for ident in expected})
+                    else:
+                        self.assertEqual({ident for op in ops for ident in op["clipIds"]}, expected)
+        with self.assertRaises(HeadlessProductionError):
+            build_operations(project, "Transform", [("transform", {"opacity": .5})], False, False)
+
     def test_native_edits_survive_gpu_manifest(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

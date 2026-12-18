@@ -10,7 +10,7 @@ from .physics_motion import PHYSICS
 from .path_motion import PATHS
 from .canvas_presets import CANVAS, is_companion, background_targets
 from .engine import HeadlessProductionError, HeadlessProductionService, project_revision
-from .audio_adjustments import validate_settings
+from .audio_adjustments import is_supporting_clip, validate_settings
 
 DATA = Path(__file__).with_name("data")
 CAPABILITIES = json.loads((DATA / "gpu_ui_capabilities.json").read_text(encoding="utf-8"))
@@ -133,27 +133,35 @@ def catalogue(feature):
     raise HeadlessProductionError("Unknown adjustment feature.")
 
 
-def build_operations(project, feature, selections, images, videos, *, duration=.5, intensity=1):
+def build_operations(project, feature, selections, images, videos, *, supporting=False, duration=.5, intensity=1):
     if feature == "Audio Adjustments":
         if len(selections) != 1 or selections[0][0] != "audio":
             raise HeadlessProductionError("Configure audio controls first.")
         return [dict(action="studio_audio_adjustment", settings=validate_settings(selections[0][1]))]
-    if not images and not videos:
-        raise HeadlessProductionError("Select Images or Videos.")
+    if not (images or videos or supporting):
+        raise HeadlessProductionError("Select Images, Videos or Supporting Clips.")
     choices = {row["id"]: row for row in catalogue(feature)}
     if not selections or any(key not in choices for key, _ in selections):
         raise HeadlessProductionError("Select a supported preset or control.")
     if feature in ("Transform", "Canvas", "Visual Adjustments", "Typography") and not any(settings for _, settings in selections):
         raise HeadlessProductionError("Check at least one parameter to change.")
-    kinds = ({"image"} if images else set()) | ({"video"} if videos else set())
     timeline = TimelineDocument.from_dict(project["timeline"])
     tracks = {t.track_id: t for t in timeline.tracks}
-    visual = sorted((c for c in timeline.clips if c.kind in kinds and not is_companion(c) and
+    assets = {str(asset.get("asset_id", asset.get("id"))): asset for asset in project.get("assets", [])}
+
+    def selected(clip):
+        if clip.kind not in {"image", "video"} or is_companion(clip):
+            return False
+        if is_supporting_clip(clip, assets.get(clip.asset_id, {})):
+            return supporting
+        return images if clip.kind == "image" else videos
+
+    visual = sorted((c for c in timeline.clips if selected(c) and
                      not getattr(tracks[c.track_id], "locked", False) and
                      getattr(tracks[c.track_id], "visible", True)),
                     key=lambda c: (c.start, c.track_id, c.clip_id))
     if not visual:
-        raise HeadlessProductionError("No matching image/video clips.")
+        raise HeadlessProductionError("No matching clips in the selected media categories.")
     ids = [c.clip_id for c in visual]
     if feature == "Canvas Effects":
         eligible = background_targets(timeline)

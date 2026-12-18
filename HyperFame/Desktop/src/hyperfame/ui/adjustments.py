@@ -353,27 +353,32 @@ class AdjustmentsPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
         grid = QGridLayout()
-        grid.setColumnStretch(3, 1)
-        for i, label in enumerate(("Feature", "Images", "Videos", "Controls", "")):
+        grid.setColumnStretch(4, 1)
+        for i, label in enumerate(("Feature", "Images", "Videos", "Supporting Clips", "Controls", "")):
             grid.addWidget(QLabel(label), 0, i)
         for i, feature in enumerate(FEATURES, 1):
             feature_button = QPushButton(feature)
-            images, videos = QCheckBox(), QCheckBox()
+            images, videos, supporting = QCheckBox(), QCheckBox(), QCheckBox()
+            for checkbox, category in ((images, "Images"), (videos, "Videos"), (supporting, "Supporting Clips")):
+                checkbox.setAccessibleName(f"{feature}: {category}")
+            supporting.setChecked(True)
             images.setChecked(True)
             videos.setChecked(True)
             if feature == "Audio Adjustments":
                 images.hide()
                 videos.hide()
+                supporting.hide()
             summary = QLabel("Configure audio volumes and music ducking" if feature == "Audio Adjustments"
                              else "Select presets or controls")
             apply = QPushButton("Apply All")
-            self.rows[feature] = dict(button=feature_button, images=images, videos=videos,
+            self.rows[feature] = dict(button=feature_button, images=images, videos=videos, supporting=supporting,
                                      summary=summary, apply=apply, selections=[], options={})
-            for column, widget in enumerate((feature_button, images, videos, summary, apply)):
+            for column, widget in enumerate((feature_button, images, videos, supporting, summary, apply)):
                 grid.addWidget(widget, i, column)
             feature_button.clicked.connect(lambda _, f=feature: self.configure(f))
             images.toggled.connect(lambda _, f=feature: self.update_row(f))
             videos.toggled.connect(lambda _, f=feature: self.update_row(f))
+            supporting.toggled.connect(lambda _, f=feature: self.update_row(f))
             apply.clicked.connect(lambda _, f=feature: self.apply(f))
         # Track-level control, independent of the HyperFrames composition engine.
         hyperframe_row = len(FEATURES) + 1
@@ -384,8 +389,8 @@ class AdjustmentsPanel(QWidget):
         self.hyperframe_summary = QLabel()
         self.hyperframe_summary.setObjectName("Muted")
         grid.addWidget(hyperframe_title, hyperframe_row, 0)
-        grid.addWidget(self.hyperframe_enabled, hyperframe_row, 3, Qt.AlignmentFlag.AlignLeft)
-        grid.addWidget(self.hyperframe_summary, hyperframe_row, 4)
+        grid.addWidget(self.hyperframe_enabled, hyperframe_row, 4, Qt.AlignmentFlag.AlignLeft)
+        grid.addWidget(self.hyperframe_summary, hyperframe_row, 5)
         self.hyperframe_enabled.toggled.connect(self.toggle_hyperframe_tracks)
         layout.addLayout(grid)
         self.status = QLabel("Open a project to apply adjustments.")
@@ -422,7 +427,8 @@ class AdjustmentsPanel(QWidget):
         row = self.rows[feature]
         row["button"].setEnabled(self.context.is_open)
         row["apply"].setEnabled(self.context.is_open and bool(row["selections"]) and
-                                (feature == "Audio Adjustments" or row["images"].isChecked() or row["videos"].isChecked()))
+                                (feature == "Audio Adjustments" or row["images"].isChecked() or row["videos"].isChecked()
+                                 or row["supporting"].isChecked()))
 
     def update_rows(self):
         for feature in FEATURES:
@@ -468,7 +474,8 @@ class AdjustmentsPanel(QWidget):
         try:
             result = apply_adjustments(self.context.root, self.context.document, feature,
                                        row["selections"], row["images"].isChecked(),
-                                       row["videos"].isChecked(), **row["options"])
+                                       row["videos"].isChecked(), supporting=row["supporting"].isChecked(),
+                                       **row["options"])
             # Reload the committed document without clearing row configuration.
             from hyperfame.core.project import load_project
             _, saved = load_project(self.context.root)

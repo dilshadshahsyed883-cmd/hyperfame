@@ -15,13 +15,21 @@ def _basename(value):
     return str(value or "").replace("\\", "/").rsplit("/", 1)[-1]
 
 
+def is_supporting_clip(clip, asset):
+    """Shared supporting-media classification for Studio visual and audio targeting."""
+    if clip.kind not in {"image", "video"} or is_companion(clip):
+        return False
+    role = str(clip.properties.get("role", "")).casefold()
+    return role == "supporting" or (clip.kind == "video" and any(
+        _SUPPORTING.fullmatch(_basename(name)) for name in
+        (asset.get("filename"), asset.get("path"), asset.get("relative_path"),
+         clip.properties.get("source_filename"))))
+
+
 def _role(clip, track, asset):
     role = str(clip.properties.get("role", "")).casefold()
-    if clip.kind == "video" and not is_companion(clip):
-        if role == "supporting" or any(_SUPPORTING.fullmatch(_basename(name)) for name in
-                (asset.get("filename"), asset.get("path"), asset.get("relative_path"),
-                 clip.properties.get("source_filename"))):
-            return "supporting"
+    if clip.kind == "video" and is_supporting_clip(clip, asset):
+        return "supporting"
     if clip.kind == "audio":
         if role in {"narration", "intro_narration"}:
             return "narration"
