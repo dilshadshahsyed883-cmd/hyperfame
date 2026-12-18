@@ -110,16 +110,44 @@ class StudioWorkspace(QWidget):
                 "Open in Scene Builder", self._open_in_scene_builder,
             ),
         }
-        for index, (name, controls) in enumerate(self.export_rows.items()):
+
+        # Give Local Render a compact, dedicated header. Keep the help action
+        # aligned to the far right and place the actual render controls below.
+        local_header = QWidget(rows)
+        local_header_layout = QHBoxLayout(local_header)
+        local_header_layout.setContentsMargins(0, 0, 0, 0)
+        local_header_layout.setSpacing(8)
+        local_title = QLabel("Local Render")
+        local_title.setStyleSheet("font-weight: 650;")
+        local_header_layout.addWidget(local_title)
+        local_header_layout.addStretch(1)
+        local_help = QPushButton("?")
+        local_help.setObjectName("GhostButton")
+        local_help.setFixedSize(28, 28)
+        local_help.setToolTip("About Local Render")
+        local_help.setAccessibleName("Local Render help")
+        local_help.clicked.connect(
+            lambda: QMessageBox.information(
+                page,
+                "Local Render",
+                "Export the active HyperFame project locally with the FFmpeg renderer. "
+                "Render progress and job status are shown in the Unified Render Queue below.",
+            )
+        )
+        local_header_layout.addWidget(local_help)
+        grid.addWidget(local_header, 0, 0, 1, 2)
+        grid.addWidget(self.export_rows["Local Render"], 1, 0, 1, 2)
+
+        # Keep each remaining destination as a clean, separate row without
+        # full-width divider rules that visually fragment the workspace.
+        for index, (name, controls) in enumerate(
+            list(self.export_rows.items())[1:], start=2
+        ):
             title = QLabel(name)
             title.setStyleSheet("font-weight: 600;")
-            grid.addWidget(title, index * 2, 0, Qt.AlignmentFlag.AlignVCenter)
-            grid.addWidget(controls, index * 2, 1)
-            if index < len(self.export_rows) - 1:
-                divider = QFrame()
-                divider.setFrameShape(QFrame.Shape.HLine)
-                grid.addWidget(divider, index * 2 + 1, 0, 1, 2)
-        grid.setRowStretch(len(self.export_rows) * 2, 1)
+            grid.addWidget(title, index, 0, Qt.AlignmentFlag.AlignVCenter)
+            grid.addWidget(controls, index, 1)
+        grid.setRowStretch(len(self.export_rows) + 1, 1)
         scroll.setWidget(rows)
         layout.addWidget(scroll, 1)
 
