@@ -79,6 +79,17 @@ def load_scan_result(path):
     return data
 
 
+def build_local_manual_scan(source, ranges, ffmpeg_path=None, ffprobe_path=None, cancel_event=None):
+    """Probe and hash a local source, then create a validated manual range scan."""
+    path = Path(source).expanduser()
+    if path.is_symlink():
+        raise ValueError("Select a regular, non-symlink source video.")
+    path = path.resolve(strict=True)
+    info = probe_video(path, ffprobe_path or find_ffprobe(ffmpeg_path), cancel_event)
+    digest = sha256_file(path, cancel_event)
+    return build_manual_scan(info["duration_ms"], digest, ranges)
+
+
 def build_manual_scan(duration_ms, source_sha256, ranges):
     if type(duration_ms) is not int or not 0 < duration_ms <= MAX_DURATION_MS:
         raise ValueError("Video duration must be within 24 hours.")
@@ -128,8 +139,18 @@ def _run(args, cancel_event=None, timeout=600):
             proc.kill(); proc.wait()
 
 
+def find_ffprobe(configured_ffmpeg=None, configured_ffprobe=None):
+    if configured_ffprobe and Path(configured_ffprobe).expanduser().is_file():
+        return str(Path(configured_ffprobe).expanduser().resolve())
+    if configured_ffmpeg:
+        sibling = Path(configured_ffmpeg).expanduser().with_name("ffprobe.exe" if os.name == "nt" else "ffprobe")
+        if sibling.is_file():
+            return str(sibling.resolve())
+    return shutil.which("ffprobe") or ""
+
+
 def probe_video(source, ffprobe_path=None, cancel_event=None):
-    ffprobe = ffprobe_path or shutil.which("ffprobe")
+    ffprobe = find_ffprobe(configured_ffprobe=ffprobe_path)
     if not ffprobe:
         raise FileNotFoundError("FFprobe was not found.")
     data = json.loads(_run([ffprobe, "-v", "error", "-show_streams", "-show_format", "-of", "json", str(source)], cancel_event, 90))
@@ -204,7 +225,7 @@ def _local_args(ffmpeg, source, temp, start, end, mode, encoder, include_audio):
     return args + ["-movflags", "+faststart", "-f", "mp4", str(temp)]
 
 
-def _youtube_cut(url, temp, start, end, max_height, cancel_event):
+def _youtube_cut(url, temp, start, end, max_height, cancel_event, ffmpeg_path=None):
     try:
         import yt_dlp
     except ImportError as exc:
@@ -215,7 +236,8 @@ def _youtube_cut(url, temp, start, end, max_height, cancel_event):
                "format": f"bv*[height<={max_height}][ext=mp4]+ba[ext=m4a]/b[height<={max_height}][ext=mp4]/best",
                "download_sections": [f"*{start/1000:.3f}-{end/1000:.3f}"],
                "force_keyframes_at_cuts": True, "merge_output_format": "mp4",
-               "outtmpl": str(temp), "overwrites": False}
+               "outtmpl": str(temp), "overwrites": False,
+               "ffmpeg_location": str(Path(ffmpeg_path).resolve().parent) if ffmpeg_path else None}
     with yt_dlp.YoutubeDL(options) as ydl:
         ydl.download([url])
     if cancel_event is not None and cancel_event.is_set():
@@ -263,7 +285,7 @@ def extract_supporting_clips(source, scan, output_dir, *, source_type="local", p
             raise ValueError(f"Invalid range #{i}.")
 
     ffmpeg = find_ffmpeg(ffmpeg_path)
-    if source_type == "local" and not ffmpeg:
+    if not ffmpeg:
         raise FileNotFoundError("FFmpeg was not found.")
     out = Path(output_dir).expanduser().resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -315,7 +337,7 @@ def extract_supporting_clips(source, scan, output_dir, *, source_type="local", p
             try:
                 emit({"stage": "extracting", "clip": name, "done": i-1, "total": len(ranges)})
                 if source_type == "youtube":
-                    _youtube_cut(source, temp, start, end, max_height, cancel_event)
+                    _youtube_cut(source, temp, start, end, max_height, cancel_event, ffmpeg)
                 else:
                     mode = "fast" if cut_mode == "fast" else "accurate"
                     try:
