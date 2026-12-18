@@ -64,7 +64,7 @@ class PreProcessWorkspace(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         try:
             from hyperfame.ui.image_downloader_workspace import ImageDownloaderWorkspace
-            layout.addWidget(ImageDownloaderWorkspace(page), 1)
+            layout.addWidget(ImageDownloaderWorkspace(self.project_context, page), 1)
         except Exception as exc:
             return self._placeholder_page(
                 "Image Downloader · unavailable",
@@ -88,7 +88,7 @@ class PreProcessWorkspace(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         try:
             from hyperfame.ui.youtube_downloader_workspace import YouTubeDownloaderWorkspace
-            layout.addWidget(YouTubeDownloaderWorkspace(page), 1)
+            layout.addWidget(YouTubeDownloaderWorkspace(self.project_context, page), 1)
         except Exception as exc:
             return self._placeholder_page(
                 "YouTube Downloader · unavailable",
@@ -102,7 +102,7 @@ class PreProcessWorkspace(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         try:
             from hyperfame.ui.supporting_clips_workspace import SupportingClipsWorkspace
-            layout.addWidget(SupportingClipsWorkspace(page), 1)
+            layout.addWidget(SupportingClipsWorkspace(self.project_context, page), 1)
         except Exception as exc:
             return self._placeholder_page("Supporting Clips · unavailable", str(exc))
         return page
@@ -113,7 +113,7 @@ class PreProcessWorkspace(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         try:
             from hyperfame.ui.b_roll_extractor_workspace import BRollExtractorWorkspace
-            layout.addWidget(BRollExtractorWorkspace(page), 1)
+            layout.addWidget(BRollExtractorWorkspace(self, page), 1)
         except Exception as exc:
             return self._placeholder_page("B-Roll Extractor · unavailable", str(exc))
         return page
