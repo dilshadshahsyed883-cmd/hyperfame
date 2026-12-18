@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
+from pathlib import Path
+import sys
+
 from PySide6.QtWidgets import (
     QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton,
     QStackedWidget, QVBoxLayout, QWidget,
@@ -49,7 +52,10 @@ class PreProcessWorkspace(QWidget):
             self.tab_group.addButton(button, index)
             self.tab_buttons[label] = button
             tabs_layout.addWidget(button)
-            page = self._placeholder_page(title)
+            if index == 0:
+                page = self._image_downloader_page()
+            else:
+                page = self._placeholder_page(title)
             self.pages.addWidget(page)
 
         tabs_layout.addStretch(1)
@@ -58,7 +64,31 @@ class PreProcessWorkspace(QWidget):
         self.tab_group.button(0).setChecked(True)
         self.pages.setCurrentIndex(0)
 
-    def _placeholder_page(self, title: str) -> QWidget:
+    def _image_downloader_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        bundle = Path(__file__).resolve().parents[1] / "apps" / "image_downloader_bundle.zip"
+        if not bundle.is_file():
+            return self._placeholder_page(
+                "Image Downloader · setup required",
+                "The integrated app bundle is missing from this desktop build."
+            )
+        bundle_path = str(bundle)
+        if bundle_path not in sys.path:
+            sys.path.insert(0, bundle_path)
+        try:
+            from hyperfame_image_downloader.integration import ImageDownloaderPanel
+            panel = ImageDownloaderPanel(page)
+            layout.addWidget(panel, 1)
+        except Exception as exc:
+            return self._placeholder_page(
+                "Image Downloader · unavailable",
+                f"Could not load the integrated app: {exc}"
+            )
+        return page
+
+    def _placeholder_page(self, title: str, description: str | None = None) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -66,7 +96,7 @@ class PreProcessWorkspace(QWidget):
 
         heading = QLabel(title)
         heading.setStyleSheet("font-size: 17pt; font-weight: 750; color: #202123;")
-        description = QLabel("Workspace reserved. This app will be implemented here in a later step.")
+        description = QLabel(description or "Workspace reserved. This app will be implemented here in a later step.")
         description.setStyleSheet("font-size: 9pt; color: #6b7280;")
         description.setWordWrap(True)
 
