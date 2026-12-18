@@ -26,7 +26,7 @@ def test_studio_uses_one_project_context_and_one_preview_surface():
     source = (SOURCE / "ui" / "studio_workspace.py").read_text(encoding="utf-8")
     assert "project_context" in source
     assert "BrowserPreviewPanel" in source
-    assert 'addTab(self.browser_preview, "2. Preview")' in source
+    assert 'addTab(self.browser_preview, "3. Preview")' in source
     assert "HyperFramesWorkspace" in source
     assert "GPUWorkerWorkspace" in source
     assert "self.engine_tabs" in source

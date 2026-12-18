@@ -1555,6 +1555,13 @@ class HeadlessProductionService:
                     native = self._native_clip(clip)
                     had = "canvasPreset" in native
                     native.pop("canvasPreset", None)
+                    original = clip.properties.pop("headless_canvas_original", None)
+                    if isinstance(original, dict):
+                        for key in ("canvasViewportV1", "background", "canvasRole"):
+                            native.pop(key, None)
+                            if key in original.get("native", {}):
+                                native[key] = original["native"][key]
+                        clip.properties.update(original.get("properties", {}))
                     clip.properties.pop("canvas", None)
                     (changed if had else skipped).append(clip_id)
             elif mode == "apply":
@@ -1568,6 +1575,34 @@ class HeadlessProductionService:
                     clip = find_clip(timeline, clip_id)
                     native = self._native_clip(clip)
                     native["canvasPreset"] = {"presetNumber": preset, "settings": deepcopy(settings)}
+                    if preset in {7, 8} and not settings:
+                        # SceneBuilder Cinema Frame / Editorial Panel: these two
+                        # layouts require no additional shape or overlay clips.
+                        x, y, w, h, color = (
+                            (.025, .145, .95, .71, "#050505") if preset == 7 else
+                            (.38, .08, .56, .84, "#f1e7dc")
+                        )
+                        asset = _asset(project, clip.asset_id)
+                        sw, sh = float(asset.get("width") or 0), float(asset.get("height") or 0)
+                        cw, ch = float(project["settings"]["width"]), float(project["settings"]["height"])
+                        if min(sw, sh) <= 0:
+                            raise HeadlessProductionError("Probe media dimensions before applying Canvas presets.")
+                        fit = min(cw / sw, ch / sh)
+                        scale = min(w * cw / (sw * fit), h * ch / (sh * fit))
+                        keys = ("canvasViewportV1", "background", "canvasRole", "background_color")
+                        clip.properties.setdefault("headless_canvas_original", {
+                            "native": {k: deepcopy(native[k]) for k in keys if k in native},
+                            "properties": {k: deepcopy(clip.properties[k]) for k in keys if k in clip.properties},
+                        })
+                        native["canvasViewportV1"] = {
+                            "version": 1, "scale": scale,
+                            "x": x + w / 2 - .5, "y": y + h / 2 - .5,
+                            "width": sw * fit * scale / cw, "height": sh * fit * scale / ch, "rotation": 0, "radius": 0,
+                        }
+                        native["background"] = {"kind": "color", "color": color}
+                        native["canvasRole"] = "backdrop"
+                        for key in ("canvasViewportV1", "background", "canvasRole", "background_color"):
+                            clip.properties.pop(key, None)
                     clip.properties["canvas"] = deepcopy(native["canvasPreset"])
                     changed.append(clip_id)
             else:
@@ -1669,6 +1704,7 @@ class HeadlessProductionService:
                         raise HeadlessProductionError("Effect settings must contain finite numeric parameters.")
                     effect = {"id": preset_id, "params": deepcopy(settings), "enabled": True}
                     native["videoEffects"] = [row for row in effects if row.get("id") != preset_id] + [effect]
+                    clip.properties["videoEffects"] = deepcopy(native["videoEffects"])
                     changed.append(clip_id)
                 else:
                     raise HeadlessProductionError("Unsupported bulk_effects mode.")
@@ -1683,6 +1719,8 @@ class HeadlessProductionService:
                 for clip_id in ids:
                     clip = find_clip(timeline, clip_id)
                     native = self._native_clip(clip)
+                    for key in ("transition", "transition_duration", "transition_params", "transition_intensity"):
+                        clip.properties.pop(key, None)
                     if native.pop("transitionIn", None) is not None:
                         changed.append(clip_id)
                     else:
@@ -1711,6 +1749,8 @@ class HeadlessProductionService:
                         skipped.append(clip_id)
                         continue
                     native = self._native_clip(clip)
+                    for key in ("transition", "transition_duration", "transition_params", "transition_intensity"):
+                        clip.properties.pop(key, None)
                     native["transitionIn"] = {"id": preset_id, "duration": duration,
                                               "intensity": intensity, "params": deepcopy(params)}
                     changed.append(clip_id)

@@ -12,6 +12,7 @@ from hyperfame.core.render_jobs import RenderJobStore
 from hyperfame.core.settings import SettingsStore
 from hyperfame.modules.ai_video_studio.host import AIStudioHost
 from hyperfame.modules.c_builder.host import CBuilderHost
+from hyperfame.ui.adjustments import AdjustmentsPanel
 from hyperfame.ui.browser_preview import BrowserPreviewPanel
 from hyperfame.ui.gpu_worker_host import GPUWorkerWorkspace
 from hyperfame.ui.hyperframes_host import HyperFramesWorkspace
@@ -47,8 +48,10 @@ class StudioWorkspace(QWidget):
         self.workspace_tabs = QTabWidget(self)
         self.workspace_tabs.setDocumentMode(True)
         self.workspace_tabs.addTab(self.c_builder, "1. Timeline Planner")
-        self.workspace_tabs.addTab(self.browser_preview, "2. Preview")
-        self.workspace_tabs.addTab(self._build_export_panel(), "3. Export Queue")
+        self.adjustments = AdjustmentsPanel(project_context, self)
+        self.workspace_tabs.addTab(self.adjustments, "2. Adjustments")
+        self.workspace_tabs.addTab(self.browser_preview, "3. Preview")
+        self.workspace_tabs.addTab(self._build_export_panel(), "4. Export Queue")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)

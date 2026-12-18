@@ -29,7 +29,7 @@ def test_unified_studio_starts_without_optional_render_engines(tmp_path, monkeyp
         assert window._studio_workspace is not None
         workspace = window._studio_workspace
         assert [workspace.workspace_tabs.tabText(i) for i in range(workspace.workspace_tabs.count())] == [
-            "1. Timeline Planner", "2. Preview", "3. Export Queue"
+            "1. Timeline Planner", "2. Adjustments", "3. Preview", "4. Export Queue"
         ]
         assert [workspace.engine_tabs.tabText(i) for i in range(workspace.engine_tabs.count())] == [
             "Local Render", "HyperFrames Engine", "Prepare ZIP", "Open in CapCut", "Open in Scene Builder"

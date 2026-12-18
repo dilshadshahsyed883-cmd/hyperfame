@@ -42,7 +42,7 @@ _EDITOR_ONLY_PROPERTIES = {
     "match_score", "fit_mode", "fitMode", "scaleX", "scaleY", "background_color", "transition",
     "transition_duration", "transition_params", "transition_intensity",
     "style", "textStyle", "content", "transform", "blur",
-    "filter", "opacity", "section_id", "ducked_for_supporting", "caption_animation", "anchor_seconds", "source_filename",
+    "filter", "headless_generated_motion", "headless_canvas_original", "canvas", "opacity", "section_id", "ducked_for_supporting", "caption_animation", "anchor_seconds", "source_filename",
 }
 
 
@@ -417,11 +417,9 @@ def _supported_gpu_transition_ids() -> set[str]:
     try:
         path = source_root() / "cloud_render/scenebuilder/hybrid/gpu_ui_capabilities.json"
         payload = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (AssetSourceUnavailable, OSError, ValueError) as exc:
-        raise GPUCompatibilityError(
-            "The pinned Scene Builder GPU transition catalogue is unavailable; "
-            "initialize/update Source/Scene-Builder before preparing this GPU project."
-        ) from exc
+    except (AssetSourceUnavailable, OSError, ValueError):
+        from hyperfame.modules.headless_production.adjustments import CAPABILITIES
+        payload = CAPABILITIES
     values = payload.get("transitions") if isinstance(payload, dict) else None
     if (not isinstance(values, list) or not values
             or any(not isinstance(item, str) or not item.startswith("concat.") for item in values)):
@@ -820,6 +818,9 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
         native_original = properties.get("concat_native_clip")
         if native_original is not None and not isinstance(native_original, dict):
             raise GPUCompatibilityError(f"Clip {clip.clip_id} has invalid retained native Concat data.")
+        canvas = native_clip.pop("canvasPreset", None)
+        if canvas is not None and "canvasViewportV1" not in native_clip:
+            raise GPUCompatibilityError(f"Clip {clip.clip_id} has an unexpanded Canvas preset.")
         for key in _NATIVE_CLIP_FIELDS:
             if key in properties:
                 native_clip[key] = deepcopy(properties[key])

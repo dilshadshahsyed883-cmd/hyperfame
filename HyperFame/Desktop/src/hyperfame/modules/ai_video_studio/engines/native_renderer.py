@@ -95,6 +95,18 @@ def _asset_path(root: Path, asset: dict[str, Any]) -> Path:
     )
 
 
+def _cuda_only_adjustments(timeline: TimelineDocument) -> list[str]:
+    """Never silently drop native GPU effects in the legacy FFmpeg renderer."""
+    unsupported = []
+    for clip in timeline.clips:
+        native = clip.properties.get("concat_native_clip", {})
+        if isinstance(native, dict):
+            fields = [k for k in ("videoEffects", "transitionIn", "canvasViewportV1") if native.get(k)]
+            if fields:
+                unsupported.append(f"{clip.label or clip.clip_id}: {', '.join(fields)} requires the GPU Worker")
+    return unsupported
+
+
 def check_native_render_capability(project_folder: str | Path) -> tuple[bool, list[str]]:
     """Check the exact inputs used by the native HyperFame timeline renderer.
 
@@ -111,7 +123,7 @@ def check_native_render_capability(project_folder: str | Path) -> tuple[bool, li
     except (OSError, TypeError, ValueError) as exc:
         return False, [f"valid HyperFame project and timeline ({exc})"]
 
-    missing: list[str] = []
+    missing: list[str] = _cuda_only_adjustments(timeline)
     if not timeline.clips:
         missing.append("timeline clips")
     duration = max(
@@ -342,6 +354,9 @@ def render_native_project(
     """Render the active HyperFame timeline to MP4 with native keyframe evaluation."""
     root, document = load_project(project_folder)
     timeline = TimelineDocument.from_dict(document.get("timeline", {}))
+    unsupported = _cuda_only_adjustments(timeline)
+    if unsupported:
+        raise ValueError("Use GPU Worker for native adjustments: " + "; ".join(unsupported))
     if not timeline.clips:
         raise ValueError("The native timeline is empty. Add media or text clips before rendering.")
 

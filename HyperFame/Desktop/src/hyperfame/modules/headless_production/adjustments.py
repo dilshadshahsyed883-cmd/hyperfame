@@ -1,0 +1,134 @@
+"""Studio bulk-adjustment recipes built from the native production catalogue."""
+from __future__ import annotations
+
+import json
+from copy import deepcopy
+from pathlib import Path
+
+from hyperfame.core.timeline import TimelineDocument
+from .engine import HeadlessProductionError, HeadlessProductionService, project_revision
+
+DATA = Path(__file__).with_name("data")
+CAPABILITIES = json.loads((DATA / "gpu_ui_capabilities.json").read_text(encoding="utf-8"))
+FEATURES = ("Transitions", "Animations", "Canvas", "Canvas Presets", "Color Grading",
+            "Visual Adjustments", "Effects", "Typography")
+MOTION = {6: "Push In", 7: "Pan Right", 8: "Fade In", 37: "Push Out", 38: "Pan Left",
+          39: "Pan Up", 40: "Pan Down", 41: "Fade Out", 42: "Rotate Left",
+          43: "Rotate Right", 44: "Opacity Pulse"}
+
+
+def param(key, label, minimum, maximum, default, step=0.01):
+    return dict(key=key, label=label, min=minimum, max=maximum, default=default, step=step)
+
+
+def catalogue(feature):
+    """Only expose presets backed by the pinned GPU contract and native editor."""
+    service = HeadlessProductionService()
+    if feature in ("Transitions", "Color Grading", "Effects", "Visual Adjustments"):
+        provider = service._provider("effects_list")
+        rows, offset = [], 0
+        while offset is not None:
+            page = provider({"limit": 100, "offset": offset})
+            rows.extend(page["items"])
+            offset = page["nextOffset"]
+        allowed = {
+            "Transitions": set(CAPABILITIES["transitions"]),
+            "Color Grading": {k for k in CAPABILITIES["video_effects"] if k.startswith("concat.lut-")},
+            "Effects": set(CAPABILITIES["video_effects"]) - {"concat.adjust"} -
+                       {k for k in CAPABILITIES["video_effects"] if k.startswith("concat.lut-")},
+            "Visual Adjustments": {"concat.adjust"},
+        }[feature]
+        result = [r for r in rows if r["id"] in allowed]
+        for row in result:
+            # The native batch API accepts numeric parameters only.
+            row["params"] = [p for p in row["params"] if all(
+                isinstance(p.get(k), (int, float)) and not isinstance(p.get(k), bool)
+                for k in ("min", "max", "default")) and p.get("type") != "curve"]
+        return result
+    if feature == "Animations":
+        return [dict(id=i, name=name, params=[param("strength", "Strength", .1, 2, 1),
+                    param("speed", "Speed", .25, 3, 1)]) for i, name in MOTION.items()]
+    if feature == "Canvas":
+        return [dict(id="transform", name="Transform", params=[
+            param("scale", "Scale", .05, 8, 1), param("x", "Horizontal", -1, 1, 0),
+            param("y", "Vertical", -1, 1, 0), param("rotation", "Rotation", -180, 180, 0),
+            param("opacity", "Opacity", 0, 1, 1)])]
+    if feature == "Canvas Presets":
+        return [dict(id=7, name="Cinema Frame", params=[]),
+                dict(id=8, name="Editorial Panel", params=[])]
+    if feature == "Typography":
+        return [dict(id="style", name="Existing titles and captions", params=[
+            param("size", "Font size (px)", 12, 300, 54, 1),
+            param("fontWeight", "Font weight", 100, 900, 600, 100)])]
+    raise HeadlessProductionError("Unknown adjustment feature.")
+
+
+def build_operations(project, feature, selections, images, videos, *, duration=.5, intensity=1):
+    if not images and not videos:
+        raise HeadlessProductionError("Select Images or Videos.")
+    choices = {row["id"]: row for row in catalogue(feature)}
+    if not selections or any(key not in choices for key, _ in selections):
+        raise HeadlessProductionError("Select a supported preset or control.")
+    if feature in ("Canvas", "Visual Adjustments", "Typography") and not any(settings for _, settings in selections):
+        raise HeadlessProductionError("Check at least one parameter to change.")
+    kinds = ({"image"} if images else set()) | ({"video"} if videos else set())
+    timeline = TimelineDocument.from_dict(project["timeline"])
+    tracks = {t.track_id: t for t in timeline.tracks}
+    visual = sorted((c for c in timeline.clips if c.kind in kinds and
+                     not getattr(tracks[c.track_id], "locked", False) and
+                     getattr(tracks[c.track_id], "visible", True)),
+                    key=lambda c: (c.start, c.track_id, c.clip_id))
+    if not visual:
+        raise HeadlessProductionError("No matching image/video clips.")
+    ids = [c.clip_id for c in visual]
+    if feature == "Typography":
+        settings = selections[0][1]
+        result = []
+        for clip in timeline.clips:
+            if clip.kind != "text" or tracks[clip.track_id].locked or not tracks[clip.track_id].visible or not any(c.start < clip.end and clip.start < c.end for c in visual):
+                continue
+            style = deepcopy(clip.properties.get("textStyle", clip.properties.get("style", {})))
+            if not isinstance(style, dict):
+                raise HeadlessProductionError("Invalid existing title style.")
+            style.update(settings)
+            result.append(dict(action="clip_update", clipId=clip.clip_id,
+                               properties={"style": style, "textStyle": style}))
+        if not result:
+            raise HeadlessProductionError("No existing titles/captions overlap the selected media.")
+        return result
+    groups = [[] for _ in selections]
+    for index, clip_id in enumerate(ids):
+        groups[index % len(groups)].append(clip_id)
+    operations = []
+    for index, (preset, settings) in enumerate(selections):
+        # Effects can be combined; alternative motion, canvas, transition and LUT
+        # presets are distributed in stable timeline order.
+        group = ids if feature in ("Effects", "Visual Adjustments", "Canvas") else groups[index]
+        if not group:
+            continue
+        operation = dict(clipIds=group, mode="apply", settings=settings)
+        if feature == "Transitions":
+            operation.update(action="bulk_transition", presetId=preset,
+                             duration=duration, intensity=intensity)
+        elif feature == "Animations":
+            operation.update(action="bulk_animation", presetIndex=preset)
+        elif feature == "Canvas Presets":
+            operation.update(action="bulk_canvas", presetNumber=preset)
+        elif feature == "Canvas":
+            operation.update(action="bulk_adjustment", mode="set")
+        elif feature in ("Color Grading", "Visual Adjustments"):
+            operation.update(action="bulk_color_grade", presetId=preset)
+        else:
+            operation.update(action="bulk_effects", presetId=preset)
+        operations.append(operation)
+    return operations
+
+
+def apply_adjustments(root, project, feature, selections, images, videos, **options):
+    """Use the same revision-bound dry-run/commit transaction as Headless MCP."""
+    service = HeadlessProductionService()
+    args = dict(path=str(root), expectedRevision=project_revision(project),
+                operations=build_operations(project, feature, selections, images, videos, **options))
+    dry = service.invoke("batch_edit", {**args, "dryRun": True})
+    return service.invoke("batch_edit", {**args, "dryRun": False,
+                          "expectedCandidateRevision": dry["candidateRevision"]})
