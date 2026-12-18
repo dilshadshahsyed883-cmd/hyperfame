@@ -86,6 +86,8 @@ class _NarrationWorker(QObject):
                 volume=self.options["volume"], default_gap_ms=self.options["gap"],
                 parallel_sections=self.options["parallel"],
                 force_sections=self.options.get("force_sections", ()),
+                generate_combined_audio=self.options.get("combined_audio", True),
+                generate_combined_transcript=self.options.get("combined_transcript", True),
                 progress=lambda event: self.progress.emit(event),
                 cancel_event=self.cancel_event,
             )
@@ -99,12 +101,13 @@ class _TranscriptionWorker(QObject):
     finished = Signal(dict)
     failed = Signal(str)
 
-    def __init__(self, project_root: Path, api_key: str, model: str, language: str):
+    def __init__(self, project_root: Path, api_key: str, model: str, language: str, *, combined_transcript=True):
         super().__init__()
         self.project_root = project_root
         self.api_key = api_key
         self.model = model
         self.language = language
+        self.combined_transcript = combined_transcript
         self.cancel_event = threading.Event()
 
     def cancel(self):
@@ -115,7 +118,7 @@ class _TranscriptionWorker(QObject):
             from hyperfame.modules.ai_video_studio.services.section_narration import transcribe_sectioned_narration
             result = transcribe_sectioned_narration(
                 self.project_root, api_key=self.api_key, model=self.model,
-                language=self.language,
+                language=self.language, generate_combined_transcript=self.combined_transcript,
                 progress=lambda event: self.progress.emit(event),
                 cancel_event=self.cancel_event,
             )
@@ -289,6 +292,26 @@ class EdgeTTSWorkspace(QWidget):
         marker_value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         marker_value.setObjectName("Muted")
         side.addWidget(marker_value)
+
+        outputs_panel = QFrame()
+        outputs_panel.setObjectName("Panel")
+        outputs_layout = QVBoxLayout(outputs_panel)
+        outputs_layout.setContentsMargins(10, 10, 10, 10)
+        outputs_layout.addWidget(QLabel("Output Settings"))
+        output_hint = QLabel("Individual sections and project manifest are always saved. Transcripts require Groq.")
+        output_hint.setWordWrap(True)
+        output_hint.setObjectName("Muted")
+        outputs_layout.addWidget(output_hint)
+        self.combined_audio = QCheckBox("Generate combined narration MP3")
+        self.combined_transcript = QCheckBox("Generate combined transcript JSON")
+        for control, key in ((self.combined_audio, "combined_audio"),
+                             (self.combined_transcript, "combined_transcript")):
+            control.setChecked(bool(self.settings.get(f"edge_tts.{key}", True)))
+            control.toggled.connect(lambda value, name=key: self.settings.set(f"edge_tts.{name}", value))
+            outputs_layout.addWidget(control)
+        self.combined_transcript.setToolTip("Include combined JSON and TXT; individual section JSON is still saved.")
+        self.combined_audio.setToolTip("Include narration.mp3; individual MP3 sections are still saved.")
+        side.addWidget(outputs_panel)
         side.addStretch(1)
         self.groq_button = QPushButton("Groq API settings")
         self.groq_button.clicked.connect(self.groq_settings)
@@ -386,6 +409,8 @@ class EdgeTTSWorkspace(QWidget):
         self.retry_button.setEnabled(active and not busy and bool(root and (root / "Narration" / "narration_sections.json").is_file()))
         self.cancel_button.setEnabled(busy and isinstance(self._worker, (_NarrationWorker, _TranscriptionWorker)))
         self.select_voice_button.setEnabled(not busy and bool(self.voice.count()))
+        self.combined_audio.setEnabled(not busy)
+        self.combined_transcript.setEnabled(not busy)
         self.preview_button.setEnabled(bool(self.voice.currentData()) and self._preview_thread is None)
 
     def _refresh_manifest_state(self):
@@ -681,7 +706,8 @@ class EdgeTTSWorkspace(QWidget):
     def _options(self):
         return {"rate": self.rate.value(), "pitch": self.pitch.value(),
                 "volume": self.volume.value(), "gap": self.gap.value(),
-                "parallel": self.parallel.value()}
+                "parallel": self.parallel.value(), "combined_audio": self.combined_audio.isChecked(),
+                "combined_transcript": self.combined_transcript.isChecked()}
 
     def regenerate_section(self):
         try:
@@ -747,7 +773,9 @@ class EdgeTTSWorkspace(QWidget):
             return
         model = str(self.settings.get("edge_tts.groq_model", "whisper-large-v3-turbo"))
         language = str(self.settings.get("edge_tts.groq_language", "en"))
-        self._start_worker(_TranscriptionWorker(root, key, model, language), "Transcribing / recovering section transcripts…")
+        self._start_worker(_TranscriptionWorker(root, key, model, language,
+                           combined_transcript=self.combined_transcript.isChecked()),
+                           "Transcribing / recovering section transcripts…")
 
     def groq_settings(self):
         from hyperfame.modules.ai_video_studio.services.secure_settings import load_groq_key, save_groq_key
@@ -821,14 +849,14 @@ class EdgeTTSWorkspace(QWidget):
         state = auto.get("status")
         if state not in {"cancelled", "failed"}:
             self.progress.setValue(100)
-        if result.get("transcript_file"):
+        if "transcription_summary" in result:
             summary = result.get("transcription_summary", {})
             self.status.setText("Partial · retry failed transcripts." if summary.get("failed") else "Completed · section transcripts are ready.")
             audio = f"Audio: {result['audio_path']}\n" if result.get("audio_path") else ""
-            self.output_label.setText(
-                audio + f"Combined transcript: {result.get('transcript_file', '')}\n"
-                f"Sections completed: {summary.get('completed', 0)}/{summary.get('total_sections', 0)}"
-            )
+            transcript = (f"Combined transcript: {result['transcript_file']}\n" if result.get("transcript_file")
+                          else "Individual section transcripts saved (combined export disabled).\n")
+            self.output_label.setText(audio + transcript +
+                f"Sections completed: {summary.get('completed', 0)}/{summary.get('total_sections', 0)}")
         else:
             if state == "missing_key":
                 self.status.setText("Audio ready · add Groq API key and retry transcription.")
@@ -839,8 +867,8 @@ class EdgeTTSWorkspace(QWidget):
             else:
                 self.status.setText("Completed · sectioned narration is ready.")
             self.output_label.setText(
-                f"Audio: {result.get('audio_path', '')}\n"
-                f"Manifest: {result.get('sections_manifest_file', '')}"
+                (f"Audio: {result['audio_path']}\n" if result.get("audio_path") else "Individual section audio saved.\n")
+                + f"Manifest: {result.get('sections_manifest_file', '')}"
                 + (f"\nTranscription error: {auto['error']}" if auto.get("error") else "")
             )
         self._refresh_history()

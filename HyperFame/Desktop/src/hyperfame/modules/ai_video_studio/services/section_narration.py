@@ -165,14 +165,15 @@ def generate_sectioned_narration(project_folder, script: str, voice: str, **opti
             raise InterruptedError("Narration generation cancelled before publishing.")
         publish_narration(project, staged)
         for name in ("audio_path", "manifest_file", "sections_manifest_file"):
-            result[name] = str(project / Path(result[name]).relative_to(staged))
+            if result.get(name):
+                result[name] = str(project / Path(result[name]).relative_to(staged))
         return result
 
 
 def _generate_staged_narration(
     project_folder, script: str, voice: str, *, rate: int = 0, pitch: int = 0, volume: int = 0,
     default_gap_ms: int = 1000, parallel_sections: int = 3, progress=None, cancel_event=None,
-    reuse_project: Path | None = None, force_sections=(),
+    reuse_project: Path | None = None, force_sections=(), generate_combined_audio: bool = True,
 ) -> dict:
     project = Path(project_folder).expanduser().resolve()
     if not project.is_dir():
@@ -321,7 +322,13 @@ def _generate_staged_narration(
                 "next_section_start_ms": round(timing["next_start"] * 1000),
             })
     total_ms = duration_ms(output)
-    manifest.update({"status": "completed", "assembled_audio": "Narration/narration.mp3",
+    # Use the temporary assembly to measure the exact timeline even when only
+    # individual sections are requested; never publish that combined MP3.
+    combined_audio_file = "Narration/narration.mp3" if generate_combined_audio else None
+    combined_size = output.stat().st_size if generate_combined_audio else 0
+    if not generate_combined_audio:
+        output.unlink()
+    manifest.update({"status": "completed", "assembled_audio": combined_audio_file,
                      "assembled_duration_ms": total_ms, "timeline_basis": "encoded_mp3_frame_durations",
                      "quality_policy": {"section_audio": "Original Edge TTS MP3 streams retained",
                                         "assembly": "FFmpeg concat demuxer with audio stream copy",
@@ -331,23 +338,23 @@ def _generate_staged_narration(
                   for section in manifest["sections"] for row in section.get("word_boundaries", [])]
     legacy_manifest = {
         "schema_version": 1, "engine": "Microsoft Edge TTS via edge-tts", "voice": voice,
-        "audio_file": "Narration/narration.mp3", "duration_ms": total_ms,
-        "duration_seconds": round(total_ms / 1000, 3), "file_size_bytes": output.stat().st_size,
+        "audio_file": combined_audio_file, "duration_ms": total_ms,
+        "duration_seconds": round(total_ms / 1000, 3), "file_size_bytes": combined_size,
         "word_boundary_count": len(boundaries), "word_boundaries": boundaries,
         "section_count": len(sections), "sections_manifest": "Narration/narration_sections.json",
     }
     _atomic_json(narration / "narration_manifest.json", legacy_manifest)
     if progress:
         progress({"stage": "Voice Generation", "status": "completed", "done": len(sections),
-                  "total": len(sections), "output": str(output),
-                  "message": f"Narration assembled from {len(sections)} section(s)"})
-    return {"audio_path": str(output), "manifest_file": str(narration / "narration_manifest.json"),
+                  "total": len(sections), "output": str(output) if generate_combined_audio else str(section_dir),
+                  "message": f"Narration ready: {len(sections)} section(s)"})
+    return {"audio_path": str(output) if generate_combined_audio else None, "manifest_file": str(narration / "narration_manifest.json"),
             "sections_manifest_file": str(manifest_path), **legacy_manifest}
 
 
 def transcribe_sectioned_narration(
     project_folder, narration_audio=None, api_key: str = "", model: str = DEFAULT_GROQ_MODEL,
-    language: str = "en", progress=None, cancel_event=None,
+    language: str = "en", progress=None, cancel_event=None, generate_combined_transcript: bool = True,
 ) -> dict:
     project = Path(project_folder).expanduser().resolve()
     manifest_path = project / "Narration" / "narration_sections.json"
@@ -461,11 +468,27 @@ def transcribe_sectioned_narration(
     summary = {"total_sections": total, "completed": len(successful), "failed": total - len(successful),
                "errors": errors, "model": model, "language": language}
     manifest["transcription_summary"] = summary
+    if not generate_combined_transcript:
+        # Section JSON and the section manifest are the required outputs.
+        # Remove only stale, managed aggregate exports from earlier runs.
+        aggregates = (analysis / "transcript.json", analysis / "transcript.txt")
+        for path in aggregates:
+            if path.is_symlink() or not path.resolve().is_relative_to(project):
+                raise ValueError("Unsafe combined transcript path.")
+        for path in aggregates:
+            path.unlink(missing_ok=True)
+        manifest.pop("combined_transcript", None)
+        _atomic_json(manifest_path, manifest)
+        if progress:
+            progress({"stage": "Groq Transcription", "status": "completed" if not summary["failed"] else "partial",
+                      "done": total, "total": total, "message": f"Transcribed {summary['completed']}/{total} sections"})
+        return {"transcript_file": None, "transcript_text_file": None,
+                "sections_manifest_file": str(manifest_path), "transcription_summary": summary}
     audio = Path(narration_audio).expanduser().resolve() if narration_audio else project / "Narration" / "narration.mp3"
     total_ms = int(manifest.get("assembled_duration_ms") or (duration_ms(audio) if audio.is_file() else 0))
     combined = {
         "schema_version": 1, "project": manifest.get("project", project.name),
-        "audio_file": "Narration/narration.mp3", "duration": total_ms / 1000,
+        "audio_file": manifest.get("assembled_audio", "Narration/narration.mp3"), "duration": total_ms / 1000,
         "time_unit": "seconds", "timestamp_origin": "assembled_audio_start",
         "timing_basis": "ASR timestamps offset by measured MP3 frame durations",
         "status": "partial" if summary["failed"] else "completed",

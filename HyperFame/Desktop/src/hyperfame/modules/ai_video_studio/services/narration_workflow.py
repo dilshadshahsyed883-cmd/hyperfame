@@ -13,7 +13,7 @@ def _transcribe(*args, **kwargs):
 
 
 def generate_and_transcribe(project, script, voice, *, api_key="", model="whisper-large-v3-turbo",
-                            language="en", progress=None, cancel_event=None, **options):
+                            language="en", progress=None, cancel_event=None, generate_combined_transcript=True, **options):
     """Keep both phases in one cancellable job; retain published audio on ASR failure."""
     def relay(event, start, span):
         if progress:
@@ -34,7 +34,7 @@ def generate_and_transcribe(project, script, voice, *, api_key="", model="whispe
         return result
     try:
         transcript = _transcribe(project, api_key=api_key, model=model, language=language,
-                                 cancel_event=cancel_event,
+                                 cancel_event=cancel_event, generate_combined_transcript=generate_combined_transcript,
                                  progress=lambda event: relay(event, 50, 50))
     except Exception as exc:
         cancelled = isinstance(exc, InterruptedError) or bool(cancel_event and cancel_event.is_set())
