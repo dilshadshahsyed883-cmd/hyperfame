@@ -2,14 +2,17 @@
 from pathlib import Path
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
-    QTabWidget, QVBoxLayout, QWidget, QAbstractItemView,
+    QTabWidget, QVBoxLayout, QWidget, QAbstractItemView, QHeaderView, QTableWidgetItem,
 )
 
 from hyperfame.core.project import load_project
 from hyperfame.integrations.hyperframes.segments import discover_segments
 from hyperfame.ui.render_jobs import RenderJobsPanel
+from hyperfame.ui.components import ActionButton, Panel, SectionHeading, muted, page_header
+from hyperfame.ui.pages import _table
 
 
 class HyperFramesPage(QWidget):
@@ -24,18 +27,43 @@ class HyperFramesPage(QWidget):
 
         projects = QWidget()
         projects_layout = QVBoxLayout(projects)
-        self.projects = QListWidget()
-        projects_layout.addWidget(QLabel("Studio projects"))
-        projects_layout.addWidget(self.projects)
-        refresh = QPushButton("Refresh Projects")
+        projects_layout.setContentsMargins(24, 22, 24, 24)
+        projects_layout.setSpacing(16)
+        refresh = ActionButton("Refresh Projects", "ghost")
         refresh.clicked.connect(self.refresh_projects)
-        projects_layout.addWidget(refresh)
-        self.projects.itemActivated.connect(self.open_project)
-        self.open_button = QPushButton("Open Selected Project")
-        self.open_button.clicked.connect(lambda: self.open_project(self.projects.currentItem()))
-        self.projects.currentItemChanged.connect(lambda item, _old: self.open_button.setEnabled(
-            bool(item and item.flags() & Qt.ItemFlag.ItemIsEnabled)))
-        projects_layout.addWidget(self.open_button)
+        projects_layout.addWidget(page_header(
+            "Projects", "Select a Studio project containing HyperFrames segments.", [refresh]
+        ))
+
+        active = Panel()
+        self.active_project_details = QLabel()
+        self.active_project_details.setWordWrap(True)
+        active.layout_box.addWidget(SectionHeading("Active project"))
+        active.layout_box.addWidget(self.active_project_details)
+        self.open_button = ActionButton("Open Segments", "primary")
+        self.open_button.setStyleSheet("QPushButton:disabled { color: #9ca3af; background: #f9fafb; border: 1px solid #e5e7eb; }")
+        self.open_button.clicked.connect(lambda: self.open_project(self.context.root))
+        active.layout_box.addWidget(self.open_button, 0, Qt.AlignmentFlag.AlignLeft)
+        projects_layout.addWidget(active)
+
+        recent = Panel()
+        recent.layout_box.addWidget(SectionHeading("Recent projects"))
+        self.projects = _table(
+            ["PROJECT", "RESOLUTION", "FRAME RATE", "FOLDER", "SEGMENTS", "ACTIONS"], [], 240
+        )
+        self.projects.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.projects.horizontalHeader().setStretchLastSection(False)
+        self.projects.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        self.projects.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.projects.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        for column, width in ((0, 200), (1, 125), (2, 105), (4, 100), (5, 120)):
+            self.projects.setColumnWidth(column, width)
+        self.projects.itemActivated.connect(self._activate_project_row)
+        self.projects_empty = muted("No recent projects have been opened yet.")
+        recent.layout_box.addWidget(self.projects)
+        recent.layout_box.addWidget(self.projects_empty)
+        projects_layout.addWidget(recent)
+        projects_layout.addStretch(1)
         self.workspace_tabs.addTab(projects, "1. Projects")
 
         segments = QWidget()
@@ -76,38 +104,109 @@ class HyperFramesPage(QWidget):
         context.projectChanged.connect(self.refresh_projects)
         context.projectChanged.connect(self.refresh_segments)
         context.projectUpdated.connect(self.refresh_segments)
+        context.projectUpdated.connect(self.refresh_projects)
         engine.previewAvailabilityChanged.connect(self.refresh_segments)
+        self.workspace_tabs.currentChanged.connect(self._refresh_project_tab)
         self.refresh_projects()
         self.refresh_segments()
 
+    def _refresh_project_tab(self, index):
+        if index == 0:
+            self.refresh_projects()
+
     def refresh_projects(self, *_):
-        self.projects.clear()
-        paths = list(dict.fromkeys(([str(self.context.root)] if self.context.root else []) + self.context.recent_projects()))
+        active_root = self.context.root
+        active_document = self.context.document
+        paths = list(dict.fromkeys(([str(active_root)] if active_root else []) + self.context.recent_projects()))
+        self.projects.setRowCount(0)
+        active_count = 0
+        seen = set()
         for path in paths:
+            available = True
             try:
                 root, document = load_project(path)
+                if root == active_root and active_document is not None:
+                    document = active_document
                 segments = discover_segments(root, document)
-                label = f'{document["title"]}  ·  {len(segments)} segments'
+                settings = document.get("settings", {})
+                values = [
+                    str(document.get("title") or root.name),
+                    f"{settings.get('width', '?')} × {settings.get('height', '?')}",
+                    f"{settings.get('fps', '?')} fps",
+                    str(root), str(len(segments)), "",
+                ]
             except (OSError, ValueError, KeyError):
-                root, segments, label = Path(path), [], f"{Path(path).name}  ·  Unavailable"
-            item = QListWidgetItem(label)
-            item.setData(Qt.ItemDataRole.UserRole, str(root))
-            item.setToolTip(str(root))
-            if not segments:
-                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled & ~Qt.ItemFlag.ItemIsSelectable)
-            self.projects.addItem(item)
-        self.open_button.setEnabled(False)
+                root, segments, available = Path(path), [], False
+                values = [root.name or str(path), "Unavailable", "—", str(path), "—", ""]
+            if root in seen:
+                continue
+            seen.add(root)
+            enabled = available and bool(segments)
+            if root == active_root:
+                active_count = len(segments)
+            row = self.projects.rowCount()
+            self.projects.insertRow(row)
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, str(root))
+                if column == 4:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if not enabled:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled & ~Qt.ItemFlag.ItemIsSelectable)
+                    item.setForeground(QColor("#9ca3af"))
+                self.projects.setItem(row, column, item)
+            actions = QWidget(self.projects)
+            action_layout = QHBoxLayout(actions)
+            action_layout.setContentsMargins(4, 4, 4, 4)
+            button = ActionButton("Open", "primary" if enabled else "secondary")
+            button.setFixedSize(96, 34)
+            button.setEnabled(enabled)
+            button.setToolTip("Open HyperFrames segments" if enabled else
+                              "No HyperFrames segments" if available else "Project unavailable")
+            button.clicked.connect(lambda _checked=False, target=root: self.open_project(target))
+            action_layout.addWidget(button, 0, Qt.AlignmentFlag.AlignCenter)
+            self.projects.setCellWidget(row, 5, actions)
+            self.projects.setRowHeight(row, 56)
 
-    def open_project(self, item):
-        if item is None or not item.flags() & Qt.ItemFlag.ItemIsEnabled:
+        has_projects = self.projects.rowCount() > 0
+        self.projects.setVisible(has_projects)
+        self.projects_empty.setVisible(not has_projects)
+        self.projects.setMaximumHeight(max(240, min(460, 44 + self.projects.rowCount() * 56)))
+        if active_root and active_document:
+            settings = active_document.get("settings", {})
+            self.active_project_details.setText(
+                f"{active_document.get('title', active_root.name)}\n{active_root}\n"
+                f"{settings.get('width', '?')} × {settings.get('height', '?')} · "
+                f"{settings.get('fps', '?')} fps · {active_count} HyperFrames segment{'s' if active_count != 1 else ''}"
+            )
+        else:
+            self.active_project_details.setText("No project is open.")
+        self.open_button.setEnabled(active_count > 0)
+
+    def _activate_project_row(self, item):
+        if item is not None and item.flags() & Qt.ItemFlag.ItemIsEnabled:
+            first = self.projects.item(item.row(), 0)
+            if first:
+                self.open_project(first.data(Qt.ItemDataRole.UserRole))
+
+    def open_project(self, path):
+        if not path:
             return
         try:
-            path = item.data(Qt.ItemDataRole.UserRole)
-            if self.context.root != Path(path):
-                self.context.open(path)
+            root, document = load_project(path)
+            if self.context.root == root and self.context.document is not None:
+                document = self.context.document
+            # Recheck on activation in case files changed after populating the table.
+            if not discover_segments(root, document):
+                self.refresh_projects()
+                return
+            if self.context.root != root:
+                self.context.open(root)
             self.refresh_segments()
             self.workspace_tabs.setCurrentIndex(1)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, KeyError) as exc:
             QMessageBox.warning(self, "Open Project", str(exc))
 
     def refresh_segments(self, *_):
