@@ -108,9 +108,11 @@ def fetch_allowed(url, **kwargs):
 
 
 def download_image(image_url, dst_dir, file_name, timeout=20,
-                   proxy_type=None, proxy=None, quality=None):
+                   proxy_type=None, proxy=None, quality=None, cancel_event=None, log=print):
+    if cancel_event is not None and cancel_event.is_set():
+        return False
     if not allowed(image_url):
-        print("Skipped: Alamy source")
+        log("Skipped: Alamy source")
         return False
 
     quality = quality if quality is not None else ImageQuality(dst_dir)
@@ -122,10 +124,12 @@ def download_image(image_url, dst_dir, file_name, timeout=20,
     deadline = time.monotonic() + max(25, request_timeout * 3)
 
     for attempt in range(3):
+        if cancel_event is not None and cancel_event.is_set():
+            return False
         try:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                print(f"## Skip: download time budget exhausted  {image_url}")
+                log(f"## Skip: download time budget exhausted  {image_url}")
                 return False
 
             timeout_pair = (min(request_timeout, remaining), min(request_timeout, remaining))
@@ -139,7 +143,7 @@ def download_image(image_url, dst_dir, file_name, timeout=20,
                 if content_length:
                     try:
                         if int(content_length) > MAX_IMAGE_BYTES:
-                            print(f"## Skip: image exceeds {MAX_IMAGE_BYTES // (1024 * 1024)} MiB  {image_url}")
+                            log(f"## Skip: image exceeds {MAX_IMAGE_BYTES // (1024 * 1024)} MiB  {image_url}")
                             return False
                     except (TypeError, ValueError):
                         pass
@@ -148,24 +152,30 @@ def download_image(image_url, dst_dir, file_name, timeout=20,
                 # extending the buffer. No unbounded response.content allocation.
                 data = bytearray()
                 for chunk in response.iter_content(chunk_size=64 * 1024):
+                    if cancel_event is not None and cancel_event.is_set():
+                        return False
                     if not chunk:
                         continue
                     if time.monotonic() >= deadline:
-                        print(f"## Skip: download time budget exhausted  {image_url}")
+                        log(f"## Skip: download time budget exhausted  {image_url}")
                         return False
                     if len(data) + len(chunk) > MAX_IMAGE_BYTES:
-                        print(f"## Skip: image exceeds {MAX_IMAGE_BYTES // (1024 * 1024)} MiB  {image_url}")
+                        log(f"## Skip: image exceeds {MAX_IMAGE_BYTES // (1024 * 1024)} MiB  {image_url}")
                         return False
                     data.extend(chunk)
 
+            if cancel_event is not None and cancel_event.is_set():
+                return False
             digest, file_type, reason = quality.inspect(data)
             if reason:
-                print(f"## Skip: {reason}  {image_url}")
+                log(f"## Skip: {reason}  {image_url}")
                 return False
 
             with quality.lock:
+                if cancel_event is not None and cancel_event.is_set():
+                    return False
                 if digest in quality.hashes:
-                    print(f"## Skip: duplicate image  {image_url}")
+                    log(f"## Skip: duplicate image  {image_url}")
                     return False
                 quality.hashes.add(digest)
 
@@ -195,16 +205,16 @@ def download_image(image_url, dst_dir, file_name, timeout=20,
             with quality.lock:
                 quality.saved_paths.append(path)
 
-            print(f"## OK:  {os.path.basename(path)}  {image_url}")
+            log(f"## OK:  {os.path.basename(path)}  {image_url}")
             return True
 
         except Exception as exc:
             if isinstance(exc, requests.exceptions.HTTPError) and exc.response is not None:
                 if exc.response.status_code == 403:
-                    print(f"## Skip: HTTP 403 Forbidden (no retry)  {image_url}")
+                    log(f"## Skip: HTTP 403 Forbidden (no retry)  {image_url}")
                     return False
             if attempt == 2:
-                print(f"## Fail:  {image_url}  {exc}")
+                log(f"## Fail:  {image_url}  {exc}")
             else:
                 time.sleep(0.25 * (attempt + 1))
 
@@ -212,11 +222,13 @@ def download_image(image_url, dst_dir, file_name, timeout=20,
 
 
 def download_images(image_urls, dst_dir, file_prefix="img", concurrency=DEFAULT_DOWNLOAD_WORKERS,
-                    timeout=20, proxy_type=None, proxy=None, target=None, saved_paths=None):
+                    timeout=20, proxy_type=None, proxy=None, target=None, saved_paths=None,
+                    cancel_event=None, on_result=None, log=print, quality=None):
     urls = list(dict.fromkeys(url for url in image_urls if url))
     target = len(urls) if target is None else max(0, target)
     os.makedirs(dst_dir, exist_ok=True)
-    quality = ImageQuality(dst_dir)
+    quality = quality if quality is not None else ImageQuality(dst_dir)
+    start_paths = len(quality.saved_paths)
 
     try:
         requested_workers = int(concurrency)
@@ -224,34 +236,41 @@ def download_images(image_urls, dst_dir, file_prefix="img", concurrency=DEFAULT_
         requested_workers = DEFAULT_DOWNLOAD_WORKERS
     workers = min(MAX_DOWNLOAD_WORKERS, max(1, requested_workers))
     if requested_workers > MAX_DOWNLOAD_WORKERS:
-        print(f"Download concurrency limited to {MAX_DOWNLOAD_WORKERS} workers for stability.")
+        log(f"Download concurrency limited to {MAX_DOWNLOAD_WORKERS} workers for stability.")
 
     successes = attempted = 0
     # Submit only one bounded group at a time. The executor never accumulates
     # thousands of pending futures or image buffers.
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
         while successes < target and attempted < len(urls):
+            if cancel_event is not None and cancel_event.is_set():
+                break
             size = min(workers, target - successes, len(urls) - attempted)
             jobs = []
             for index in range(attempted, attempted + size):
                 name = f"{file_prefix}_{index:04d}"
                 jobs.append(executor.submit(
                     download_image, urls[index], dst_dir, name, timeout,
-                    proxy_type, proxy, quality
+                    proxy_type, proxy, quality, cancel_event, log
                 ))
             attempted += size
 
             for job in concurrent.futures.as_completed(jobs):
+                ok = False
                 try:
-                    if job.result():
+                    ok = bool(job.result())
+                    if ok:
                         successes += 1
                 except Exception as exc:
-                    print(f"Download worker failed safely: {exc}")
+                    log(f"Download worker failed safely: {exc}")
+                if on_result is not None:
+                    on_result(ok)
 
-    print(
+    log(
         f"Download summary: {successes}/{target} successful; "
         f"{attempted-successes} failed attempts; {max(0, target-successes)} shortfall."
     )
     if saved_paths is not None:
-        saved_paths.extend(quality.saved_paths)
+        saved_paths.extend(quality.saved_paths[start_paths:])
     return successes
+

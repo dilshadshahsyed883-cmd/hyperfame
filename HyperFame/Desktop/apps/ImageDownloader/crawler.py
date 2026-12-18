@@ -14,8 +14,6 @@ import json
 import shutil
 
 from urllib.parse import unquote, quote
-from selenium import webdriver
-from selenium.webdriver.common.by import By
 import requests
 from concurrent import futures
 
@@ -70,6 +68,7 @@ def google_gen_query_url(keywords, face_only=False, safe_mode=False, image_type=
 
 
 def google_image_url_from_webpage(driver, max_number, quiet=False):
+    from selenium.webdriver.common.by import By
     thumb_elements_old = []
     thumb_elements = []
     while True:
@@ -155,6 +154,7 @@ def bing_gen_query_url(keywords, face_only=False, safe_mode=False, image_type=No
 
 
 def bing_image_url_from_webpage(driver):
+    from selenium.webdriver.common.by import By
     image_urls = list()
 
     time.sleep(10)
@@ -185,7 +185,7 @@ def bing_image_url_from_webpage(driver):
 
 def iter_bing_image_batches(keywords, face_only=False, safe_mode=False,
                             proxy=None, proxy_type=None, max_pages=100,
-                            image_type=None, color=None):
+                            image_type=None, color=None, cancel_event=None, log=print):
     """Fetch new pages lazily, keeping offsets independent of filtered results."""
     from urllib.parse import parse_qs, urlsplit
     proxies = None
@@ -196,8 +196,10 @@ def iter_bing_image_batches(keywords, face_only=False, safe_mode=False,
     seen = set()
     stalled = 0
     for page in range(max_pages):
+        if cancel_event is not None and cancel_event.is_set():
+            return
         first = 1 + page * 35
-        print(f"Search page {page + 1}: offset {first}")
+        log(f"Search page {page + 1}: offset {first}")
         try:
             response = requests.get('https://www.bing.com/images/async',
                                     params={'q': keywords, 'first': first, 'count': 35,
@@ -210,7 +212,7 @@ def iter_bing_image_batches(keywords, face_only=False, safe_mode=False,
             finally:
                 response.close()
         except requests.RequestException as exc:
-            print(f'Search stopped: request failed: {exc}')
+            log(f'Search stopped: request failed: {exc}')
             return
         fresh = []
         new_raw = 0
@@ -222,16 +224,16 @@ def iter_bing_image_batches(keywords, face_only=False, safe_mode=False,
             if allowed(item):
                 fresh.append(item)
             else:
-                print('Skipped: Alamy source')
+                log('Skipped: Alamy source')
         # A blocked-only page still advances; repeated or empty pages get two retries.
         stalled = stalled + 1 if new_raw == 0 else 0
-        print(f'Search page {page + 1}: {len(raw)} results, {len(fresh)} new eligible URLs')
+        log(f'Search page {page + 1}: {len(raw)} results, {len(fresh)} new eligible URLs')
         if fresh:
             yield fresh
         if stalled >= 3:
-            print('Search stopped: 3 consecutive pages contained no new image URLs (empty/repeated results).')
+            log('Search stopped: 3 consecutive pages contained no new image URLs (empty/repeated results).')
             return
-    print(f'Search stopped: safety limit of {max_pages} pages reached.')
+    log(f'Search stopped: safety limit of {max_pages} pages reached.')
 
 
 def bing_get_image_url_using_api(keywords, max_number=10000, face_only=False,
@@ -266,6 +268,7 @@ def baidu_gen_query_url(keywords, face_only=False, safe_mode=False, color=None):
 
 
 def baidu_image_url_from_webpage(driver):
+    from selenium.webdriver.common.by import By
     time.sleep(10)
     image_elements = driver.find_elements(By.CLASS_NAME, "imgitem")
     image_urls = list()
@@ -397,6 +400,7 @@ def crawl_image_urls(keywords, engine="Google", max_number=10000,
     image_urls = []
 
     if browser != "api":
+        from selenium import webdriver
         browser = str.lower(browser)
         chrome_path = shutil.which("chromedriver")
         chrome_options = webdriver.ChromeOptions()
@@ -445,4 +449,5 @@ def crawl_image_urls(keywords, engine="Google", max_number=10000,
         output_num, len(image_urls)), quiet)
 
     return image_urls[0:output_num]
+
 

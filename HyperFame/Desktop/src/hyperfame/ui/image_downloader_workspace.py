@@ -1,241 +1,330 @@
-"""Native PySide6 Image Downloader panel using the staged, audited backend."""
+"""Native project-local image downloader and finishing tools."""
 from __future__ import annotations
 
-from contextlib import redirect_stdout
-from io import StringIO
 from pathlib import Path
-import os
 import re
 import sys
 import threading
+import time
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QCheckBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
-    QLineEdit, QMessageBox, QProgressBar, QPushButton, QSpinBox,
-    QPlainTextEdit, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+    QLabel, QMessageBox, QProgressBar, QPushButton, QSpinBox,
+    QPlainTextEdit, QTableWidget, QTableWidgetItem, QHeaderView,
+    QAbstractItemView, QVBoxLayout, QWidget,
 )
+
+backend = Path(__file__).resolve().parents[3] / "apps" / "ImageDownloader"
+if str(backend) not in sys.path:
+    sys.path.insert(0, str(backend))
 
 
 class _ImageDownloadWorker(QThread):
     log = Signal(str)
+    row_changed = Signal(int, int, str)
+    progress = Signal(int)
     finished_result = Signal(dict)
 
-    def __init__(self, keywords: list[str], output: str, count: int,
-                 workers: int, safe_search: bool, parent=None):
+    def __init__(self, jobs, output, workers, image_type, color, face_only,
+                 auto_finish, mode=None, parent=None):
         super().__init__(parent)
-        self.keywords = keywords
-        self.output = output
-        self.count = count
-        self.workers = workers
-        self.safe_search = safe_search
+        self.jobs, self.output, self.workers = jobs, Path(output), workers
+        self.image_type, self.color, self.face_only = image_type, color, face_only
+        self.auto_finish, self.mode = auto_finish, mode
         self._cancel = threading.Event()
 
     def cancel(self):
         self._cancel.set()
 
-    def _emit_capture(self, buffer: StringIO):
-        value = buffer.getvalue()
-        if value:
-            for line in value.splitlines():
-                self.log.emit(line)
-
     def run(self):
-        backend = Path(__file__).resolve().parents[3] / "apps" / "ImageDownloader"
-        backend_path = str(backend)
-        if backend_path not in sys.path:
-            sys.path.insert(0, backend_path)
-        import crawler
-        import downloader
-        os.makedirs(self.output, exist_ok=True)
-        saved = []
-        completed = 0
-        failures = []
+        saved = completed = exported = failed = 0
+        target = sum(count for _, count in self.jobs)
         try:
-            for keyword in self.keywords:
-                if self._cancel.is_set():
-                    break
-                self.log.emit(f"Searching Bing Images: {keyword}")
-                buffer = StringIO()
-                try:
-                    with redirect_stdout(buffer):
-                        batches = crawler.iter_bing_image_batches(
-                            keyword, safe_mode=self.safe_search, max_pages=30
-                        )
-                        for batch_no, batch in enumerate(batches, 1):
-                            if self._cancel.is_set() or completed >= self.count:
+            from project_tools import finish_image, project_images
+            self.output.mkdir(parents=True, exist_ok=True)
+            if self.mode:
+                paths = project_images(self.output)
+                if self.mode == 'convert':
+                    paths = [p for p in paths if p.suffix.lower() == '.webp']
+                target = len(paths)
+                for source in paths:
+                    if self._cancel.is_set():
+                        break
+                    try:
+                        result = finish_image(source, self.output, self.mode)
+                        if result:
+                            exported += 1
+                            self.log.emit(f"Exported: {result.name}")
+                    except Exception as exc:
+                        failed += 1
+                        self.log.emit(f"{source.name}: {exc}")
+                    completed += 1
+                    self.progress.emit(completed * 100 // max(1, target))
+            else:
+                import crawler
+                import downloader
+                quality = downloader.ImageQuality(self.output)
+                for row, (keyword, count) in enumerate(self.jobs):
+                    if self._cancel.is_set():
+                        self.row_changed.emit(row, 0, "Cancelled")
+                        continue
+                    done = 0
+                    paths = []
+                    self.row_changed.emit(row, 0, "Searching")
+                    prefix = re.sub(r"[^A-Za-z0-9._-]+", "_", keyword).strip("._")[:48] or "image"
+                    def result(ok):
+                        nonlocal done, saved
+                        if ok:
+                            done += 1
+                            saved += 1
+                        self.row_changed.emit(row, done, "Downloading")
+                        self.progress.emit(saved * 100 // max(1, target))
+                    error = False
+                    try:
+                        for page, batch in enumerate(crawler.iter_bing_image_batches(
+                            keyword, face_only=self.face_only, safe_mode=True,
+                            max_pages=100, image_type=self.image_type, color=self.color,
+                            cancel_event=self._cancel, log=self.log.emit
+                        ), 1):
+                            if self._cancel.is_set() or done >= count:
                                 break
-                            self.log.emit(f"Downloading batch {batch_no} for: {keyword}")
-                            remaining = self.count - completed
-                            safe_prefix = re.sub(r"[^A-Za-z0-9._-]+", "_", keyword).strip("._")[:48] or "image"
-                            completed += downloader.download_images(
-                                image_urls=batch,
-                                dst_dir=self.output,
-                                file_prefix=safe_prefix,
-                                concurrency=self.workers,
-                                timeout=15,
-                                target=remaining,
-                                saved_paths=saved,
+                            downloader.download_images(
+                                batch, str(self.output), file_prefix=f"{prefix}_{page:03d}",
+                                concurrency=self.workers, timeout=15, target=count-done,
+                                saved_paths=paths, cancel_event=self._cancel,
+                                on_result=result, log=self.log.emit, quality=quality,
                             )
-                            self._emit_capture(buffer)
-                            buffer = StringIO()
-                            self.log.emit(f"Progress: {completed}/{self.count} images")
-                            if completed >= self.count:
+                            if done >= count:
                                 break
-                except Exception as exc:
-                    failures.append(f"{keyword}: {exc}")
-                    self.log.emit(f"Search failed for '{keyword}': {exc}")
-                finally:
-                    self._emit_capture(buffer)
-            self.finished_result.emit({
-                "downloaded": completed,
-                "target": self.count,
-                "cancelled": self._cancel.is_set(),
-                "saved": saved,
-                "failures": failures,
-            })
+                        if self.auto_finish and not self._cancel.is_set():
+                            self.row_changed.emit(row, done, "Finishing")
+                            for source in paths:
+                                if self._cancel.is_set():
+                                    break
+                                try:
+                                    target_file = finish_image(source, self.output)
+                                    exported += 1
+                                    self.log.emit(f"Exported: {target_file.name}")
+                                except Exception as exc:
+                                    failed += 1
+                                    self.log.emit(f"Finishing failed: {exc}")
+                    except Exception as exc:
+                        error = True
+                        failed += 1
+                        self.log.emit(f"{keyword}: {exc}")
+                    state = ("Cancelled" if self._cancel.is_set() else
+                             "Error" if error else "Complete" if done == count else "Partial")
+                    self.row_changed.emit(row, done, state)
         except Exception as exc:
-            self.finished_result.emit({
-                "downloaded": completed, "target": self.count,
-                "cancelled": self._cancel.is_set(), "saved": saved,
-                "failures": failures + [str(exc)],
-            })
+            failed += 1
+            self.log.emit(f"Error: {exc}")
+        finally:
+            self.finished_result.emit(dict(saved=saved, target=target, exported=exported,
+                                           completed=completed, failed=failed, mode=self.mode,
+                                           cancelled=self._cancel.is_set(), output=str(self.output)))
 
 
 class ImageDownloaderWorkspace(QWidget):
-    """Image search and batch downloader embedded in the Pre-Process tab."""
+    """Image search and processing embedded in Pre-Process."""
 
     def __init__(self, project_context, parent=None):
         super().__init__(parent)
         self.project_context = project_context
-        self.worker: _ImageDownloadWorker | None = None
-        self.output_dir = Path(project_context.root).resolve() if project_context.root else None
+        self.worker = None
+        self.output_dir = None
+        self._started = 0
+        self._result = None
         self._build()
 
     def _build(self):
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
-        root.setSpacing(10)
-
         panel = QFrame()
         panel.setObjectName("Panel")
         form = QFormLayout(panel)
-        form.setContentsMargins(16, 14, 16, 14)
-        form.setVerticalSpacing(9)
-
         self.keywords = QPlainTextEdit()
-        self.keywords.setPlaceholderText("Enter image search terms, one per line")
-        self.keywords.setMaximumHeight(100)
+        self.keywords.setPlaceholderText("Search term, optional count (one per line)\nJustin Herbert, 20")
+        self.keywords.setMaximumHeight(85)
         form.addRow("Search terms", self.keywords)
-
+        self.import_button = QPushButton("Import TXT")
+        self.import_button.clicked.connect(self._import)
         self.count = QSpinBox()
         self.count.setRange(1, 1000)
         self.count.setValue(30)
-        form.addRow("Images per run", self.count)
-
         self.workers = QSpinBox()
         self.workers.setRange(1, 4)
         self.workers.setValue(4)
-        form.addRow("Download workers", self.workers)
-
-        self.safe_search = QCheckBox("Enable Bing safe search")
-        self.safe_search.setChecked(True)
-        form.addRow("Search safety", self.safe_search)
-
-        self.output_label = QLabel(str(self.output_dir))
+        options = QHBoxLayout()
+        for widget in (self.import_button, QLabel("Default count"), self.count,
+                       QLabel("Workers"), self.workers):
+            options.addWidget(widget)
+        options.addStretch()
+        form.addRow(options)
+        self.image_type = QComboBox()
+        for label, value in [("Any type", None), ("Photo", "photo"), ("Clip art", "clipart"), ("Line drawing", "linedrawing")]:
+            self.image_type.addItem(label, value)
+        self.color = QComboBox()
+        for label, value in [("Any color", None), ("Color", "color"), ("Black & white", "bw")] + [(c.title(), c) for c in ("red", "blue", "green", "yellow", "black", "white", "orange", "purple", "brown", "pink")]:
+            self.color.addItem(label, value)
+        self.face_only = QCheckBox("Faces")
+        self.auto_finish = QCheckBox("Auto-finish to Clips")
+        filters = QHBoxLayout()
+        for widget in (self.image_type, self.color, self.face_only, self.auto_finish):
+            filters.addWidget(widget)
+        form.addRow("Filters", filters)
+        self.output_label = QLabel()
         self.output_label.setWordWrap(True)
-        form.addRow("Save images to project folder", self.output_label)
-
+        form.addRow("Project folder", self.output_label)
         actions = QHBoxLayout()
         self.start_button = QPushButton("Search & Download")
         self.start_button.setObjectName("PrimaryButton")
         self.start_button.clicked.connect(self._start)
         self.cancel_button = QPushButton("Cancel")
-        self.cancel_button.setObjectName("GhostButton")
-        self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self._cancel)
-        actions.addWidget(self.start_button)
-        actions.addWidget(self.cancel_button)
-        actions.addStretch(1)
-        form.addRow("", actions)
-
+        self.open_button = QPushButton("Open folder")
+        self.open_button.clicked.connect(self._open)
+        for widget in (self.start_button, self.cancel_button, self.open_button):
+            actions.addWidget(widget)
+        actions.addStretch()
+        form.addRow(actions)
+        tools = QHBoxLayout()
+        self.tool_buttons = []
+        for label, mode in [("WebP → JPG", "convert"), ("Collect images", "collect"), ("Finish 16:9", "finish")]:
+            button = QPushButton(label)
+            button.clicked.connect(lambda _checked=False, choice=mode: self._start(choice))
+            tools.addWidget(button)
+            self.tool_buttons.append(button)
+        form.addRow("Project images → Clips", tools)
         root.addWidget(panel)
+        self.queue = QTableWidget(0, 4)
+        self.queue.setHorizontalHeaderLabels(["Search term", "Target", "Saved", "Status"])
+        self.queue.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col in (1, 2, 3):
+            self.queue.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        self.queue.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.queue.setMaximumHeight(180)
+        root.addWidget(self.queue)
+        progress_line = QHBoxLayout()
         self.progress = QProgressBar()
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        root.addWidget(self.progress)
-        self.status = QLabel("Ready · Bing Images API · duplicate detection and image validation enabled")
-        self.status.setObjectName("Muted")
+        self.elapsed = QLabel("00:00")
+        progress_line.addWidget(self.progress, 1)
+        progress_line.addWidget(self.elapsed)
+        root.addLayout(progress_line)
+        self.status = QLabel("Ready · Bing strict search")
         self.status.setWordWrap(True)
         root.addWidget(self.status)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
-        self.log.setPlaceholderText("Search and download activity appears here.")
+        self.log.setMaximumBlockCount(2000)
         root.addWidget(self.log, 1)
+        self.timer = QTimer(self)
+        self.timer.setInterval(1000)
+        self.timer.timeout.connect(self._tick)
         self.project_context.projectChanged.connect(self._project_changed)
         self.project_context.projectUpdated.connect(self._project_changed)
         self._project_changed()
 
     def _project_changed(self, *_args):
-        root = self.project_context.root
-        self.output_dir = Path(root).expanduser().resolve() if root else None
-        self.output_label.setText(str(self.output_dir) if self.output_dir else "Open a project to set the output folder")
-        self.start_button.setEnabled(bool(self.output_dir))
+        path = self.project_context.root
+        self.output_dir = Path(path).expanduser().resolve() if path else None
+        self.output_label.setText(str(self.output_dir) if self.output_dir else "Open a project")
+        self._controls()
 
-    def _start(self):
-        if self.worker and self.worker.isRunning():
+    def _controls(self):
+        busy = self.worker is not None
+        for widget in (self.start_button, self.open_button, *self.tool_buttons):
+            widget.setEnabled(bool(self.output_dir) and not busy)
+        for widget in (self.keywords, self.import_button, self.count, self.workers,
+                       self.image_type, self.color, self.face_only, self.auto_finish):
+            widget.setEnabled(not busy)
+        self.cancel_button.setEnabled(busy and not self.worker._cancel.is_set())
+
+    def _import(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Import search terms", "", "Text files (*.txt);;All files (*)")
+        if path:
+            try:
+                self.keywords.appendPlainText(Path(path).read_text(encoding="utf-8-sig"))
+            except (OSError, UnicodeError) as exc:
+                QMessageBox.warning(self, "Import failed", str(exc))
+
+    def _open(self):
+        if self.output_dir and self.output_dir.is_dir():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.output_dir)))
+
+    def _start(self, mode=None):
+        # QPushButton.clicked can provide a boolean.
+        mode = mode if isinstance(mode, str) else None
+        if self.worker is not None or not self.output_dir:
             return
-        if not self.output_dir:
-            QMessageBox.information(self, "Image Downloader", "Open a project first.")
+        jobs = []
+        try:
+            if not mode:
+                from project_tools import parse_queue
+                jobs = parse_queue(self.keywords.toPlainText(), self.count.value())
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            QMessageBox.warning(self, "Image Downloader", str(exc))
             return
-        terms = [line.strip() for line in self.keywords.toPlainText().splitlines() if line.strip()]
-        if not terms:
-            QMessageBox.information(self, "Image Downloader", "Enter at least one search term.")
-            return
-        self.output_dir.mkdir(parents=True, exist_ok=True)
+        self.queue.setRowCount(len(jobs))
+        for row, (term, count) in enumerate(jobs):
+            for col, value in enumerate((term, count, 0, "Queued")):
+                self.queue.setItem(row, col, QTableWidgetItem(str(value)))
         self.progress.setValue(0)
         self.log.clear()
-        self.status.setText("Searching and downloading…")
-        self.start_button.setEnabled(False)
-        self.cancel_button.setEnabled(True)
-        self.worker = _ImageDownloadWorker(
-            terms, str(self.output_dir), self.count.value(),
-            self.workers.value(), self.safe_search.isChecked(), self
-        )
-        self.worker.log.connect(self._on_log)
-        self.worker.finished_result.connect(self._on_finished)
+        self.status.setText("Processing…" if mode else "Searching and downloading…")
+        self._started = time.monotonic()
+        self._tick()
+        self.timer.start()
+        self._result = None
+        self.worker = _ImageDownloadWorker(jobs, self.output_dir, self.workers.value(),
+            self.image_type.currentData(), self.color.currentData(), self.face_only.isChecked(),
+            self.auto_finish.isChecked(), mode, self)
+        self.worker.log.connect(self.log.appendPlainText)
+        self.worker.row_changed.connect(self._row)
+        self.worker.progress.connect(self.progress.setValue)
+        self.worker.finished_result.connect(self._record)
+        self.worker.finished.connect(self._finished)
+        self._controls()
         self.worker.start()
 
+    def _row(self, row, saved, state):
+        self.queue.item(row, 2).setText(str(saved))
+        self.queue.item(row, 3).setText(state)
+
+    def _tick(self):
+        elapsed = int(time.monotonic() - self._started)
+        self.elapsed.setText(f"{elapsed // 60:02d}:{elapsed % 60:02d}")
+
     def _cancel(self):
-        if self.worker and self.worker.isRunning():
+        if self.worker:
             self.worker.cancel()
-            self.status.setText("Cancelling after the current download batch…")
-            self.cancel_button.setEnabled(False)
+            self.status.setText("Cancelling active work…")
+            self._controls()
 
-    def _on_log(self, message: str):
-        self.log.appendPlainText(message)
-        if message.startswith("Progress:"):
-            try:
-                done, total = message.split(":", 1)[1].strip().split("/")
-                self.progress.setValue(min(100, int(done) * 100 // max(1, int(total))))
-            except (ValueError, TypeError):
-                pass
+    def _record(self, result):
+        self._result = result
 
-    def _on_finished(self, result: dict):
-        self.start_button.setEnabled(True)
-        self.cancel_button.setEnabled(False)
-        done = int(result.get("downloaded", 0))
-        target = int(result.get("target", 0))
-        cancelled = bool(result.get("cancelled"))
-        self.progress.setValue(min(100, done * 100 // max(1, target)))
-        state = "Cancelled" if cancelled else ("Complete" if done >= target else "Finished with partial results")
-        self.status.setText(f"{state} · {done}/{target} images saved · {self.output_dir}")
-        for failure in result.get("failures", []):
-            self.log.appendPlainText(f"ERROR: {failure}")
-        self.log.appendPlainText(f"Saved {done} images to {self.output_dir}")
+    def _finished(self):
+        self.timer.stop()
+        self._tick()
+        result = self._result or {}
+        state = "Cancelled" if result.get("cancelled") else "Finished"
+        if result.get("failed"):
+            state += " with errors"
+        elif not result.get("mode") and result.get("saved", 0) < result.get("target", 0):
+            state += " with partial results"
+        details = (f"{result.get('exported', 0)} exported" if result.get("mode") else
+                   f"{result.get('saved', 0)}/{result.get('target', 0)} saved · {result.get('exported', 0)} exported")
+        self.status.setText(f"{state} · {details} · {result.get('output', '')}")
+        self.worker.deleteLater()
+        self.worker = None
+        self._controls()
 
     def closeEvent(self, event):
         if self.worker and self.worker.isRunning():
             self.worker.cancel()
-            self.worker.wait(3000)
+            event.ignore()
+            return
         super().closeEvent(event)

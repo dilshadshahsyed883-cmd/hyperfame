@@ -4,7 +4,6 @@ import shutil
 import re
 from pathlib import Path
 from PIL import Image, ImageOps
-from send2trash import send2trash
 
 TARGET_RATIO = 16 / 9
 EXTENSIONS = {'.jpg', '.jpeg', '.webp', '.png', '.gif', '.bmp', '.tif', '.tiff', '.avif', '.heic', '.heif'}
@@ -91,6 +90,7 @@ def to_jpg(source, log=print):
         raise
     # A recycle failure keeps the valid JPG AND the original.
     try:
+        from send2trash import send2trash
         send2trash(str(source.resolve()))
         log(f'JPG verified; WebP recycled: {source.name}')
     except Exception as exc:
@@ -165,3 +165,4 @@ def process_paths(paths, mode='finish', group=None, destination=None, log=print)
     summary = f'Finished: {complete} successful, {skipped} skipped, {failed} failed'
     log(summary)
     return summary
+
