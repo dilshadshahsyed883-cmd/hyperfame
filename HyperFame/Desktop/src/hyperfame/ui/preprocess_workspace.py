@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QThread
+from hyperfame.ui.preprocess_jobs import PreProcessJobsPanel
 from pathlib import Path
 import sys
 
@@ -54,11 +55,13 @@ class PreProcessWorkspace(QWidget):
                 page = self._placeholder_page(title)
             self.pages.addTab(page, f"{index + 1}. {label}")
 
-        root.addWidget(self.pages)
+        root.addWidget(self.pages, 1)
+        self.jobs = PreProcessJobsPanel(self.pages, [label for label, _ in self.APPS], self)
+        root.addWidget(self.jobs)
         self.project_context.switch_guard = self.has_active_jobs
 
     def has_active_jobs(self) -> bool:
-        return any(thread.isRunning() for thread in self.findChildren(QThread))
+        return self.jobs.has_active_jobs()
 
     def _image_downloader_page(self) -> QWidget:
         page = QWidget()

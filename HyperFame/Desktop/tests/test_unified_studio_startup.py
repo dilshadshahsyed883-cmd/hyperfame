@@ -75,3 +75,28 @@ def test_unified_studio_starts_without_optional_render_engines(tmp_path, monkeyp
         assert not workspace.ai_video_studio._controller.isVisible()
     finally:
         window.close()
+
+
+
+def test_all_preprocess_tabs_construct_without_fallback(tmp_path, monkeypatch):
+    from hyperfame.core.project_context import ProjectContext
+    from hyperfame.ui.preprocess_workspace import PreProcessWorkspace
+    from hyperfame.ui.edge_tts_workspace import EdgeTTSWorkspace
+    monkeypatch.setattr(EdgeTTSWorkspace, "load_voices", lambda self: None)
+    app = QApplication.instance() or QApplication([])
+    settings = SettingsStore(tmp_path / "settings.json")
+    context = ProjectContext(settings)
+    workspace = PreProcessWorkspace(settings, context)
+    try:
+        names = ["ImageDownloaderWorkspace", "EdgeTTSWorkspace", "SupportingClipsWorkspace",
+                 "BRollExtractorWorkspace", "YouTubeDownloaderWorkspace", "MediaInventoryWorkspace"]
+        assert workspace.pages.count() == len(names)
+        for i, name in enumerate(names):
+            page = workspace.pages.widget(i)
+            children = [type(child).__name__ for child in page.children()]
+            assert name in children, (name, children)
+        workspace.show()
+        app.processEvents()
+        assert not workspace.has_active_jobs()
+    finally:
+        workspace.close()

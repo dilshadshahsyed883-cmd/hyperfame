@@ -149,6 +149,9 @@ class StudioWorkspace(QWidget):
             title.setStyleSheet("font-weight: 600;")
             grid.addWidget(title, index, 0, Qt.AlignmentFlag.AlignVCenter)
             grid.addWidget(controls, index, 1)
+        # Widgets previously hosted in hidden tabs retain their explicit hidden state after reparenting.
+        for controls in self.export_rows.values():
+            controls.show()
         grid.setRowStretch(len(self.export_rows) + 1, 1)
         scroll.setWidget(rows)
         layout.addWidget(scroll, 1)
@@ -291,3 +294,4 @@ class StudioWorkspace(QWidget):
         self.browser_preview.close()
         self.hyperframes.stop_all_processes()
         super().closeEvent(event)
+

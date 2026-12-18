@@ -178,7 +178,8 @@ class ImageDownloaderWorkspace(QWidget):
         self.face_only = QCheckBox("Faces")
         self.auto_finish = QCheckBox("Auto-finish to Clips")
         filters = QHBoxLayout()
-        for widget in (self.image_type, self.color, self.face_only, self.auto_finish, self.min_short, self.min_long, self.aspect, self.crop_x,self.crop_y,self.crop_zoom):
+        self.skip_similar = QCheckBox("Skip similar images")
+        for widget in (self.image_type, self.color, self.face_only, self.auto_finish, self.skip_similar):
             filters.addWidget(widget)
         form.addRow("Filters", filters)
         self.min_short = QSpinBox(); self.min_short.setRange(450,4096); self.min_short.setValue(450)
@@ -265,7 +266,7 @@ class ImageDownloaderWorkspace(QWidget):
         for widget in (self.start_button, self.open_button, *self.tool_buttons):
             widget.setEnabled(bool(self.output_dir) and not busy)
         for widget in (self.keywords, self.import_button, self.count, self.workers,
-                       self.image_type, self.color, self.face_only, self.auto_finish, self.min_short, self.min_long, self.aspect, self.crop_x,self.crop_y,self.crop_zoom):
+                       self.image_type, self.color, self.face_only, self.auto_finish, self.skip_similar, self.min_short, self.min_long, self.aspect, self.crop_x,self.crop_y,self.crop_zoom):
             widget.setEnabled(not busy)
         self.cancel_button.setEnabled(busy and not self.worker._cancel.is_set())
 
@@ -331,7 +332,7 @@ class ImageDownloaderWorkspace(QWidget):
         self.worker = _ImageDownloadWorker(jobs, self.output_dir, self.workers.value(),
             self.image_type.currentData(), self.color.currentData(), self.face_only.isChecked(),
             self.auto_finish.isChecked(), mode, self,
-            (self.min_short.value(),self.min_long.value(),self.aspect.currentText()),
+            (self.min_short.value(),self.min_long.value(),self.aspect.currentText(),self.skip_similar.isChecked()),
             (self.crop_x.value(),self.crop_y.value(),self.crop_zoom.value()))
         self.worker.log.connect(self.log.appendPlainText)
         self.worker.row_changed.connect(self._row)

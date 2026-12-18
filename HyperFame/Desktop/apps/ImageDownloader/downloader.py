@@ -37,12 +37,16 @@ FORMAT_EXTENSIONS = {
 
 
 class ImageQuality:
-    def __init__(self, folder, min_short=450, min_long=800, aspect="any"):
+    def __init__(self, folder, min_short=450, min_long=800, aspect="any", skip_similar=False):
         self.lock = threading.Lock()
         self.hashes = set()
         self.saved_paths = []
         self.sources = []
         self.min_short, self.min_long, self.aspect = min_short, min_long, aspect
+        self.similarity = None
+        if skip_similar:
+            from hyperfame.core.image_similarity import SimilarityIndex
+            self.similarity = SimilarityIndex()
         # Hash existing files in chunks instead of reading every image into
         # memory at once. This also keeps startup predictable for large folders.
         for entry in os.scandir(folder):
@@ -54,6 +58,10 @@ class ImageQuality:
                         for chunk in iter(lambda: source.read(1024 * 1024), b""):
                             digest.update(chunk)
                     self.hashes.add(digest.digest())
+                    if self.similarity is not None:
+                        from hyperfame.core.image_similarity import fingerprint
+                        try:self.similarity.add(digest.digest(),fingerprint(entry.path))
+                        except (OSError,ValueError):pass
                 except OSError:
                     pass
 
@@ -175,13 +183,21 @@ def download_image(image_url, dst_dir, file_name, timeout=20,
                 log(f"## Skip: {reason}  {image_url}")
                 return False
 
+            signature = None
+            if quality.similarity is not None:
+                from hyperfame.core.image_similarity import fingerprint
+                signature = fingerprint(BytesIO(data))
             with quality.lock:
                 if cancel_event is not None and cancel_event.is_set():
                     return False
                 if digest in quality.hashes:
                     log(f"## Skip: duplicate image  {image_url}")
                     return False
+                if signature and quality.similarity.matches(signature,limit=1):
+                    log("## Skip: visually similar image")
+                    return False
                 quality.hashes.add(digest)
+                if signature:quality.similarity.add(digest,signature)
 
             # Exclusive creation prevents overwriting if another app instance
             # is writing to the same destination.
@@ -204,6 +220,7 @@ def download_image(image_url, dst_dir, file_name, timeout=20,
                 finally:
                     with quality.lock:
                         quality.hashes.discard(digest)
+                        if quality.similarity is not None:quality.similarity.remove(digest)
                 raise
 
             with quality.lock:

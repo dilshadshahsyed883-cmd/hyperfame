@@ -1,4 +1,4 @@
-"""Dispatch for the 44 headless engine MCP tools.
+"""Dispatch for the 47 headless engine MCP tools.
 
 HyperFrames, narration, GPU packaging and PowerShell reuse existing HyperFame
 modules. Native Concat export/preview calls are delegated to the shared headless
@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import sys
 import time
+import threading
 from typing import Any
 
 from .context import project_context, revision_for, resolve_path, save_project_context
@@ -30,6 +31,9 @@ class _Runtime:
         self.jobs = JobManager()
         self.current_narration: dict[str, str] = {}
         self.current_gpu: dict[str, str] = {}
+        self.current_preprocess: dict[str,str] = {}
+        self.preprocess_jobs: dict[str,str] = {}
+        self.preprocess_lock = threading.RLock()
         self.preview_sessions: dict[str, dict[str, Any]] = {}
 
 
@@ -385,6 +389,12 @@ def dispatch(name: str, arguments: dict[str, Any], services: Any) -> dict[str, A
     args = dict(arguments or {})
     runtime = _runtime(services)
     try:
+        if name in {"preprocess_start", "preprocess_status", "preprocess_cancel"}:
+            from . import preprocess
+            if name == "preprocess_start":
+                _authorize(services, name, args)
+                return preprocess.start(args, services, runtime)
+            return preprocess.status(args, services, runtime, cancel=name=="preprocess_cancel")
         if name == "hyperframes_doctor":
             return hyperframes.doctor(services)
         if name == "hyperframes_project":
@@ -593,3 +603,4 @@ def dispatch(name: str, arguments: dict[str, Any], services: Any) -> dict[str, A
         else:
             code = "internal_error"
         raise HeadlessMCPError(code, str(exc)) from exc
+

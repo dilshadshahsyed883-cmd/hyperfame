@@ -56,7 +56,7 @@ def _audio_project(tmp_path: Path):
     return root, project
 
 
-def test_catalog_registers_all_44_when_native_backend_is_available():
+def test_catalog_registers_all_47_when_native_backend_is_available():
     from hyperfame.modules.headless_engines.catalog import NATIVE_EXPORT_PREVIEW_TOOL_NAMES
 
     class Backend:
@@ -64,7 +64,7 @@ def test_catalog_registers_all_44_when_native_backend_is_available():
         def call_tool(self, name, arguments):
             return {"success": True, "state": "idle"}
 
-    assert len(TOOLS) == 44
+    assert len(TOOLS) == 47
     assert len(TOOL_NAMES) == len(set(TOOL_NAMES))
     assert not {"hyperframes_add_source", "hyperframes_media_probe", "hyperframes_media_filmstrip"} & set(TOOL_NAMES)
     registry = Registry()
@@ -80,7 +80,7 @@ def test_unavailable_native_backend_tools_are_not_advertised():
 
     registry = Registry()
     registered = register_tools(registry, {"disable_auto_concat_provider": True})
-    assert len(registered) == 33
+    assert len(registered) == 36
     assert not set(NATIVE_EXPORT_PREVIEW_TOOL_NAMES) & set(registered)
 
 
@@ -383,7 +383,7 @@ def test_individual_native_export_preview_providers_enable_registration():
     registry = Registry()
     providers = {name: (lambda arguments: {"success": True}) for name in NATIVE_EXPORT_PREVIEW_TOOL_NAMES}
     registered = register_tools(registry, {"providers": providers})
-    assert len(registered) == 44
+    assert len(registered) == 47
     assert set(NATIVE_EXPORT_PREVIEW_TOOL_NAMES).issubset(registered)
 
 
@@ -562,7 +562,7 @@ for line in sys.stdin:
     )
     services = {"concat_mcp_command": [sys.executable, str(fake_server)]}
     registry = Registry()
-    assert len(register_tools(registry, services)) == 44
+    assert len(register_tools(registry, services)) == 47
     provider = services["providers"]["export_preview"]
 
     output = tmp_path / "rendered.mp4"
@@ -637,8 +637,8 @@ def test_agent_one_registry_and_headless_services_contract():
     agent_one = register_agent_one(registry, services)
     agent_three = register_tools(registry, services)
     assert len(agent_one) == 30
-    assert len(agent_three) == 44
-    assert len(registry.tools) == 74
+    assert len(agent_three) == 47
+    assert len(registry.tools) == 77
     assert set(registry.tools) == set(agent_one) | set(agent_three)
     assert services.capabilities == agent_one + agent_three
     assert services.providers["export_preview"].available is True
@@ -718,3 +718,4 @@ def test_native_concat_source_build_requires_explicit_opt_in(monkeypatch, tmp_pa
 def test_powershell_execution_requires_explicit_confirmation():
     with pytest.raises(PermissionError, match="confirm:true"):
         service._powershell_execute({"command": "Get-Date"}, {}, service._runtime({}))
+

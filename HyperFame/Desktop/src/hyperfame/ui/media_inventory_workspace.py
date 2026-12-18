@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from hyperfame.core.media_library import scan_media_folder, referenced_media_paths
+from hyperfame.core.preprocess_inventory import inventory_report
 from hyperfame.ui.components import Panel, SectionHeading, muted
 
 
@@ -63,43 +63,10 @@ class _InventoryWorker(QThread):
 
     def run(self) -> None:
         try:
-            root = Path(self.folder).expanduser().resolve()
-            assets = scan_media_folder(root, probe_metadata=True, cancel_event=self.cancel_event,
-                                       progress=lambda n: self.progress.emit(f"Scanned {n} files…"))
-            references = referenced_media_paths(self.project_document, root)
-            normalized_references = {str(path).replace("\\","/").casefold() for path in references}
-            hashes: dict[str, list[int]] = defaultdict(list)
-            rows = []
-            for index, asset in enumerate(assets):
-                try:
-                    stat = Path(asset.path).stat()
-                    key = (asset.path, stat.st_size, stat.st_mtime_ns)
-                    file_hash = self.hash_cache.get(key) or _sha256(asset.path, self.cancel_event)
-                    self.hash_cache[key] = file_hash
-                    if file_hash:
-                        hashes[file_hash].append(index)
-                except InterruptedError:
-                    raise
-                except OSError:
-                    file_hash = ""
-                normalized_path = str(Path(asset.path).resolve()).replace("\\", "/").casefold()
-                referenced = normalized_path in normalized_references
-                self.progress.emit(f"Hashing {index + 1}/{len(assets)}…")
-                row = asset.to_dict()
-                row["status"] = "Referenced" if referenced else "Not referenced"
-                row["sha256"] = file_hash
-                row["duplicate"] = False
-                rows.append(row)
-            for indices in hashes.values():
-                if len(indices) > 1:
-                    for index in indices:
-                        rows[index]["duplicate"] = True
-            self.completed.emit({
-                "folder": str(root),
-                "rows": rows,
-                "total_bytes": sum(int(row["size_bytes"]) for row in rows),
-                "missing_paths": sorted(str(p) for p in references if not p.is_file()),
-            })
+            self.completed.emit(inventory_report(
+                self.folder, self.project_document, cache=self.hash_cache, cancel_event=self.cancel_event,
+                progress=lambda e: self.progress.emit(f"{e['stage'].title()} {e['done']}" + (f"/{e['total']}" if e.get("total") else ""))))
+
         except InterruptedError:
             self.failed.emit("Scan cancelled.")
         except Exception as exc:
@@ -115,7 +82,7 @@ class _NumericItem(QTableWidgetItem):
 class MediaInventoryWorkspace(QWidget):
     """Scans the active project folder and presents a filterable media report."""
 
-    HEADERS = ["File", "Type", "Format", "Size", "Duration", "Resolution", "FPS", "Usage", "Duplicate", "Health"]
+    HEADERS = ["File", "Type", "Format", "Size", "Duration", "Resolution", "FPS", "Usage", "Duplicate", "Similar images", "Health"]
 
     def __init__(self, project_context, parent=None) -> None:
         super().__init__(parent)
@@ -254,7 +221,7 @@ class MediaInventoryWorkspace(QWidget):
                 row["relative_path"], row["media_type"].title(), row["extension"],
                 _format_size(int(row["size_bytes"])), _format_duration(row.get("duration")),
                 resolution, f'{row["frame_rate"]:.3g}' if row.get("frame_rate") else "—",
-                row["status"], "Yes" if row["duplicate"] else "No", row.get("probe_status", "unknown"),
+                row["status"], "Yes" if row["duplicate"] else "No", str(len(row.get("near_duplicates", []))), row.get("probe_status", "unknown"),
             ]
             for column, value in enumerate(values):
                 numeric = {3:row["size_bytes"],4:row.get("duration") or -1,6:row.get("frame_rate") or -1}
@@ -262,6 +229,7 @@ class MediaInventoryWorkspace(QWidget):
                 if column in numeric:item.setData(Qt.ItemDataRole.UserRole,numeric[column])
                 if column in (3, 6):
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                if column == 9: item.setToolTip("\n".join(row.get("near_duplicates", [])))
                 self.table.setItem(row_index, column, item)
         self.table.setSortingEnabled(True)
         self._filter(self.search.text())

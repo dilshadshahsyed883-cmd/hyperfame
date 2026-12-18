@@ -51,6 +51,9 @@ P = {
 }
 
 TOOLS: tuple[ToolSpec, ...] = (
+    ToolSpec("preprocess_start", "Start a project-bound native preprocessing job: inventory, image search/finish, Edge TTS/transcription, local supporting/B-roll clips or authorized YouTube media. Requires the current revision and explicit confirmation for writes or uploads. Poll preprocess_status.", _object(("path","expectedRevision","operation"), {"path":PATH,"expectedRevision":REVISION,"operation":{"type":"string","enum":["inventory","image_search","image_finish","edge_tts","edge_transcribe","supporting_clips","b_roll","youtube_download"]},"options":{"type":"object"}, "confirm":B,"confirmUpload":B,"authorizedMedia":B}), "preprocess"),
+    ToolSpec("preprocess_status", "Read progress and results of a preprocessing job belonging to the specified project.", _object(("path","jobId"), {"path":PATH,"jobId":P["jobId"]}), "preprocess", True, True),
+    ToolSpec("preprocess_cancel", "Request cooperative cancellation of the specified project-bound preprocessing job.", _object(("path","jobId"), {"path":PATH,"jobId":P["jobId"]}), "preprocess"),
     ToolSpec("hyperframes_doctor", "Check the official HyperFrames CLI, Node.js, FFmpeg, FFprobe and browser readiness. Uses the existing optional HyperFrames integration; it does not start another MCP server.", _object(), "hyperframes", True, True),
     ToolSpec("hyperframes_project", "Create or synchronize the official HyperFrames workspace inside a HyperFame project. Preserves existing compositions and can make the root transparent for overlays.", _object(("path",), {"path": PATH, "transparentOverlay": B}), "hyperframes"),
     ToolSpec("hyperframes_context", "Read the native project, active timeline, tracks, clips, source media and a stable revision token for headless composition planning.", _object(("path",), {"path": PATH}), "hyperframes", True, True),
@@ -106,6 +109,7 @@ NATIVE_EXPORT_PREVIEW_TOOL_NAMES = (
     "preview_frames_start", "preview_frames_status", "preview_frames_cancel",
     "preview_frames_resume",
 )
-assert len(TOOLS) == 44, f"Expected 44 headless tools, found {len(TOOLS)}"
+assert len(TOOLS) == 47, f"Expected 47 headless tools, found {len(TOOLS)}"
 assert len(TOOL_BY_NAME) == len(TOOLS), "Duplicate headless tool name"
 assert not {"hyperframes_add_source", "hyperframes_media_probe", "hyperframes_media_filmstrip"} & set(TOOL_NAMES)
+
