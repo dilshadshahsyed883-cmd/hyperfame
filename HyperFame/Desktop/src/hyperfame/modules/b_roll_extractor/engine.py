@@ -44,8 +44,11 @@ class FolderQueue:
 
 def keep_file(path):
     """Move into Kept without overwriting existing files."""
-    source = Path(path).expanduser().resolve(strict=True)
-    if not source.is_file() or source.is_symlink():
+    original = Path(path).expanduser()
+    if original.is_symlink():
+        raise ValueError("Select a regular, non-symlink video file.")
+    source = original.resolve(strict=True)
+    if not source.is_file():
         raise ValueError("Select a regular video file.")
     folder = source.parent / "Kept"
     folder.mkdir(parents=True, exist_ok=True)
@@ -74,8 +77,11 @@ def keep_file(path):
 
 def recycle_file(path):
     """Send to the OS recycle bin; never permanently delete."""
-    source = Path(path).expanduser().resolve(strict=True)
-    if not source.is_file() or source.is_symlink():
+    original = Path(path).expanduser()
+    if original.is_symlink():
+        raise ValueError("Select a regular, non-symlink video file.")
+    source = original.resolve(strict=True)
+    if not source.is_file():
         raise ValueError("Select a regular video file.")
     try:
         from send2trash import send2trash
@@ -148,8 +154,11 @@ def _publish(temp_path, output_dir, keyword, extension):
 def extract_segment(source, output_dir, keyword="B-roll", start_ms=0, duration_ms=3000,
                     ffmpeg_path=None, cancel_event=None, progress=None, timeout_seconds=600):
     """Extract a source time range with stream copy and collision-safe output naming."""
-    source = Path(source).expanduser().resolve(strict=True)
-    if not source.is_file() or source.is_symlink() or source.suffix.lower() not in SEGMENT_EXTENSIONS:
+    original_source = Path(source).expanduser()
+    if original_source.is_symlink():
+        raise ValueError("Select a supported, non-symlink video file.")
+    source = original_source.resolve(strict=True)
+    if not source.is_file() or source.suffix.lower() not in SEGMENT_EXTENSIONS:
         raise ValueError("Select a supported regular video file.")
     if type(start_ms) is not int or type(duration_ms) is not int or start_ms < 0 or duration_ms <= 0:
         raise ValueError("Start must be non-negative and duration positive, in integer milliseconds.")
