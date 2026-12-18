@@ -127,6 +127,22 @@ class StudioAdjustmentTests(unittest.TestCase):
             with self.assertRaises(HeadlessProductionError):
                 apply_adjustments(root, project, "Canvas Effects", [("blur", {})], True, False)
 
+    def test_all_visual_adjustment_controls_survive_gpu_manifest(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            project = self.sample(root)
+            row = catalogue("Visual Adjustments")[0]
+            settings = {spec["key"]: spec["default"] for spec in row["params"]}
+            settings.update(lift=.1, gamma=.2, gain=-.1, contrast=20)
+            apply_adjustments(root, project, "Visual Adjustments", [(row["id"], settings)], True, False)
+            _, project = load_project(root)
+            params = build_concat_manifest(root, project)["clips"][0]["videoEffects"][0]["params"]
+            for key, value in settings.items():
+                self.assertEqual(params[key + ".m" if key in ("lift", "gamma", "gain") else key], value)
+            self.assertNotIn("lift", params)
+            self.assertNotIn("gamma", params)
+            self.assertNotIn("gain", params)
+
     def test_shared_animation_controls_and_categories(self):
         presets = catalogue("Animations")
         categories = {animation_category(row["id"]) for row in presets}

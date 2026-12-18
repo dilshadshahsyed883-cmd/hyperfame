@@ -31,6 +31,30 @@ class AdjustmentDialogTests(unittest.TestCase):
         finally:
             dialog.close()
 
+    def test_adjust_master_selects_and_reveals_every_parameter(self):
+        app = QApplication.instance() or QApplication([])
+        from hyperfame.ui.adjustments import AdjustmentDialog
+        dialog = AdjustmentDialog("Visual Adjustments", [], {})
+        dialog.show()
+        app.processEvents()
+        try:
+            _, group, controls = dialog.rows[0]
+            self.assertGreater(len(controls), 5)
+            self.assertFalse(any(field.isVisible() for _, field, _, _ in controls.values()))
+            group.setChecked(True)
+            app.processEvents()
+            self.assertTrue(all(check.isChecked() and field.isVisible()
+                                for check, field, _, _ in controls.values()))
+            self.assertEqual(set(dialog.selections()[0][1]), set(controls))
+            controls["contrast"][0].setChecked(False)
+            self.assertNotIn("contrast", dialog.selections()[0][1])
+            self.assertTrue(controls["contrast"][1].isVisible())
+            group.setChecked(False)
+            self.assertFalse(any(check.isChecked() for check, _, _, _ in controls.values()))
+            self.assertEqual(dialog.selections(), [])
+        finally:
+            dialog.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -29,6 +29,8 @@ class AdjustmentDialog(QDialog):
             hint = "Select transitions. Duration and Intensity apply to every selected preset."
         elif feature == "Animations":
             hint = "Select one or more animations. Shared controls apply to the selected presets."
+        elif feature == "Visual Adjustments":
+            hint = "Select Adjust to enable all controls. Uncheck any parameter you want to leave unchanged."
         elif feature == "Canvas Effects":
             hint = "Background fills the empty canvas around the original picture. Overlay and Canvas Preset clips are skipped."
         layout.addWidget(QLabel(hint, wordWrap=True))
@@ -69,7 +71,7 @@ class AdjustmentDialog(QDialog):
             controls = {}
             params = row["params"]
             for i, spec in enumerate(params):
-                form = advanced_form if i >= 5 and len(params) > 5 else primary
+                form = advanced_form if feature != "Visual Adjustments" and i >= 5 and len(params) > 5 else primary
                 initial = existing.get(row["id"], {}).get(spec["key"], spec["default"])
                 if spec.get("type") == "color":
                     field = QLineEdit(str(initial))
@@ -93,7 +95,7 @@ class AdjustmentDialog(QDialog):
                     enabled = QCheckBox(spec["label"])
                     enabled.setChecked(spec["key"] in existing.get(row["id"], {}))
                     form.addRow(enabled, spin)
-                    if feature == "Transform":
+                    if feature in ("Transform", "Visual Adjustments"):
                         # Show every value, and automatically opt in when the
                         # user edits it. Untouched controls stay unchecked.
                         spin.valueChanged.connect(lambda _, check=enabled: check.setChecked(True))
@@ -105,7 +107,7 @@ class AdjustmentDialog(QDialog):
                     label = spec["label"].replace(" (%)", "") if display.suffix == "%" else spec["label"]
                     form.addRow(label, spin)
                 controls[spec["key"]] = (enabled, spin, display, initial)
-            if len(params) > 5:
+            if len(params) > 5 and feature != "Visual Adjustments":
                 more = QPushButton("Advanced controls")
                 more.setCheckable(True)
                 more.setChecked(any(p["key"] in existing.get(row["id"], {}) and
@@ -118,6 +120,12 @@ class AdjustmentDialog(QDialog):
             details.setVisible(group.isChecked() and bool(params))
             if params:
                 group.toggled.connect(details.setVisible)
+            if feature == "Visual Adjustments":
+                def select_all(checked, fields=controls):
+                    for enabled, _, _, _ in fields.values():
+                        if enabled is not None:
+                            enabled.setChecked(checked)
+                group.toggled.connect(select_all)
             self.rows.append((row["id"], group, controls))
         stack.addStretch()
         scroll.setWidget(body)
@@ -244,7 +252,7 @@ class AdjustmentDialog(QDialog):
                          for key, (enabled, field, display, initial) in controls.items()
                          if enabled is None or enabled.isChecked()})
                 for ident, group, controls in self.rows if group.isChecked()
-                and (self.feature != "Transform" or any(
+                and (self.feature not in ("Transform", "Visual Adjustments") or any(
                     enabled.isChecked() for enabled, _, _, _ in controls.values() if enabled))]
 
     def options(self):

@@ -1485,7 +1485,16 @@ class HeadlessProductionService:
         curve_points: dict[str, dict[int, dict[str, float]]] = {}
         for key, value in settings.items():
             parameter = parameters.get(key)
+            wheel = re.fullmatch(r"(lift|gamma|gain)\.([xym])", str(key))
+            if wheel and parameters.get(wheel.group(1), {}).get("type") == "wheel":
+                normalized[str(key)] = _safe_number(value, str(key), -1, 1)
+                continue
             if parameter is not None:
+                if parameter.get("type") == "wheel":
+                    # The Studio scalar Lift/Gamma/Gain controls are master
+                    # luminance; the native renderer expects the .m channel.
+                    normalized[f"{key}.m"] = _safe_number(value, key, parameter.get("min"), parameter.get("max"))
+                    continue
                 if parameter.get("type") == "curve":
                     raise HeadlessProductionError(
                         f"{key} is a curve; provide point coordinates such as {key}.0.x and {key}.0.y."
