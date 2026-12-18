@@ -6,7 +6,7 @@ import threading
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+    QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QSpinBox,
     QTextEdit, QVBoxLayout, QWidget,
 )
@@ -37,10 +37,11 @@ class _DownloadWorker(QThread):
 class YouTubeDownloaderWorkspace(QWidget):
     """Download videos/audio and playlists the user is authorized to save."""
 
-    def __init__(self, parent=None):
+    def __init__(self, project_context, parent=None):
         super().__init__(parent)
+        self.project_context = project_context
         self.worker: _DownloadWorker | None = None
-        self.output_dir = Path.home() / "Downloads" / "HyperFame YouTube"
+        self.output_dir = Path(project_context.root).resolve() if project_context.root else None
         self._build()
 
     def _build(self):
@@ -107,12 +108,7 @@ class YouTubeDownloaderWorkspace(QWidget):
 
         self.output_label = QLabel(str(self.output_dir))
         self.output_label.setWordWrap(True)
-        choose = QPushButton("Choose folder")
-        choose.clicked.connect(self._choose_output)
-        output_row = QHBoxLayout()
-        output_row.addWidget(self.output_label, 1)
-        output_row.addWidget(choose)
-        form.addRow("Save to", output_row)
+        form.addRow("Save to project folder", self.output_label)
 
         self.start_button = QPushButton("Download")
         self.start_button.setObjectName("PrimaryButton")
@@ -144,6 +140,15 @@ class YouTubeDownloaderWorkspace(QWidget):
         self.subtitles.toggled.connect(self._sync_subtitle_options)
         self.auto_subtitles.toggled.connect(self._auto_subtitles_changed)
         self._sync_mode()
+        self.project_context.projectChanged.connect(self._project_changed)
+        self.project_context.projectUpdated.connect(self._project_changed)
+        self._project_changed()
+
+    def _project_changed(self, *_args):
+        root = self.project_context.root
+        self.output_dir = Path(root).expanduser().resolve() if root else None
+        self.output_label.setText(str(self.output_dir) if self.output_dir else "Open a project to set the output folder")
+        self.start_button.setEnabled(bool(self.output_dir))
 
     def _sync_mode(self):
         audio = self.mode.currentData() == "audio"
@@ -161,12 +166,6 @@ class YouTubeDownloaderWorkspace(QWidget):
     def _auto_subtitles_changed(self, enabled):
         if enabled and not self.subtitles.isChecked():
             self.subtitles.setChecked(True)
-
-    def _choose_output(self):
-        folder = QFileDialog.getExistingDirectory(self, "Choose download folder", str(self.output_dir))
-        if folder:
-            self.output_dir = Path(folder)
-            self.output_label.setText(folder)
 
     def _options(self):
         quality_map = {
@@ -198,6 +197,9 @@ class YouTubeDownloaderWorkspace(QWidget):
 
     def _start(self):
         if self.worker and self.worker.isRunning():
+            return
+        if not self.output_dir:
+            QMessageBox.information(self, "YouTube Downloader", "Open a project first.")
             return
         url = self.url.text().strip()
         if not url:
