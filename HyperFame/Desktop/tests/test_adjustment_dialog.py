@@ -55,6 +55,28 @@ class AdjustmentDialogTests(unittest.TestCase):
         finally:
             dialog.close()
 
+    def test_typography_master_selects_both_controls(self):
+        app = QApplication.instance() or QApplication([])
+        from hyperfame.ui.adjustments import AdjustmentDialog
+        dialog = AdjustmentDialog("Typography", [], {})
+        dialog.show()
+        app.processEvents()
+        try:
+            _, group, controls = dialog.rows[0]
+            self.assertEqual(set(controls), {"size", "fontWeight"})
+            group.setChecked(True)
+            app.processEvents()
+            self.assertTrue(all(check.isChecked() and field.isVisible()
+                                for check, field, _, _ in controls.values()))
+            self.assertEqual(dialog.selections(), [("style", {"size": 54, "fontWeight": 600})])
+            controls["size"][0].setChecked(False)
+            self.assertTrue(controls["size"][1].isVisible())
+            self.assertEqual(dialog.selections(), [("style", {"fontWeight": 600})])
+            dialog.reset()
+            self.assertEqual(dialog.selections(), [])
+        finally:
+            dialog.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,7 +20,7 @@ class AdjustmentDialog(QDialog):
     def __init__(self, feature, previous, options, parent=None):
         super().__init__(parent)
         self.setWindowTitle(feature)
-        self.resize(540, 300 if feature == "Transform" else 620)
+        self.resize(540, 300 if feature in ("Transform", "Typography") else 620)
         layout = QVBoxLayout(self)
         hint = ("Select one or more controls. Only checked parameters are changed."
                 if feature in ("Transform", "Visual Adjustments", "Typography")
@@ -31,6 +31,8 @@ class AdjustmentDialog(QDialog):
             hint = "Select one or more animations. Shared controls apply to the selected presets."
         elif feature == "Visual Adjustments":
             hint = "Select Adjust to enable all controls. Uncheck any parameter you want to leave unchanged."
+        elif feature == "Typography":
+            hint = "Select Existing titles and captions to enable all typography controls."
         elif feature == "Canvas Effects":
             hint = "Background fills the empty canvas around the original picture. Overlay and Canvas Preset clips are skipped."
         layout.addWidget(QLabel(hint, wordWrap=True))
@@ -71,7 +73,7 @@ class AdjustmentDialog(QDialog):
             controls = {}
             params = row["params"]
             for i, spec in enumerate(params):
-                form = advanced_form if feature != "Visual Adjustments" and i >= 5 and len(params) > 5 else primary
+                form = advanced_form if feature not in ("Visual Adjustments", "Typography") and i >= 5 and len(params) > 5 else primary
                 initial = existing.get(row["id"], {}).get(spec["key"], spec["default"])
                 if spec.get("type") == "color":
                     field = QLineEdit(str(initial))
@@ -92,10 +94,10 @@ class AdjustmentDialog(QDialog):
                 spin.setSuffix(" " + display.suffix if display.suffix else "")
                 spin.setValue(display.display(initial))
                 if manual:
-                    enabled = QCheckBox(spec["label"])
+                    enabled = QCheckBox(spec["label"].replace(" (px)", "") if display.suffix == "px" else spec["label"])
                     enabled.setChecked(spec["key"] in existing.get(row["id"], {}))
                     form.addRow(enabled, spin)
-                    if feature in ("Transform", "Visual Adjustments"):
+                    if feature in ("Transform", "Visual Adjustments", "Typography"):
                         # Show every value, and automatically opt in when the
                         # user edits it. Untouched controls stay unchecked.
                         spin.valueChanged.connect(lambda _, check=enabled: check.setChecked(True))
@@ -107,7 +109,7 @@ class AdjustmentDialog(QDialog):
                     label = spec["label"].replace(" (%)", "") if display.suffix == "%" else spec["label"]
                     form.addRow(label, spin)
                 controls[spec["key"]] = (enabled, spin, display, initial)
-            if len(params) > 5 and feature != "Visual Adjustments":
+            if len(params) > 5 and feature not in ("Visual Adjustments", "Typography"):
                 more = QPushButton("Advanced controls")
                 more.setCheckable(True)
                 more.setChecked(any(p["key"] in existing.get(row["id"], {}) and
@@ -120,7 +122,7 @@ class AdjustmentDialog(QDialog):
             details.setVisible(group.isChecked() and bool(params))
             if params:
                 group.toggled.connect(details.setVisible)
-            if feature == "Visual Adjustments":
+            if feature in ("Visual Adjustments", "Typography"):
                 def select_all(checked, fields=controls):
                     for enabled, _, _, _ in fields.values():
                         if enabled is not None:
@@ -252,7 +254,7 @@ class AdjustmentDialog(QDialog):
                          for key, (enabled, field, display, initial) in controls.items()
                          if enabled is None or enabled.isChecked()})
                 for ident, group, controls in self.rows if group.isChecked()
-                and (self.feature not in ("Transform", "Visual Adjustments") or any(
+                and (self.feature not in ("Transform", "Visual Adjustments", "Typography") or any(
                     enabled.isChecked() for enabled, _, _, _ in controls.values() if enabled))]
 
     def options(self):
