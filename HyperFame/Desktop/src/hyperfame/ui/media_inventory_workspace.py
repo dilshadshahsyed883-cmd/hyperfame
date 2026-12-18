@@ -61,7 +61,8 @@ class _InventoryWorker(QThread):
             for index, asset in enumerate(assets):
                 try:
                     file_hash = _sha256(asset.path)
-                    hashes[file_hash].append(index)
+                    if file_hash:
+                        hashes[file_hash].append(index)
                 except OSError:
                     file_hash = ""
                 normalized_path = str(Path(asset.path).resolve()).replace("\\", "/").casefold()
