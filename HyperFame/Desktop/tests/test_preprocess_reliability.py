@@ -4,7 +4,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from hyperfame.core.media_library import scan_media_folder
+from hyperfame.core.media_library import scan_media_folder, referenced_media_paths
 from hyperfame.core.narration_publish import publish_narration
 
 
@@ -23,6 +23,12 @@ class PreProcessReliabilityTests(unittest.TestCase):
             cancel.set()
             with self.assertRaises(InterruptedError):
                 scan_media_folder(root, cancel_event=cancel)
+
+    def test_exact_reference_paths(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            paths=referenced_media_paths({"title":"b.mp4","assets":[{"relative_path":"sub/a.mp4"}]},root)
+            self.assertEqual(paths,{root / "sub" / "a.mp4"})
 
     def test_publish_rolls_back_when_install_fails(self):
         with tempfile.TemporaryDirectory() as folder:

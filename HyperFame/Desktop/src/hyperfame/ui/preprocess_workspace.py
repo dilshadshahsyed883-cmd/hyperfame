@@ -6,8 +6,6 @@ from PySide6.QtCore import Qt, QThread
 from pathlib import Path
 import sys
 
-from hyperfame.ui.edge_tts_workspace import EdgeTTSWorkspace
-from hyperfame.ui.media_inventory_workspace import MediaInventoryWorkspace
 
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QTabWidget, QVBoxLayout, QWidget,
@@ -81,6 +79,7 @@ class PreProcessWorkspace(QWidget):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         try:
+            from hyperfame.ui.edge_tts_workspace import EdgeTTSWorkspace
             layout.addWidget(EdgeTTSWorkspace(self.settings, self.project_context, page), 1)
         except Exception as exc:
             return self._placeholder_page("Edge TTS · unavailable", str(exc))
@@ -127,6 +126,7 @@ class PreProcessWorkspace(QWidget):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         try:
+            from hyperfame.ui.media_inventory_workspace import MediaInventoryWorkspace
             layout.addWidget(MediaInventoryWorkspace(self.project_context, page), 1)
         except Exception as exc:
             return self._placeholder_page("Media Inventory · unavailable", str(exc))

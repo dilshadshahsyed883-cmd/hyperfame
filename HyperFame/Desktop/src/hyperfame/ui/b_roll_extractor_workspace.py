@@ -47,6 +47,9 @@ class _Worker(QThread):
                     self.runner.run([], self.output, failures=failures + [{"error": str(exc)}])
                     raise
                 self.batch_ready.emit(batch)
+                plan=self.output / ".broll-last-batch.json"
+                if not plan.is_symlink():
+                    temp=plan.with_suffix(".tmp");temp.write_text(json.dumps(batch,indent=2),encoding="utf-8");temp.replace(plan)
                 # Validate generated JSON with the exact same parser as imported batches.
                 import tempfile
                 with tempfile.TemporaryDirectory() as tmp:
@@ -111,12 +114,13 @@ class BRollExtractorWorkspace(QWidget):
         self.import_txt.clicked.connect(self._import_txt)
         self.import_json = QPushButton("Import Batch JSON")
         self.import_json.clicked.connect(self._import_json)
+        self.resume_plan=QPushButton("Load last batch");self.resume_plan.clicked.connect(self._load_last_batch)
         self.save_json = QPushButton("Save Batch JSON")
         self.save_json.setEnabled(False)
         self.save_json.clicked.connect(self._save_json)
         self.clear_batch = QPushButton("Clear")
         self.clear_batch.clicked.connect(self._clear)
-        for button in (self.import_txt, self.import_json, self.save_json, self.clear_batch):
+        for button in (self.import_txt, self.import_json, self.save_json, self.resume_plan, self.clear_batch):
             row.addWidget(button)
         form.addRow("", row)
         self.batch_label = QLabel("")
@@ -257,6 +261,14 @@ class BRollExtractorWorkspace(QWidget):
                 self.links.setPlainText(text)
             except Exception as exc:
                 self.status.setText(str(exc))
+
+    def _load_last_batch(self):
+        if not self.output_dir:return
+        path=self.output_dir / ".broll-last-batch.json"
+        if not path.is_file():self.status.setText("No saved batch plan.");return
+        try:
+            jobs=load_batch(path);batch=json.loads(path.read_text(encoding="utf-8"));self._clear();self.imported_jobs=jobs;self._batch_ready(batch);self.links.setReadOnly(True);self.keywords.setReadOnly(True)
+        except Exception as exc:self.status.setText(str(exc))
 
     def _import_json(self):
         filename, _ = QFileDialog.getOpenFileName(self, "Import batch", "", "JSON files (*.json)")

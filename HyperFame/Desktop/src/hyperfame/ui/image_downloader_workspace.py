@@ -9,13 +9,13 @@ import time
 import json
 import uuid
 
-from PySide6.QtCore import QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QThread, QTimer, QUrl, Signal, QSize, Qt
+from PySide6.QtGui import QDesktopServices, QPixmap, QIcon
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
     QLabel, QMessageBox, QProgressBar, QPushButton, QSpinBox,
     QPlainTextEdit, QTableWidget, QTableWidgetItem, QHeaderView,
-    QAbstractItemView, QVBoxLayout, QWidget,
+    QAbstractItemView, QVBoxLayout, QWidget, QDialog, QListWidget, QListWidgetItem,
 )
 
 backend = Path(__file__).resolve().parents[3] / "apps" / "ImageDownloader"
@@ -208,7 +208,8 @@ class ImageDownloaderWorkspace(QWidget):
         self.retry_button.clicked.connect(self._retry)
         self.open_button = QPushButton("Open folder")
         self.open_button.clicked.connect(self._open)
-        for widget in (self.start_button, self.cancel_button, self.open_button,self.retry_button):
+        gallery=QPushButton("Gallery");gallery.clicked.connect(self._gallery)
+        for widget in (self.start_button, self.cancel_button, self.open_button,self.retry_button,gallery):
             actions.addWidget(widget)
         actions.addStretch()
         form.addRow(actions)
@@ -275,6 +276,19 @@ class ImageDownloaderWorkspace(QWidget):
                 self.keywords.appendPlainText(Path(path).read_text(encoding="utf-8-sig"))
             except (OSError, UnicodeError) as exc:
                 QMessageBox.warning(self, "Import failed", str(exc))
+
+    def _gallery(self):
+        if not self.output_dir:return
+        from project_tools import project_images
+        dialog=QDialog(self);dialog.setWindowTitle("Project images");dialog.resize(740,520)
+        layout=QVBoxLayout(dialog);files=QListWidget(dialog);files.setIconSize(QSize(120,80));files.setViewMode(QListWidget.ViewMode.IconMode);layout.addWidget(files)
+        for path in project_images(self.output_dir)[:500]:
+            # QImageReader scaled decode avoids full-resolution gallery allocations.
+            from PySide6.QtGui import QImageReader
+            reader=QImageReader(str(path));size=reader.size();size.scale(QSize(120,80),Qt.AspectRatioMode.KeepAspectRatio);reader.setScaledSize(size);image=reader.read()
+            item=QListWidgetItem(QIcon(QPixmap.fromImage(image)),path.name);item.setData(Qt.ItemDataRole.UserRole,str(path));files.addItem(item)
+        files.itemDoubleClicked.connect(lambda item:QDesktopServices.openUrl(QUrl.fromLocalFile(item.data(Qt.ItemDataRole.UserRole))))
+        dialog.exec()
 
     def _retry(self):
         rows=[]

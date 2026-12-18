@@ -5,6 +5,7 @@ import json
 import os
 import re
 import hashlib
+import shutil
 from hyperfame.core.narration_publish import publish_narration
 import subprocess
 import tempfile
@@ -158,7 +159,7 @@ def generate_sectioned_narration(project_folder, script: str, voice: str, **opti
     with tempfile.TemporaryDirectory(prefix=".narration-stage-", dir=project) as work:
         staged = Path(work) / project.name
         staged.mkdir()
-        result = _generate_staged_narration(staged, script, voice, **options)
+        result = _generate_staged_narration(staged, script, voice, reuse_project=project, **options)
         cancel = options.get("cancel_event")
         if cancel is not None and cancel.is_set():
             raise InterruptedError("Narration generation cancelled before publishing.")
@@ -171,6 +172,7 @@ def generate_sectioned_narration(project_folder, script: str, voice: str, **opti
 def _generate_staged_narration(
     project_folder, script: str, voice: str, *, rate: int = 0, pitch: int = 0, volume: int = 0,
     default_gap_ms: int = 1000, parallel_sections: int = 3, progress=None, cancel_event=None,
+    reuse_project: Path | None = None, force_sections=(),
 ) -> dict:
     project = Path(project_folder).expanduser().resolve()
     if not project.is_dir():
@@ -205,6 +207,17 @@ def _generate_staged_narration(
     (project / "Analysis" / "transcript.json").unlink(missing_ok=True)
     (project / "Analysis" / "transcript.txt").unlink(missing_ok=True)
 
+    reusable = {}
+    if reuse_project:
+        try:
+            previous = json.loads((reuse_project / "Narration" / "narration_sections.json").read_text(encoding="utf-8"))
+            if previous.get("status") == "completed" and previous.get("voice") == voice and all(
+                previous.get("settings", {}).get(key) == value for key, value in
+                (("rate", rate), ("pitch", pitch), ("volume", volume))
+            ):
+                reusable = {row.get("text"): row for row in previous.get("sections", []) if row.get("status") == "completed"}
+        except (OSError, ValueError, TypeError):
+            pass
     manifest = {
         "schema_version": 1, "status": "running", "project": project.name,
         "created_utc": datetime.now(timezone.utc).isoformat(),
@@ -230,19 +243,40 @@ def _generate_staged_narration(
             path = section_dir / f"{section.section_id}.mp3"
             boundaries = []
             try:
-                async with semaphore:
-                    result = await synthesize_with_retry(
-                        section.text, voice, rate, pitch, volume, path,
-                        stopped=lambda: bool(cancel_event and cancel_event.is_set()),
-                        boundary_callback=lambda item: boundaries.append(item),
-                    )
+                old = reusable.get(section.text)
+                reused = False
+                if old and section.section_id not in force_sections and reuse_project:
+                    try:
+                        audio = (reuse_project / old["audio_file"]).resolve()
+                        if not audio.is_relative_to(reuse_project) or audio.stat().st_size != old.get("file_size_bytes"):
+                            raise ValueError("Old section no longer matches")
+                        with audio.open("rb") as stream:
+                            digest = hashlib.file_digest(stream,"sha256").hexdigest()
+                        if digest != old.get("audio_sha256") or duration_ms(audio) != old.get("duration_ms"):
+                            raise ValueError("Old section duration changed")
+                        shutil.copyfile(audio, path)
+                        boundaries = list(old.get("word_boundaries", []))
+                        result = {"bytes": path.stat().st_size}
+                        reused = True
+                    except (OSError, ValueError, KeyError):
+                        path.unlink(missing_ok=True)
+                if not reused:
+                    async with semaphore:
+                        result = await synthesize_with_retry(
+                            section.text, voice, rate, pitch, volume, path,
+                            stopped=lambda: bool(cancel_event and cancel_event.is_set()),
+                            boundary_callback=lambda item: boundaries.append(item),
+                        )
             except Exception as exc:
                 async with lock:
                     manifest["sections"][index].update({"status": "failed", "error": str(exc)})
                     _atomic_json(manifest_path, manifest)
                 raise RuntimeError(f"Audio generation failed for {section.section_id}: {exc}") from exc
+            with path.open("rb") as stream:
+                digest = hashlib.file_digest(stream,"sha256").hexdigest()
             data = {
                 **section.to_dict(),
+                "audio_sha256": digest,
                 "audio_file": (Path("Narration") / "Sections" / path.name).as_posix(),
                 "duration_ms": duration_ms(path), "file_size_bytes": result["bytes"],
                 "word_boundary_count": len(boundaries), "word_boundaries": boundaries,

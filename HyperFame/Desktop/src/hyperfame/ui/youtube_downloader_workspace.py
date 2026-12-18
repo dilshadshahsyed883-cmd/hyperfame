@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 import threading
+import json
+from dataclasses import asdict
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
@@ -27,21 +29,34 @@ class _DownloadWorker(QThread):
         self.cancelled = threading.Event()
         self.metadata_only = metadata_only
 
+    def _save_queue(self, pending, results):
+        # Project-local recovery state; never launches a job automatically.
+        path=Path(self.options.output_dir)/".youtube-queue.json"
+        if path.is_symlink():
+            raise ValueError("Unsafe queue state path")
+        temp=path.with_suffix(".tmp")
+        temp.write_text(json.dumps({"pending":pending,"results":results,"options":asdict(self.options)},indent=2),encoding="utf-8")
+        temp.replace(path)
+
     def run(self):
         try:
             if self.metadata_only:
                 self.completed.emit({"status":"metadata", "metadata":self.job.metadata()})
                 return
             results = []
+            pending=list(self.urls)
+            self._save_queue(pending,results)
             for index, url in enumerate(self.urls, 1):
                 if self.cancelled.is_set():
                     break
                 self.job = YouTubeDownloadJob(url, self.options)
                 try:
                     result = self.job.run(progress=lambda event: self.progress.emit(dict(event, queue_index=index, queue_total=len(self.urls))))
-                    results.append(result or {"status":"cancelled"})
+                    results.append(dict(result or {"status":"cancelled"},url=url))
+                    if results[-1]["status"]=="completed":pending.remove(url)
                 except Exception as exc:
                     results.append({"status":"failed","url":url,"error":str(exc)})
+                self._save_queue(pending,results)
             completed=sum(r["status"]=="completed" for r in results)
             state="cancelled" if self.cancelled.is_set() else "completed" if completed==len(self.urls) else "partial" if completed else "failed"
             self.completed.emit({"status":state,"completed":completed,"total":len(self.urls),"results":results})
@@ -156,6 +171,9 @@ class YouTubeDownloaderWorkspace(QWidget):
         self.preview_button.clicked.connect(lambda: self._start(metadata_only=True))
         actions.addWidget(self.preview_button)
         actions.addWidget(self.start_button)
+        self.resume_button=QPushButton("Resume pending")
+        self.resume_button.clicked.connect(self._resume)
+        actions.addWidget(self.resume_button)
         actions.addWidget(self.cancel_button)
         actions.addStretch(1)
         form.addRow("", actions)
@@ -188,6 +206,7 @@ class YouTubeDownloaderWorkspace(QWidget):
         busy=bool(self.worker and self.worker.isRunning())
         self.start_button.setEnabled(bool(self.output_dir) and not busy)
         self.preview_button.setEnabled(bool(self.output_dir) and not busy)
+        self.resume_button.setEnabled(bool(self.output_dir and (self.output_dir/".youtube-queue.json").is_file()) and not busy)
 
     def _sync_mode(self):
         audio = self.mode.currentData() == "audio"
@@ -239,7 +258,25 @@ class YouTubeDownloaderWorkspace(QWidget):
             rate_limit=self.rate_limit.text().strip(),
         )
 
-    def _start(self, checked=False, metadata_only=False):
+    def _resume(self):
+        if not self.output_dir:return
+        try:
+            state=json.loads((self.output_dir/".youtube-queue.json").read_text(encoding="utf-8"))
+            pending=state["pending"]
+            if not pending:
+                self.status.setText("No pending sources.")
+                return
+            options=DownloadOptions(**state["options"])
+            options.output_dir=str(self.output_dir)
+            options.ffmpeg_location=""
+            if options.download_archive:
+                options.download_archive=str(self.output_dir/".youtube-download-archive.txt")
+            self.url.setPlainText("\n".join(pending))
+            self._start(resume_options=options)
+        except (OSError,ValueError,TypeError,KeyError) as exc:
+            QMessageBox.warning(self,"Resume queue",str(exc))
+
+    def _start(self, checked=False, metadata_only=False, resume_options=None):
         if self.worker and self.worker.isRunning():
             return
         if not self.output_dir:
@@ -250,7 +287,7 @@ class YouTubeDownloaderWorkspace(QWidget):
             QMessageBox.information(self, "YouTube Downloader", "Paste a YouTube URL first.")
             return
         try:
-            options = self._options()
+            options = resume_options or self._options()
             from hyperfame.modules.youtube_downloader import validate_options, normalize_youtube_url
             validate_options(options)
             urls=url.splitlines()
@@ -268,6 +305,7 @@ class YouTubeDownloaderWorkspace(QWidget):
         self.status.setText("Starting download…")
         self.start_button.setEnabled(False)
         self.preview_button.setEnabled(False)
+        self.resume_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.worker = _DownloadWorker(url, options, self, metadata_only)
         self.worker.progress.connect(self._on_progress)

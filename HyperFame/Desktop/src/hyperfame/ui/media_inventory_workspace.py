@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from hyperfame.core.media_library import scan_media_folder
+from hyperfame.core.media_library import scan_media_folder, referenced_media_paths
 from hyperfame.ui.components import Panel, SectionHeading, muted
 
 
@@ -66,16 +66,8 @@ class _InventoryWorker(QThread):
             root = Path(self.folder).expanduser().resolve()
             assets = scan_media_folder(root, probe_metadata=True, cancel_event=self.cancel_event,
                                        progress=lambda n: self.progress.emit(f"Scanned {n} files…"))
-            def strings(value):
-                if isinstance(value, str):
-                    yield value.replace("\\", "/").casefold()
-                elif isinstance(value, dict):
-                    for child in value.values():
-                        yield from strings(child)
-                elif isinstance(value, (list, tuple)):
-                    for child in value:
-                        yield from strings(child)
-            references = set(strings(self.project_document))
+            references = referenced_media_paths(self.project_document, root)
+            normalized_references = {str(path).replace("\\","/").casefold() for path in references}
             hashes: dict[str, list[int]] = defaultdict(list)
             rows = []
             for index, asset in enumerate(assets):
@@ -91,7 +83,7 @@ class _InventoryWorker(QThread):
                 except OSError:
                     file_hash = ""
                 normalized_path = str(Path(asset.path).resolve()).replace("\\", "/").casefold()
-                referenced = normalized_path in references or asset.relative_path.casefold() in references
+                referenced = normalized_path in normalized_references
                 self.progress.emit(f"Hashing {index + 1}/{len(assets)}…")
                 row = asset.to_dict()
                 row["status"] = "Referenced" if referenced else "Not referenced"
@@ -106,11 +98,18 @@ class _InventoryWorker(QThread):
                 "folder": str(root),
                 "rows": rows,
                 "total_bytes": sum(int(row["size_bytes"]) for row in rows),
+                "missing_paths": sorted(str(p) for p in references if not p.is_file()),
             })
         except InterruptedError:
             self.failed.emit("Scan cancelled.")
         except Exception as exc:
             self.failed.emit(str(exc))
+
+
+class _NumericItem(QTableWidgetItem):
+    def __lt__(self, other):
+        a,b=self.data(Qt.ItemDataRole.UserRole),other.data(Qt.ItemDataRole.UserRole)
+        return a<b if isinstance(a,(int,float)) and isinstance(b,(int,float)) else super().__lt__(other)
 
 
 class MediaInventoryWorkspace(QWidget):
@@ -258,7 +257,9 @@ class MediaInventoryWorkspace(QWidget):
                 row["status"], "Yes" if row["duplicate"] else "No", row.get("probe_status", "unknown"),
             ]
             for column, value in enumerate(values):
-                item = QTableWidgetItem(value)
+                numeric = {3:row["size_bytes"],4:row.get("duration") or -1,6:row.get("frame_rate") or -1}
+                item = _NumericItem(value) if column in numeric else QTableWidgetItem(value)
+                if column in numeric:item.setData(Qt.ItemDataRole.UserRole,numeric[column])
                 if column in (3, 6):
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 self.table.setItem(row_index, column, item)
@@ -272,9 +273,12 @@ class MediaInventoryWorkspace(QWidget):
         self.summary.setText(
             f'{len(rows)} files  ·  {videos} videos  ·  {images} images  ·  {audio} audio'
             f'  ·  {_format_size(report["total_bytes"])}  ·  {referenced} referenced'
-            f'  ·  {duplicates} duplicate entries'
+            f'  ·  {duplicates} duplicate entries  ·  {len(report.get("missing_paths", []))} missing references'
         )
         self.status.setText(f'Report ready · {report["folder"]}')
+        if report.get("missing_paths"):
+            self.summary.setToolTip("\n".join(report["missing_paths"]))
+        else:self.summary.setToolTip("")
         self.export_csv_button.setEnabled(True)
         self.export_json_button.setEnabled(True)
 

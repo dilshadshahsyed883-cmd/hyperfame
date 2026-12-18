@@ -10,3 +10,7 @@ Send2Trash>=1.8,<3
 
 # Supporting Clips YouTube metadata and time-range extraction.
 yt-dlp[default]>=2025.1.1
+
+# Native Pre-Process narration studio.
+edge-tts>=7,<8
+mutagen>=1.47,<2

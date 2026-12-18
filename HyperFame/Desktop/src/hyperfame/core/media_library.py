@@ -157,3 +157,28 @@ def scan_media_folder(folder: str | Path, *, probe_metadata: bool = True, cancel
             progress(len(assets))
     return assets
 
+
+
+def referenced_media_paths(document: dict, root: Path) -> set[Path]:
+    """Collect explicit media-path fields, not arbitrary matching document text."""
+    names = {"path", "filepath", "relativepath", "sourcepath", "sourcefile",
+             "mediafile", "mediapath", "filename", "file", "audiofile", "videofile", "imagefile"}
+    result = set()
+
+    def visit(value):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if isinstance(child, str) and key.replace("_", "").casefold() in names:
+                    candidate = Path(child.replace("\\", "/")).expanduser()
+                    if _media_type(candidate):
+                        try:
+                            result.add((root / candidate).resolve())
+                        except (OSError, ValueError):
+                            pass
+                else:
+                    visit(child)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+    visit(document)
+    return result

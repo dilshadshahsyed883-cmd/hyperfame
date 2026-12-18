@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import tempfile
 import threading
 from pathlib import Path
@@ -11,11 +12,10 @@ from PySide6.QtCore import QObject, QThread, QUrl, Signal
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar,
+    QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QInputDialog,
     QPushButton, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from hyperfame.modules.ai_video_studio.engines.tts_engine import list_voices
 
 
 class _VoiceCatalogWorker(QObject):
@@ -24,6 +24,7 @@ class _VoiceCatalogWorker(QObject):
 
     def run(self):
         try:
+            from hyperfame.modules.ai_video_studio.engines.tts_engine import list_voices
             self.finished.emit(asyncio.run(list_voices()))
         except Exception as exc:
             self.failed.emit(str(exc))
@@ -80,6 +81,7 @@ class _NarrationWorker(QObject):
                 rate=self.options["rate"], pitch=self.options["pitch"],
                 volume=self.options["volume"], default_gap_ms=self.options["gap"],
                 parallel_sections=self.options["parallel"],
+                force_sections=self.options.get("force_sections", ()),
                 progress=lambda event: self.progress.emit(event),
                 cancel_event=self.cancel_event,
             )
@@ -128,6 +130,7 @@ class EdgeTTSWorkspace(QWidget):
         self._thread = self._worker = None
         self._catalog_thread = self._catalog_worker = None
         self._preview_thread = self._preview_worker = None
+        self._script_project = None
 
         self.audio_output = QAudioOutput(self)
         self.player = QMediaPlayer(self)
@@ -161,6 +164,8 @@ class EdgeTTSWorkspace(QWidget):
         clear_button.clicked.connect(self.script.clear)
         script_actions.addWidget(import_button)
         script_actions.addWidget(clear_button)
+        save_script=QPushButton("Save project script");save_script.clicked.connect(self.save_script);script_actions.addWidget(save_script)
+        section_preview=QPushButton("Preview section");section_preview.clicked.connect(self.preview_section);script_actions.addWidget(section_preview)
         script_actions.addStretch(1)
         script_actions.addWidget(QLabel("[[CLIP_INSERT:S1C1;GAP_MS=1000]]"))
         root.addLayout(script_actions)
@@ -206,6 +211,7 @@ class EdgeTTSWorkspace(QWidget):
         self.generate_button = QPushButton("Generate sections")
         self.generate_button.setObjectName("Primary")
         self.generate_button.clicked.connect(self.generate)
+        self.force_button=QPushButton("Regenerate section");self.force_button.clicked.connect(self.regenerate_section)
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self.cancel)
@@ -215,7 +221,7 @@ class EdgeTTSWorkspace(QWidget):
         self.retry_button.clicked.connect(self.transcribe)
         self.groq_button = QPushButton("Groq API settings")
         self.groq_button.clicked.connect(self.groq_settings)
-        for button in (self.generate_button, self.cancel_button, self.transcribe_button, self.retry_button):
+        for button in (self.generate_button, self.force_button, self.cancel_button, self.transcribe_button, self.retry_button):
             actions.addWidget(button)
         actions.addStretch(1)
         actions.addWidget(self.groq_button)
@@ -236,7 +242,31 @@ class EdgeTTSWorkspace(QWidget):
         self.project_context.projectChanged.connect(self._project_changed)
         self.project_context.projectUpdated.connect(self._project_changed)
         self._project_changed(self.project_context.root, self.project_context.document)
-        self.load_voices()
+        # Load only when this tab is shown, not while opening other tools.
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self.voice.count() and self._catalog_thread is None:
+            self.load_voices()
+
+    def save_script(self):
+        root=self._project_root()
+        if not root:return
+        try:
+            target=root / "Narration" / "script.txt"
+            if not target.resolve().is_relative_to(root):raise ValueError("Unsafe script path")
+            target.parent.mkdir(parents=True,exist_ok=True)
+            temp=target.with_suffix(".tmp");temp.write_text(self.script.toPlainText(),encoding="utf-8");temp.replace(target)
+            self.status.setText("Project script saved.")
+        except (OSError,ValueError) as exc:QMessageBox.warning(self,"Save script",str(exc))
+
+    def preview_section(self):
+        root=self._project_root()
+        if not root:return
+        paths=sorted((root / "Narration" / "Sections").glob("section_*.mp3"))
+        if not paths:return
+        name, ok=QInputDialog.getItem(self,"Preview narration","Section",[p.name for p in paths],0,False)
+        if ok:self._play_preview(str(root / "Narration" / "Sections" / name))
 
     def _spin(self, minimum, maximum, key, default, suffix=""):
         control = QSpinBox()
@@ -250,6 +280,15 @@ class EdgeTTSWorkspace(QWidget):
         return Path(self.project_context.root).expanduser().resolve() if self.project_context.root else None
 
     def _project_changed(self, root=None, document=None):
+        if root != self._script_project:
+            if self._script_project is not None:
+                self.player.stop()
+            self._script_project=root
+            self.script.clear()
+            file=Path(root)/"Narration"/"script.txt" if root else None
+            if file and file.is_file():
+                try:self.script.setPlainText(file.read_text(encoding="utf-8"))
+                except OSError:pass
         if root:
             self.project_label.setText(Path(root).name)
             self.project_label.setToolTip(str(root))
@@ -267,6 +306,7 @@ class EdgeTTSWorkspace(QWidget):
         busy = self._thread is not None
         active = root is not None
         self.generate_button.setEnabled(active and not busy and self.voice.currentData() is not None)
+        self.force_button.setEnabled(self.generate_button.isEnabled())
         self.transcribe_button.setEnabled(active and not busy and bool(root and (root / "Narration" / "narration_sections.json").is_file()))
         self.retry_button.setEnabled(active and not busy and bool(root and (root / "Narration" / "narration_sections.json").is_file()))
         self.cancel_button.setEnabled(busy and isinstance(self._worker, (_NarrationWorker, _TranscriptionWorker)))
@@ -369,7 +409,15 @@ class EdgeTTSWorkspace(QWidget):
                 "volume": self.volume.value(), "gap": self.gap.value(),
                 "parallel": self.parallel.value()}
 
-    def generate(self):
+    def regenerate_section(self):
+        try:
+            from hyperfame.modules.ai_video_studio.services.section_narration import parse_narration_sections
+            rows=parse_narration_sections(self.script.toPlainText(),self.gap.value())
+            name,ok=QInputDialog.getItem(self,"Regenerate section","Select a section",[row.section_id for row in rows],0,False)
+            if ok:self.generate(force_sections=(name,))
+        except Exception as exc:QMessageBox.warning(self,"Regenerate section",str(exc))
+
+    def generate(self, checked=False, force_sections=()):
         root, voice, script = self._project_root(), self.voice.currentData(), self.script.toPlainText()
         if root is None:
             QMessageBox.information(self, "Project required", "Open a HyperFame project first.")
@@ -392,7 +440,8 @@ class EdgeTTSWorkspace(QWidget):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
-        self._start_worker(_NarrationWorker(root, script, voice, self._options()), "Generating sectioned narration…")
+        self.save_script()
+        self._start_worker(_NarrationWorker(root, script, voice, dict(self._options(),force_sections=force_sections)), "Generating sectioned narration…")
 
     def transcribe(self):
         root = self._project_root()
