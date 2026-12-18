@@ -31,7 +31,7 @@ def test_unified_studio_starts_without_optional_render_engines(tmp_path, monkeyp
             target = Path(screenshot_path)
             target.parent.mkdir(parents=True, exist_ok=True)
             assert window.grab().save(str(target)), "Could not capture the real Studio window."
-        assert list(window._nav_buttons) == ["Projects", "Studio", "Settings", "Logs"]
+        assert list(window._nav_buttons) == ["Projects", "Pre-Process", "Studio", "Settings", "Logs"]
         assert window._studio_workspace is not None
         workspace = window._studio_workspace
         assert [workspace.workspace_tabs.tabText(i) for i in range(workspace.workspace_tabs.count())] == [
