@@ -1,119 +1,100 @@
-# Windows Installation and Desktop Shortcut Plan
+# Windows installation, updates and uninstall
 
-## Decision
+## First installation (Windows 10/11)
 
-Install HyperFame under the current Windows user's Local AppData directory, keep the Git repository and Python runtime off the Desktop, and create a normal Windows desktop shortcut for one-click launch.
+Open PowerShell as your normal user. Download the current installer from the official
+repository and run it (review the script before execution):
 
-This document records the agreed installation approach. It is a design/implementation plan, not a claim that the installer, shortcut, silent launcher or updater already exists.
+```powershell
+$installer = Join-Path $env:TEMP 'hyperfame-install-desktop.ps1'
+Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/dilshadshahsyed883-cmd/hyperfame/main/HyperFame/Desktop/scripts/install-desktop.ps1' -OutFile $installer
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File $installer
+```
 
-## Target directory layout
+If Windows blocks a downloaded script, review the file and use `Unblock-File -LiteralPath $installer` before retrying. If repository access requires authentication, clone using your authorized Git client and run
+`HyperFame\Desktop\scripts\install-desktop.ps1` from that checkout instead.
 
-Use:
+Setup checks Git, Python (3.10+), FFmpeg and FFprobe; it attempts per-user WinGet
+installation of missing prerequisites, and reports a clear failure if WinGet is
+unavailable or cannot complete the installation. It creates the dedicated venv,
+installs the advanced dependency set by default, tests the application import
+and FFmpeg, and creates a **HyperFame Studio** shortcut on the actual Windows
+Desktop. Use `-Base` for the smaller base profile or `-StartMenu` to add a Start
+Menu shortcut. The shortcut launches without a console, does not autostart at
+login, and records startup failures.
+
+## Existing installations and updates
+
+Close Studio and all its rendering/background tasks first. To migrate a legacy
+local updater to the repository-managed scripts, run the first-install command
+once, or run the new installer from the downloaded repository. It reuses the
+same `%LOCALAPPDATA%\HyperFame\app` and `runtime\.venv` locations. If Git uses
+a local mirror or an unexpected origin, setup stops rather than replacing it.
+
+After that the existing update command continues to work:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\HyperFame\update-desktop.ps1"
+```
+
+The updater fetches origin/main and stages **only** HyperFame/Desktop. It does not
+switch branches, reset the checkout, alter other product folders, or initialize
+submodules. Any previous Desktop files (including local edits) are retained in a
+timestamped backup. A previously initialized HyperFrames vendor checkout is
+copied forward. The updated Desktop is import-tested before and after swapping
+the folder; an unsuccessful initial rename never triggers deletion of the old
+Desktop. Note that this Desktop-only overlay can make the working tree appear
+modified relative to its checked-out Git commit. Do Git development in a
+separate checkout. Dependency installation happens before the swap; pip may
+change the existing environment even if the later source update fails.
+Setup refuses a running Studio rather than forcibly stopping it.
+
+## Installed layout
 
 ```text
 %LOCALAPPDATA%\HyperFame\
-├── app\                         # Git clone of dilshadshahsyed883-cmd/hyperfame
-│   ├── .git\
-│   ├── HyperFame\
-│   │   ├── Desktop\             # PySide6 desktop application
-│   │   ├── HyperFame-Web\             # Independent FastAPI website
-│   │   └── GPU-Worker\          # Remote GPU Worker integration guide
-│   ├── Source\                  # Original imported source and pinned Scene Builder source
-│   └── README.md
-├── runtime\
-│   └── .venv\                  # Dedicated Python virtual environment
-├── data\
-│   ├── settings\               # User/application settings
-│   ├── logs\                   # Startup, application and updater logs
-│   ├── cache\                  # Re-creatable cache
-│   └── temp\                   # Temporary processing files
-└── projects\                   # Default user projects; never overwritten by code updates
+  app\                       Git checkout (Desktop-only updates)
+  runtime\.venv\             Python environment
+  data\logs\                 setup/startup logs
+  backups\                   previous Desktop folders
+  install-desktop.ps1
+  update-desktop.ps1
+  uninstall-desktop.ps1
+  launch.pyw
+%APPDATA%\HyperFame\           Existing application settings, logs and projects
 ```
 
-The installer must expand `%LOCALAPPDATA%` for the signed-in Windows user. Do not hard-code a Windows username or assume the Desktop is at a fixed path.
+No automatic migration of existing settings or projects is performed. Projects
+at custom locations are also untouched. Keep backups until you verify the
+update. The Desktop app uses its existing Roaming AppData layout, not a newly
+invented settings location.
 
-## Desktop shortcut
+## Optional engines
 
-Create a shortcut named **HyperFame Studio** on the current user's Desktop. An optional Start Menu shortcut may also be created.
+The advanced Python profile includes browser automation and OCR libraries.
+For features requiring them, install Chromium for Playwright and the Tesseract
+application separately; HyperFrames requires its own supported Node.js/CLI
+setup. A Chrome-compatible browser may be needed for web image discovery.
+GPU Worker runs remotely; CUDA/NVENC and NVIDIA drivers are not installed by
+the desktop installer. Optional vendor submodules are not downloaded by
+default. API keys and remote GPU credentials remain user configuration.
 
-The shortcut should launch a dedicated `.pyw` bootstrap/launcher using the virtual environment's `pythonw.exe`, with `app\HyperFame\Desktop\src\` added to the Python import path. The working directory must be `app\HyperFame\Desktop\`.
+## Uninstall
 
-Expected behavior:
+Close Studio and run:
 
-- One-click launch without an ordinary console window.
-- No automatic launch at Windows sign-in.
-- Capture stdout/stderr and startup exceptions in `data\logs\`.
-- Show a useful Windows error dialog if startup fails, with the log location.
-- Keep the existing interactive/development `run.bat` available for troubleshooting.
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\HyperFame\uninstall-desktop.ps1"
+```
 
-Do not hide errors silently. A no-console launch must still leave enough diagnostics to troubleshoot failures.
+This moves the Desktop and runtime directories into a recovery backup and removes
+the installed shortcuts. It deliberately retains the Git checkout's other
+products, settings, project files and recovery scripts. System prerequisites
+are not removed because other applications may use them. Reinstall using the
+first-install command. Use `-WhatIf` to preview the operation.
 
-## Installation flow
+## Verification
 
-A future PowerShell installer (for example, `install.ps1`) should:
-
-1. Check that Git and a supported Python 3 installation are available.
-2. Create the Local AppData directory layout.
-3. Clone the repository's `main` branch into `app\` (or update an existing clean checkout).
-4. Create the dedicated virtual environment under `runtime\.venv\`.
-5. Install the selected dependency set from `HyperFame\Desktop\requirements\`.
-6. Create the `HyperFame Studio` Desktop shortcut.
-7. Optionally create a Start Menu shortcut.
-8. Run a lightweight import/startup preflight and report success or the exact failure.
-9. Never require administrator privileges for a per-user installation.
-
-The default install should not download optional upstream repositories unnecessarily. HyperFame's GPU ZIP exporter uses its native packager and does not require or initialize the Scene Builder source submodule. Initialize the official HyperFrames submodule at `HyperFame\Desktop\vendor\HyperFrames` only when that optional engine is selected. Neither optional component is required for the base desktop launch.
-
-On the first GPU ZIP export, the desktop exporter automatically checks for the pinned Scene Builder source and runs `git submodule update --init -- Source/Scene-Builder` from the HyperFame checkout when it is missing. Users should not need to run this command manually. The exporter verifies the original packager files before continuing and reports a clear setup, network, or Git error only if automatic initialization cannot complete.
-
-## Updates and data protection
-
-A future updater (for example, `update.ps1`) should:
-
-- Fetch and fast-forward the installed checkout from `origin/main`.
-- Refuse to overwrite or reset a checkout with local Git modifications; report the issue instead.
-- Update only the selected/initialized submodules when requested.
-- Reconcile Python dependencies using the canonical requirement files.
-- Write update logs under `data\logs\`.
-- Keep settings, logs, cache, temporary files and projects outside the Git checkout.
-- Never run `git reset --hard` or delete the user's project/data directories as part of a routine update.
-
-If an update fails, preserve the previous user data and provide a clear recovery message. Any future database or project-format migrations must be explicit and versioned.
-
-## Dependency policy
-
-Use the canonical files under `HyperFame\Desktop\requirements\`:
-
-- `requirements/base.txt` for the desktop shell.
-- `requirements/ai-video-studio.txt` for AI Video Studio.
-- `requirements/powershell-mcp.txt` for PowerShell MCP.
-- `requirements/advanced.txt` for the combined advanced feature set.
-
-The installer should offer a minimal/base install and an advanced install. It must not install CUDA/NVENC worker runtime dependencies into the desktop environment: the original GPU Worker remains a separately deployed service.
-
-## Security and configuration
-
-- Keep user settings and logs outside the Git repository.
-- Do not write API keys, bearer tokens or passwords into source files, command-line arguments, shortcut properties or ordinary plaintext logs.
-- Use Windows-protected credential storage (Credential Manager or DPAPI-backed storage) for secrets when persistent secret storage is implemented.
-- Do not enable Windows startup/autostart by default.
-- Restrict installer and updater operations to the HyperFame installation directory and explicitly selected optional components.
-
-## Uninstallation
-
-A future uninstaller should remove the application checkout, virtual environment and shortcuts. It should preserve `data\` and `projects\` by default, clearly offering a separate, explicit option to delete user data.
-
-## Implementation checklist
-
-- [ ] Add a per-user PowerShell installer.
-- [ ] Add a `.pyw` launcher with reliable file logging and startup error reporting.
-- [ ] Create Desktop (and optional Start Menu) shortcuts.
-- [ ] Store runtime, settings, logs and cache under Local AppData.
-- [ ] Keep projects separate from Git-managed application code.
-- [ ] Add a safe fast-forward updater with dirty-tree protection.
-- [ ] Add optional submodule setup for GPU Worker and HyperFrames.
-- [ ] Add install, launch, update and uninstall verification on Windows.
-
-## Current status
-
-**Planned, not yet implemented.** The repository currently has a development launcher at `HyperFame\Desktop\run.bat`. This plan does not imply that a per-user installer, desktop shortcut, silent launcher, updater or uninstaller has already been committed.
+Run the installer on a clean Windows machine, check the shortcut and create a
+test project. Close Studio and run the updater, then verify that the project and
+settings remain intact. Test uninstall and reinstall using a disposable account.

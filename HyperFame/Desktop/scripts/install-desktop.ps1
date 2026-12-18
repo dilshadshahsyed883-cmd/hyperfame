@@ -1,0 +1,201 @@
+# HyperFame per-user Windows installer and Desktop-only updater.
+[CmdletBinding()]
+param([switch]$Update, [switch]$Base, [switch]$StartMenu)
+$ErrorActionPreference = 'Stop'
+$Root = Join-Path $env:LOCALAPPDATA 'HyperFame'
+$Repo = Join-Path $Root 'app'
+$Target = Join-Path $Repo 'HyperFame\Desktop'
+$Data = Join-Path $Root 'data'
+$Logs = Join-Path $Data 'logs'
+$Backups = Join-Path $Root 'backups'
+$Venv = Join-Path $Root 'runtime\.venv'
+$Python = Join-Path $Venv 'Scripts\python.exe'
+$PythonW = Join-Path $Venv 'Scripts\pythonw.exe'
+$RepoUrl = 'https://github.com/dilshadshahsyed883-cmd/hyperfame.git'
+$Stage = Join-Path $Root ('desktop-stage-' + [guid]::NewGuid().ToString('N'))
+$Mutex = New-Object System.Threading.Mutex($false, 'Local\HyperFameDesktopMaintenance')
+$Locked = $false
+$Transcript = $false
+$ExitCode = 0
+
+function Invoke-Checked {
+    param([string]$Exe, [string[]]$Arguments)
+    & $Exe @Arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "$Exe failed (exit $LASTEXITCODE)."
+    }
+}
+
+function Refresh-Path {
+    $paths = @($env:Path, [Environment]::GetEnvironmentVariable('Path','Machine'),
+        [Environment]::GetEnvironmentVariable('Path','User'),
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Git\cmd'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Python\Launcher'))
+    $env:Path = ($paths | Where-Object { $_ }) -join ';'
+}
+
+function Install-Prerequisite {
+    param([string]$Command, [string]$Package)
+    if (Get-Command $Command -ErrorAction SilentlyContinue) { return }
+    if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
+        throw "$Command is missing. Install $Package or Microsoft App Installer (winget), then retry."
+    }
+    Write-Host "Installing $Package for current user..."
+    Invoke-Checked 'winget.exe' @('install','--id',$Package,'--exact','--source','winget','--scope','user',
+        '--accept-package-agreements','--accept-source-agreements','--disable-interactivity')
+    Refresh-Path
+    if (-not (Get-Command $Command -ErrorAction SilentlyContinue)) {
+        throw "$Command is still unavailable. Open a new PowerShell window and retry."
+    }
+}
+
+function Assert-StudioClosed {
+    # Check the actual installed interpreter, not unrelated Python processes.
+    $running = Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" |
+        Where-Object { $_.ExecutablePath -and
+            ($_.ExecutablePath -ieq $Python -or $_.ExecutablePath -ieq $PythonW) }
+    if ($running) { throw 'Close HyperFame Studio and its running jobs before setup.' }
+}
+
+function New-StudioShortcut {
+    param([string]$Path)
+    $shell = New-Object -ComObject WScript.Shell
+    $link = $shell.CreateShortcut($Path)
+    $link.TargetPath = $PythonW
+    $link.Arguments = '"' + (Join-Path $Root 'launch.pyw') + '"'
+    $link.WorkingDirectory = $Target
+    $icon = Join-Path $Data 'HyperFame.ico'
+    if (Test-Path -LiteralPath $icon) { $link.IconLocation = "$icon,0" }
+    else { $link.IconLocation = "$PythonW,0" }
+    $link.Description = 'HyperFame Studio'
+    $link.Save()
+}
+
+try {
+    try { $Locked = $Mutex.WaitOne(0) }
+    catch [System.Threading.AbandonedMutexException] { $Locked = $true }
+    if (-not $Locked) { throw 'HyperFame is running or another setup operation is in progress.' }
+    Assert-StudioClosed
+    New-Item -ItemType Directory -Force -Path $Root,$Data,$Logs,$Backups,(Join-Path $Root 'runtime') | Out-Null
+    $Log = Join-Path $Logs ('desktop-setup-' + (Get-Date -Format 'yyyyMMdd-HHmmssfff') + '.log')
+    Start-Transcript -Path $Log | Out-Null
+    $Transcript = $true
+    Refresh-Path
+    Install-Prerequisite 'git.exe' 'Git.Git'
+    Install-Prerequisite 'ffmpeg.exe' 'Gyan.FFmpeg'
+    if (-not (Get-Command ffprobe.exe -ErrorAction SilentlyContinue)) {
+        throw 'FFprobe is missing. Install a complete FFmpeg package and retry.'
+    }
+    if (-not (Test-Path -LiteralPath $Python)) {
+        Install-Prerequisite 'py.exe' 'Python.Python.3.12'
+        & py.exe -3 -c 'import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)'
+        if ($LASTEXITCODE -ne 0) { throw 'Python 3.10 or newer is required; install Python 3.12 and retry.' }
+        Invoke-Checked 'py.exe' @('-3','-m','venv',$Venv)
+    }
+    Invoke-Checked $Python @('-c','import sys; assert sys.version_info >= (3,10)')
+    if (-not (Test-Path -LiteralPath $PythonW)) { throw 'The virtual environment has no pythonw.exe.' }
+
+    if (-not (Test-Path -LiteralPath (Join-Path $Repo '.git'))) {
+        if ($Update) { throw 'HyperFame is not installed. Run install-desktop.ps1 first.' }
+        if (Test-Path -LiteralPath $Repo) { throw "$Repo exists but is not a Git checkout. No files were overwritten." }
+        Invoke-Checked 'git.exe' @('clone','--branch','main','--no-recurse-submodules',$RepoUrl,$Repo)
+    }
+    $origin = (& git.exe -C $Repo remote get-url origin)
+    if ($LASTEXITCODE -ne 0 -or $origin -notmatch '^(https://github\.com/|git@github\.com:)dilshadshahsyed883-cmd/hyperfame(?:\.git)?/?$') {
+        throw 'The installed app does not point to the official HyperFame GitHub repository.'
+    }
+    Invoke-Checked 'git.exe' @('-C',$Repo,'fetch','--no-tags','origin','refs/heads/main:refs/remotes/origin/main')
+    New-Item -ItemType Directory -Path $Stage | Out-Null
+    $Zip = Join-Path $Stage 'desktop.zip'
+    Invoke-Checked 'git.exe' @('-C',$Repo,'archive','--format=zip',"--output=$Zip",'origin/main','HyperFame/Desktop')
+    Expand-Archive -LiteralPath $Zip -DestinationPath $Stage
+    $Staged = Join-Path $Stage 'HyperFame\Desktop'
+    $Scripts = Join-Path $Staged 'scripts'
+    foreach ($name in @('install-desktop.ps1','update-desktop.ps1','uninstall-desktop.ps1','launcher.pyw')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Scripts $name))) {
+            throw "Downloaded Desktop is incomplete: $name"
+        }
+    }
+    $ProfileFile = Join-Path $Data 'desktop-profile.txt'
+    $Profile = 'advanced'
+    if ($Base) { $Profile = 'base' }
+    elseif ($Update -and (Test-Path -LiteralPath $ProfileFile)) {
+        $saved = (Get-Content -LiteralPath $ProfileFile -Raw).Trim()
+        if ($saved -eq 'base') { $Profile = 'base' }
+    }
+    $Requirement = Join-Path $Staged "requirements\$Profile.txt"
+    if (-not (Test-Path -LiteralPath $Requirement)) { throw 'Missing requirements file.' }
+    $Fingerprint = Join-Path $Data 'desktop-requirements-v2.txt'
+    $Signature = $Profile + "`n" + ((Get-ChildItem -LiteralPath (Join-Path $Staged 'requirements') -Filter '*.txt' -File |
+        Sort-Object Name | ForEach-Object { $_.Name + ':' + (Get-FileHash -LiteralPath $_.FullName).Hash }) -join "`n")
+    $Old = if (Test-Path -LiteralPath $Fingerprint) { (Get-Content -LiteralPath $Fingerprint -Raw).Trim() } else { '' }
+    if ($Old -ne $Signature.Trim()) {
+        Invoke-Checked $Python @('-m','pip','install','--disable-pip-version-check','-r',$Requirement)
+    }
+    Invoke-Checked $Python @('-m','pip','check')
+    $Preflight = 'import sys; sys.path.insert(0,sys.argv[1]); import hyperfame.app'
+    Invoke-Checked $Python @('-B','-c',$Preflight,(Join-Path $Staged 'src'))
+    Invoke-Checked 'ffmpeg.exe' @('-version')
+    Invoke-Checked 'ffprobe.exe' @('-version')
+
+    $Backup = Join-Path $Backups ('Desktop-' + (Get-Date -Format 'yyyyMMdd-HHmmssfff') + '-' + [guid]::NewGuid().ToString('N'))
+    $MovedOld = $false
+    $MovedNew = $false
+    try {
+        # Keep the optional initialized vendor checkout, including its Git metadata.
+        $OldVendor = Join-Path $Target 'vendor\HyperFrames'
+        if (Test-Path -LiteralPath $OldVendor) {
+            $NewVendor = Join-Path $Staged 'vendor\HyperFrames'
+            if (Test-Path -LiteralPath $NewVendor) {
+                if (Get-ChildItem -LiteralPath $NewVendor -Force) { throw 'Staged vendor directory is not empty.' }
+                Remove-Item -LiteralPath $NewVendor
+            }
+            New-Item -ItemType Directory -Force -Path (Split-Path $NewVendor) | Out-Null
+            Copy-Item -LiteralPath $OldVendor -Destination $NewVendor -Recurse -Force
+        }
+        Assert-StudioClosed
+        if (Test-Path -LiteralPath $Target) {
+            Move-Item -LiteralPath $Target -Destination $Backup
+            $MovedOld = $true
+        }
+        New-Item -ItemType Directory -Force -Path (Split-Path $Target) | Out-Null
+        Move-Item -LiteralPath $Staged -Destination $Target
+        $MovedNew = $true
+        Invoke-Checked $Python @('-B','-c',$Preflight,(Join-Path $Target 'src'))
+    } catch {
+        # Never delete the original Desktop when its initial rename failed.
+        if ($MovedNew) {
+            Move-Item -LiteralPath $Target -Destination (Join-Path $Stage 'failed-Desktop')
+        }
+        if ($MovedOld) { Move-Item -LiteralPath $Backup -Destination $Target }
+        throw
+    }
+    $InstalledScripts = Join-Path $Target 'scripts'
+    Copy-Item -LiteralPath (Join-Path $InstalledScripts 'launcher.pyw') -Destination (Join-Path $Root 'launch.pyw') -Force
+    foreach ($name in @('install-desktop.ps1','update-desktop.ps1','uninstall-desktop.ps1')) {
+        Copy-Item -LiteralPath (Join-Path $InstalledScripts $name) -Destination (Join-Path $Root $name) -Force
+    }
+    Set-Content -LiteralPath $Fingerprint -Value $Signature -Encoding UTF8
+    Set-Content -LiteralPath $ProfileFile -Value $Profile -Encoding ASCII
+    $DesktopFolder = [Environment]::GetFolderPath('DesktopDirectory')
+    if (-not $DesktopFolder) { throw 'Windows Desktop folder is unavailable.' }
+    New-StudioShortcut (Join-Path $DesktopFolder 'HyperFame Studio.lnk')
+    if ($StartMenu) {
+        New-StudioShortcut (Join-Path ([Environment]::GetFolderPath('Programs')) 'HyperFame Studio.lnk')
+    }
+    Write-Host 'HyperFame Studio is ready. Launch it from the Desktop shortcut.' -ForegroundColor Green
+    if ($MovedOld) { Write-Host "Previous Desktop preserved: $Backup" }
+    Write-Host "Setup log: $Log"
+} catch {
+    $ExitCode = 1
+    Write-Host "HyperFame setup failed: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host 'Your project and settings folders were not removed. Check data\logs.'
+} finally {
+    if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($Transcript) { Stop-Transcript | Out-Null }
+    if ($Locked) { $Mutex.ReleaseMutex() }
+    $Mutex.Dispose()
+}
+exit $ExitCode

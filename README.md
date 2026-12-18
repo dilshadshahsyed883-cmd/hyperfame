@@ -26,6 +26,10 @@ The PySide6 desktop app, shared project/timeline core, AI Video Studio integrati
 
 ### Install and launch on Windows
 
+For one-click Desktop shortcut setup, prerequisites, and the repository-managed updater, follow the [Windows installation guide](HyperFame/Desktop/docs/development/WINDOWS_INSTALLATION.md). The installer and updater live in `HyperFame/Desktop/scripts/`.
+
+For a manual development setup:
+
 ```powershell
 cd HyperFame\Desktop
 python -m pip install -r requirements\ai-video-studio.txt -r requirements\powershell-mcp.txt
