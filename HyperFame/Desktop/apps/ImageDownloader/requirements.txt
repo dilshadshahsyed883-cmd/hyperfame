@@ -1,0 +1,8 @@
+# Runtime dependencies only; executable-building tools are intentionally separate.
+chromedriver-autoinstaller==0.4.0
+PyQt5==5.15.11
+PyQt5-sip==12.17.0
+requests==2.31.0
+selenium==4.8.3
+Pillow>=10,<14
+Send2Trash>=1.8,<3

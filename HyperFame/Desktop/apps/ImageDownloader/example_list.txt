@@ -1,0 +1,6 @@
+﻿Alexandra Eala,120
+Iga Swiatek,75
+Aryna Sabalenka,45
+Wimbledon,30
+French Open,15
+WTA Tour,15

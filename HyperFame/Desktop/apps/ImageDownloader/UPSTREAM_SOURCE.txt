@@ -1,0 +1,13 @@
+Image Downloader upstream source
+================================
+
+Repository: https://github.com/QianyanTech/Image-Downloader
+Default branch: master
+Base commit: 2ff2ce0e5cf4079565fb1b96682a54809b25970d
+Commit date: 2023-05-30
+
+This package retains the upstream Image Downloader project and its license,
+with additional application features and Windows new-PC setup/customizations.
+The GUI startup code uses composition for the generated Qt Designer UI rather
+than multiple inheritance, and the runtime dependency pins are updated for
+Python 3.12 Windows wheels.
