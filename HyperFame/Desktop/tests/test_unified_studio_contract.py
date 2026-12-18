@@ -29,8 +29,12 @@ def test_studio_uses_one_project_context_and_one_preview_surface():
     assert 'addTab(self.browser_preview, "3. Preview")' in source
     assert "HyperFramesWorkspace" in source
     assert "GPUWorkerWorkspace" in source
-    assert "self.engine_tabs" in source
-    assert 'addTab(self.ai_video_studio.export_widget, "Local Render")' in source
+    assert "self.engine_tabs" not in source
+    assert '"Local Render": self.ai_video_studio.export_widget' in source
+    assert '"HyperFrames Engine": self.hyperframes' in source
+    assert '"Prepare ZIP": self.gpu_worker' in source
+    assert "self.export_rows" in source
+    assert "self.render_jobs_panel" in source
 
 
 def test_c_builder_uses_json_first_planner_without_exposing_legacy_editor_tabs():

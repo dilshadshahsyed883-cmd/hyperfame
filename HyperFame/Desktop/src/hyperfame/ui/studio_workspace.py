@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QLabel, QMessageBox, QPushButton, QTabWidget, QVBoxLayout, QWidget,
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QPushButton,
+    QScrollArea, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from hyperfame.core.render_jobs import RenderJobStore
@@ -43,8 +44,8 @@ class StudioWorkspace(QWidget):
         self.gpu_worker = GPUWorkerWorkspace(settings, project_context=project_context, parent=self, render_jobs=self.render_jobs)
 
         # Keep the main production workflow focused on the planner and preview.
-        # Export Queue contains five direct tabs, all sharing the active project
-        # context and the same render-job queue.
+        # Export Queue contains five always-visible rows sharing the active
+        # project context and the same render-job queue.
         self.workspace_tabs = QTabWidget(self)
         self.workspace_tabs.setDocumentMode(True)
         self.workspace_tabs.addTab(self.c_builder, "1. Timeline Planner")
@@ -57,32 +58,24 @@ class StudioWorkspace(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.workspace_tabs)
 
-    def _build_external_action_page(
-        self, title: str, description: str, button_text: str, callback
-    ) -> QWidget:
-        """Create a small action page for an external editor destination."""
-        page = QWidget(self)
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(12)
-
-        heading = QLabel(title)
-        heading.setStyleSheet("font-size: 16px; font-weight: 700;")
-        layout.addWidget(heading)
-
+    def _build_external_action_row(self, description: str, button_text: str, callback) -> QWidget:
+        row = QWidget(self)
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
         details = QLabel(description)
+        details.setObjectName("Muted")
         details.setWordWrap(True)
-        layout.addWidget(details)
-
+        layout.addWidget(details, 1)
         action = QPushButton(button_text)
-        action.setMinimumHeight(38)
+        action.setMinimumHeight(34)
+        action.setFixedWidth(160)
         action.clicked.connect(callback)
         layout.addWidget(action)
-        layout.addStretch(1)
-        return page
+        return row
 
     def _build_export_panel(self) -> QWidget:
-        """Show all five export destinations as visible tabs."""
+        """Keep each export destination in a separate, always-visible row."""
         page = QWidget(self)
         layout = QVBoxLayout(page)
         layout.setContentsMargins(14, 14, 14, 14)
@@ -92,37 +85,57 @@ class StudioWorkspace(QWidget):
         heading.setStyleSheet("font-size: 18px; font-weight: 700;")
         layout.addWidget(heading)
 
-        self.engine_tabs = QTabWidget(page)
-        self.engine_tabs.setDocumentMode(True)
-        self.engine_tabs.setMovable(False)
-        self.engine_tabs.setUsesScrollButtons(True)
-        self.engine_tabs.addTab(self.ai_video_studio.export_widget, "Local Render")
-        self.engine_tabs.addTab(self.hyperframes, "HyperFrames Engine")
-        self.engine_tabs.addTab(self.gpu_worker, "Prepare ZIP")
-        self.engine_tabs.addTab(
-            self._build_external_action_page(
-                "Open in CapCut",
-                "Create a CapCut draft from the active HyperFame timeline and open it in CapCut. Source media remains unchanged.",
-                "Create and Open CapCut Draft",
-                self._open_in_capcut,
+        # Scroll only the export controls on small windows; the shared queue
+        # remains visible below. The existing live widgets are hosted directly.
+        scroll = QScrollArea(page)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        rows = QFrame()
+        rows.setObjectName("Panel")
+        grid = QGridLayout(rows)
+        grid.setContentsMargins(14, 8, 14, 8)
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(8)
+        grid.setColumnStretch(1, 1)
+        self.export_rows = {
+            "Local Render": self.ai_video_studio.export_widget,
+            "HyperFrames Engine": self.hyperframes,
+            "Prepare ZIP": self.gpu_worker,
+            "Open in CapCut": self._build_external_action_row(
+                "Create a draft from the active project timeline.",
+                "Open in CapCut", self._open_in_capcut,
             ),
-            "Open in CapCut",
-        )
-        self.engine_tabs.addTab(
-            self._build_external_action_page(
-                "Open in Scene Builder",
-                "Export the active project to Scene Builder Concat JSON, then launch Scene Builder or open the export folder.",
-                "Export and Open in Scene Builder",
-                self._open_in_scene_builder,
+            "Open in Scene Builder": self._build_external_action_row(
+                "Export the active project as Concat JSON.",
+                "Open in Scene Builder", self._open_in_scene_builder,
             ),
-            "Open in Scene Builder",
-        )
-        layout.addWidget(self.engine_tabs, 1)
+        }
+        for index, (name, controls) in enumerate(self.export_rows.items()):
+            title = QLabel(name)
+            title.setStyleSheet("font-weight: 600;")
+            grid.addWidget(title, index * 2, 0, Qt.AlignmentFlag.AlignVCenter)
+            grid.addWidget(controls, index * 2, 1)
+            if index < len(self.export_rows) - 1:
+                divider = QFrame()
+                divider.setFrameShape(QFrame.Shape.HLine)
+                grid.addWidget(divider, index * 2 + 1, 0, 1, 2)
+        grid.setRowStretch(len(self.export_rows) * 2, 1)
+        scroll.setWidget(rows)
+        layout.addWidget(scroll, 1)
 
-        saved_engine = str(self.settings.get("export.selected_engine", "ffmpeg") or "ffmpeg")
-        saved_index = {"ffmpeg": 0, "hyperframes": 1, "gpu_zip": 2, "gpu_worker": 2}.get(saved_engine, 0)
-        self.engine_tabs.setCurrentIndex(saved_index)
-        self.engine_tabs.currentChanged.connect(self._on_engine_tab_changed)
+        # Retain the last-used-engine preference without selecting a hidden tab
+        # or launching an external editor merely by visiting Export Queue.
+        controller = self.ai_video_studio._controller
+        if controller is not None:
+            controller.render_button.clicked.connect(
+                lambda: self.settings.set("export.selected_engine", "ffmpeg")
+            )
+        self.hyperframes.render_button.clicked.connect(
+            lambda: self.settings.set("export.selected_engine", "hyperframes")
+        )
+        self.gpu_worker.worker_page.prepare_button.clicked.connect(
+            lambda: self.settings.set("export.selected_engine", "gpu_zip")
+        )
 
         self.render_jobs_panel = RenderJobsPanel(self.render_jobs, page)
         self.render_jobs_panel.cancelRequested.connect(self._cancel_render_job)
@@ -131,19 +144,6 @@ class StudioWorkspace(QWidget):
         self.render_jobs_panel.clearFinishedRequested.connect(self.render_jobs.clear_finished)
         layout.addWidget(self.render_jobs_panel)
         return page
-
-    def _on_engine_tab_changed(self, index: int) -> None:
-        # The first three tabs are render destinations and persist as the
-        # selected engine. The final two tabs execute their existing editor
-        # hand-off workflows when opened; their page buttons allow rerunning.
-        engine_keys = {0: "ffmpeg", 1: "hyperframes", 2: "gpu_zip"}
-        key = engine_keys.get(index)
-        if key is not None:
-            self.settings.set("export.selected_engine", key)
-        elif index == 3:
-            self._open_in_capcut()
-        elif index == 4:
-            self._open_in_scene_builder()
 
     def _open_in_capcut(self) -> None:
         if not self.project_context.is_open:

@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton, QTabWidget
 
 from hyperfame.core.settings import SettingsStore
 from hyperfame.integrations.hyperframes.adapter import HyperFramesAdapter
@@ -15,8 +15,14 @@ def test_unified_studio_starts_without_optional_render_engines(tmp_path, monkeyp
     monkeypatch.setattr(HyperFramesAdapter, "executable", lambda self: None)
     settings = SettingsStore(tmp_path / "settings.json")
 
+    launches = []
+    from hyperfame.ui.studio_workspace import StudioWorkspace
+    monkeypatch.setattr(StudioWorkspace, "_open_in_capcut", lambda self: launches.append("CapCut"))
+    monkeypatch.setattr(StudioWorkspace, "_open_in_scene_builder", lambda self: launches.append("Scene Builder"))
     window = MainWindow(settings=settings)
     try:
+        workspace = window._studio_workspace
+        workspace.workspace_tabs.setCurrentIndex(workspace.workspace_tabs.count() - 1)
         screenshot_path = os.environ.get("HYPERFAME_SCREENSHOT_PATH")
         if screenshot_path:
             window.resize(1440, 900)
@@ -31,9 +37,32 @@ def test_unified_studio_starts_without_optional_render_engines(tmp_path, monkeyp
         assert [workspace.workspace_tabs.tabText(i) for i in range(workspace.workspace_tabs.count())] == [
             "1. Timeline Planner", "2. Adjustments", "3. Preview", "4. Export Queue"
         ]
-        assert [workspace.engine_tabs.tabText(i) for i in range(workspace.engine_tabs.count())] == [
+        assert list(workspace.export_rows) == [
             "Local Render", "HyperFrames Engine", "Prepare ZIP", "Open in CapCut", "Open in Scene Builder"
         ]
+        export_page = workspace.workspace_tabs.currentWidget()
+        assert export_page.findChild(QTabWidget) is None
+        assert not launches
+        window.resize(1440, 900)
+        window.show()
+        app.processEvents()
+        assert all(row.isVisible() for row in workspace.export_rows.values())
+        assert workspace.render_jobs_panel.isVisible()
+        row_positions = [row.mapTo(export_page, row.rect().topLeft()).y() for row in workspace.export_rows.values()]
+        assert row_positions == sorted(set(row_positions))
+        assert workspace.export_rows["Local Render"] is workspace.ai_video_studio.export_widget
+        assert workspace.export_rows["HyperFrames Engine"] is workspace.hyperframes
+        assert workspace.export_rows["Prepare ZIP"] is workspace.gpu_worker
+        # Settings and logs are opened only on demand and retain their values.
+        workspace.hyperframes.hf_fps.setValue(48)
+        workspace.hyperframes.render_settings_button.click()
+        app.processEvents()
+        assert workspace.hyperframes.render_details_dialog.isVisible()
+        workspace.hyperframes.render_details_dialog.reject()
+        assert workspace.hyperframes.hf_fps.value() == 48
+        for name in ("Open in CapCut", "Open in Scene Builder"):
+            workspace.export_rows[name].findChild(QPushButton).click()
+        assert launches == ["CapCut", "Scene Builder"]
         assert workspace.browser_preview.project_context is window.project_context
         assert workspace.hyperframes.project_context is window.project_context
         assert workspace.hyperframes.feature.status().installed is False

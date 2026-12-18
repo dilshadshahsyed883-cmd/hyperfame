@@ -11,12 +11,11 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
-    QFormLayout,
+    QDialog,
+    QDialogButtonBox,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
-    QFrame,
-    QScrollArea,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -68,26 +67,18 @@ class HyperFramesWorkspace(QWidget):
         self._preview_stopping = False
         self._preview_restart_pending = False
 
-        root_layout = QVBoxLayout(self)
+        root_layout = QHBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
-        root_layout.setSpacing(0)
-
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        content_widget = QWidget()
-        layout = QVBoxLayout(content_widget)
-        layout.setContentsMargins(22, 20, 22, 22)
-        layout.setSpacing(14)
-        scroll.setWidget(content_widget)
-        root_layout.addWidget(scroll)
+        root_layout.setSpacing(8)
+        details = QVBoxLayout()
+        details.setSpacing(4)
+        root_layout.addLayout(details, 1)
 
         self._project_needs_sync = False
-        project_row = QHBoxLayout()
         self.native_project_status = QLabel("No active project  •  HyperFrames disabled")
-        self.native_project_status.setWordWrap(False)
-        project_row.addWidget(self.native_project_status, 1)
-        layout.addLayout(project_row)
+        self.native_project_status.setObjectName("Muted")
+        self.native_project_status.setWordWrap(True)
+        details.addWidget(self.native_project_status)
 
         # These are the only HyperFrames configuration controls. Keep them in
         # Settings while the rendering configuration and actions stay in Export.
@@ -109,15 +100,17 @@ class HyperFramesWorkspace(QWidget):
         settings_layout.addLayout(sync_row)
         settings_layout.addStretch(1)
 
-        path_row = QHBoxLayout()
         self.hf_project_path = QLineEdit()
         self.hf_project_path.setReadOnly(True)
-        self.hf_project_path.setPlaceholderText("The active project's HyperFrames workspace appears here after synchronization")
-        path_row.addWidget(self.hf_project_path, 1)
-        layout.addLayout(path_row)
+        self.hf_project_path.setPlaceholderText("HyperFrames workspace after synchronization")
+        details.addWidget(self.hf_project_path)
 
-        # Render settings are arranged as a compact two-column card so every
-        # control remains fully visible at normal desktop window sizes.
+        # Keep advanced configuration and live CLI output in a persistent
+        # dialog; the direct Render action stays on the export row.
+        self.render_details_dialog = QDialog(self)
+        self.render_details_dialog.setWindowTitle("HyperFrames Render Settings")
+        self.render_details_dialog.resize(640, 520)
+        dialog_layout = QVBoxLayout(self.render_details_dialog)
         render_group = QGroupBox("Render settings")
         render_group.setObjectName("HyperFramesRenderSettings")
         render_grid = QGridLayout(render_group)
@@ -160,49 +153,40 @@ class HyperFramesWorkspace(QWidget):
         render_grid.setColumnStretch(0, 1)
         render_grid.setColumnStretch(1, 1)
         self.render_settings_group = render_group
-        render_group.setVisible(False)
+        dialog_layout.addWidget(render_group)
 
-        self.render_settings_button = QPushButton("Show Render Settings")
-        self.render_settings_button.setCheckable(True)
+        self.render_settings_button = QPushButton("Settings & Logs")
         self.render_settings_button.setMinimumHeight(34)
-        self.render_settings_button.setStyleSheet(
-            "text-align: left; padding: 6px 12px; font-weight: 600;"
-        )
-        self.render_settings_button.toggled.connect(self._toggle_render_settings)
-        layout.addWidget(self.render_settings_button)
-        layout.addWidget(render_group)
+        self.render_settings_button.clicked.connect(self.render_details_dialog.open)
+        root_layout.addWidget(self.render_settings_button)
 
         actions = QHBoxLayout()
         self.check_button = QPushButton("Check Project")
         self.stop_button = QPushButton("Stop Process")
-        self.render_button = QPushButton("Render…")
+        self.render_button = QPushButton("Render Video…")
         self.check_button.clicked.connect(self._check_project)
         self.stop_button.clicked.connect(self._stop_process)
         self.render_button.clicked.connect(self._render_project)
-        for button in (self.check_button, self.stop_button, self.render_button):
-            button.setMinimumHeight(38)
+        for button in (self.check_button, self.stop_button):
+            button.setMinimumHeight(34)
             actions.addWidget(button)
-        actions.setSpacing(10)
-        layout.addLayout(actions)
+        dialog_layout.addLayout(actions)
+        self.render_button.setMinimumHeight(34)
+        self.render_button.setFixedWidth(160)
+        root_layout.addWidget(self.render_button)
 
         self.hf_output = QPlainTextEdit()
         self.hf_output.setReadOnly(True)
         self.hf_output.setPlaceholderText("HyperFrames CLI output will appear here.")
         self.hf_output.setMinimumHeight(140)
-        self.hf_output.setMaximumHeight(220)
-        layout.addWidget(self.hf_output)
-        layout.addStretch(1)
+        dialog_layout.addWidget(self.hf_output, 1)
+        close_buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        close_buttons.rejected.connect(self.render_details_dialog.reject)
+        dialog_layout.addWidget(close_buttons)
         self.project_context.projectChanged.connect(self._on_shared_project_changed)
         self.project_context.projectUpdated.connect(self._on_shared_project_updated)
         self._on_shared_project_changed(self.project_context.root, self.project_context.document)
         self._refresh_hyperframes_status()
-
-    def _toggle_render_settings(self, expanded: bool) -> None:
-        """Show or hide advanced HyperFrames render options without resetting them."""
-        self.render_settings_group.setVisible(expanded)
-        self.render_settings_button.setText(
-            "Hide Render Settings" if expanded else "Show Render Settings"
-        )
 
     def _on_shared_project_changed(self, root, document) -> None:
         self.stop_embedded_preview()

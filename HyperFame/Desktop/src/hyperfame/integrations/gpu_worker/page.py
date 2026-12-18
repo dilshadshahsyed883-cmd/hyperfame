@@ -9,6 +9,7 @@ from typing import Callable
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
+    QHBoxLayout,
     QLabel,
     QMessageBox,
     QProgressBar,
@@ -88,34 +89,39 @@ class GPUWorkerPage(QWidget):
             self.bundle_status.setText("The existing ZIP is outdated or belongs to another project. Prepare a new ZIP.")
 
     def _build_ui(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(10)
-
-        layout.addWidget(QLabel("Prepared ZIP file"))
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        details = QVBoxLayout()
+        details.setSpacing(4)
         self.bundle_path_edit = QLineEdit()
         self.bundle_path_edit.setReadOnly(True)
-        self.bundle_path_edit.setPlaceholderText("The ZIP file location will appear here.")
-        layout.addWidget(self.bundle_path_edit)
-
-        self.prepare_button = QPushButton("Prepare GPU ZIP")
-        self.prepare_button.setMinimumHeight(38)
-        layout.addWidget(self.prepare_button)
+        self.bundle_path_edit.setPlaceholderText("Prepared ZIP destination")
+        details.addWidget(self.bundle_path_edit)
 
         self.bundle_status = QLabel("No ZIP prepared.")
+        self.bundle_status.setObjectName("Muted")
         self.bundle_status.setWordWrap(True)
-        layout.addWidget(self.bundle_status)
+        details.addWidget(self.bundle_status)
 
+        progress = QHBoxLayout()
+        self.progress_label = QLabel("Ready")
+        self.progress_label.setWordWrap(True)
+        self.progress_label.setObjectName("Muted")
+        progress.addWidget(self.progress_label, 1)
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
-        layout.addWidget(self.progress_bar)
+        self.progress_bar.setMaximumWidth(180)
+        progress.addWidget(self.progress_bar, 1)
+        details.addLayout(progress)
+        layout.addLayout(details, 1)
 
-        self.progress_label = QLabel("Ready")
-        layout.addWidget(self.progress_label)
-        layout.addStretch(1)
-
+        self.prepare_button = QPushButton("Prepare GPU ZIP")
+        self.prepare_button.setMinimumHeight(34)
+        self.prepare_button.setFixedWidth(160)
         self.prepare_button.clicked.connect(self._prepare_bundle)
+        layout.addWidget(self.prepare_button)
 
     @property
     def is_busy(self) -> bool:

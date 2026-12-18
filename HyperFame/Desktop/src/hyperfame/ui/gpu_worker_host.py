@@ -18,7 +18,7 @@ class GPUWorkerWorkspace(QWidget):
         self.project_context = project_context
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(8)
         self.worker_page = GPUWorkerPage(settings, self._current_project, render_jobs=render_jobs)
         root.addWidget(self.worker_page, 1)
