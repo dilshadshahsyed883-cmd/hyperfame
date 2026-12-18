@@ -6,7 +6,7 @@ from typing import Callable
 
 VIDEO_EXTENSIONS = frozenset({".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"})
 SEGMENT_EXTENSIONS = VIDEO_EXTENSIONS | frozenset({".mpg", ".mpeg", ".ts", ".mts", ".m2ts", ".flv"})
-TEMP_MARKERS = (".converting.", ".part.", ".tmp.")
+TEMP_MARKERS = (".converting.", ".part.", ".tmp.", ".partial.")
 
 def natural_key(path):
     return [int(p) if p.isdigit() else p.casefold() for p in re.split(r"(\d+)", Path(path).name)]

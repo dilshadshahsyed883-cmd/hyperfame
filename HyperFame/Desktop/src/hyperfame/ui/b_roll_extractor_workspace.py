@@ -1,90 +1,406 @@
-"""B-roll clips extractor workspace."""
+"""B-roll batch extraction and local review inside the active project."""
 from __future__ import annotations
+
+import json
 from pathlib import Path
-import threading
-from PySide6.QtCore import QThread,Signal
-from PySide6.QtWidgets import (QFileDialog,QFormLayout,QFrame,QHBoxLayout,QLabel,QLineEdit,
- QListWidget,QMessageBox,QProgressBar,QPushButton,QSpinBox,QTextEdit,QVBoxLayout,QWidget)
-from hyperfame.modules.b_roll_extractor import extract_segment,keep_file,recycle_file
-VIDEO_EXTENSIONS = {'.mp4', '.mkv', '.mov', '.webm', '.avi', '.m4v'}
+
+from PySide6.QtCore import QThread, QTimer, Signal
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
+    QLineEdit, QListWidget, QMessageBox, QProgressBar, QPushButton, QSpinBox,
+    QTabWidget, QTextEdit, QVBoxLayout, QWidget,
+)
+
+from hyperfame.modules.b_roll_extractor import FolderQueue, keep_file, recycle_file
+from hyperfame.modules.b_roll_extractor.batch import (
+    BatchRunner, build_batch, load_batch, local_job, parse_sources, prepare_batch,
+)
+
 
 class _Worker(QThread):
- done=Signal(str);failed=Signal(str)
- def __init__(self,kwargs,parent=None):
-  super().__init__(parent);self.kwargs=kwargs;self.cancel_event=threading.Event()
- def run(self):
-  try:self.done.emit(str(extract_segment(**self.kwargs,cancel_event=self.cancel_event)))
-  except Exception as exc:self.failed.emit(str(exc))
- def cancel(self):self.cancel_event.set()
+    done = Signal(object)
+    failed = Signal(str)
+    progress = Signal(object)
+    log = Signal(str)
+    batch_ready = Signal(object)
+
+    def __init__(self, output, options, *, rows=None, count=None, jobs=None, local=None, parent=None):
+        super().__init__(parent)
+        self.output, self.options = output, options
+        self.rows, self.count, self.jobs, self.local = rows, count, jobs, local
+        self.runner = BatchRunner(self.log.emit, self.progress.emit)
+
+    def run(self):
+        failures = []
+        try:
+            jobs = self.jobs
+            if self.rows is not None:
+                total, low, high = self.count
+                usable, failures = prepare_batch(self.runner.job, self.rows, total, low, high,
+                                                 self.progress.emit)
+                for failure in failures:
+                    self.log.emit(f"Skipped {failure['keyword']}: {failure['error']}")
+                try:
+                    batch = build_batch(usable, total, low, high)
+                except Exception as exc:
+                    self.runner.run([], self.output, failures=failures + [{"error": str(exc)}])
+                    raise
+                self.batch_ready.emit(batch)
+                # Validate generated JSON with the exact same parser as imported batches.
+                import tempfile
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp) / "batch.json"
+                    path.write_text(json.dumps(batch), encoding="utf-8")
+                    jobs = load_batch(path)
+            elif self.local is not None:
+                jobs = [local_job(self.runner.job, *self.local)]
+            self.done.emit(self.runner.run(jobs, self.output, failures=failures, **self.options))
+        except InterruptedError:
+            self.failed.emit("Cancelled.")
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+    def cancel(self):
+        self.runner.cancel()
+
 
 class BRollExtractorWorkspace(QWidget):
- def __init__(self,project_context,parent=None):
-  super().__init__(parent);self.folder=None;self.worker=None;self.project_context=project_context
-  root=QVBoxLayout(self);root.setContentsMargins(8,8,8,8)
-  panel=QFrame();panel.setObjectName("Panel");form=QFormLayout(panel);form.setContentsMargins(16,14,16,14)
-  self.folder_label=QLabel("No source folder selected")
-  browse=QPushButton("Choose folder");browse.clicked.connect(self._choose_folder)
-  row=QHBoxLayout();row.addWidget(self.folder_label,1);row.addWidget(browse);form.addRow("Source folder",row)
-  self.scan=QPushButton("Scan videos");self.scan.clicked.connect(self._scan);form.addRow("",self.scan)
-  self.files=QListWidget();self.files.setMinimumHeight(120);form.addRow("Video files",self.files)
-  self.keyword=QLineEdit("B-roll");form.addRow("Clip name",self.keyword)
-  self.start=QSpinBox();self.start.setRange(0,86400000);self.start.setSuffix(" ms");form.addRow("Start time",self.start)
-  self.duration=QSpinBox();self.duration.setRange(250,3600000);self.duration.setValue(3000);self.duration.setSuffix(" ms");form.addRow("Duration",self.duration)
-  self.project_context=parent.project_context if hasattr(parent,"project_context") else None
-  self.output_dir=Path(self.project_context.root).resolve() if self.project_context and self.project_context.root else None
-  self.output_label=QLabel(str(self.output_dir) if self.output_dir else "Open a project to set the output folder");self.output_label.setWordWrap(True)
-  form.addRow("Save clips to project folder",self.output_label)
-  if self.project_context:
-   self.project_context.projectChanged.connect(self._project_changed);self.project_context.projectUpdated.connect(self._project_changed)
-  self.extract=QPushButton("Extract selected segment");self.extract.setObjectName("PrimaryButton");self.extract.clicked.connect(self._extract)
-  self.keep=QPushButton("Keep selected file");self.keep.clicked.connect(self._keep)
-  self.recycle=QPushButton("Move selected to Recycle Bin");self.recycle.clicked.connect(self._recycle)
-  row=QHBoxLayout();row.addWidget(self.extract);row.addWidget(self.keep);row.addWidget(self.recycle);form.addRow("",row)
-  root.addWidget(panel);self.progress=QProgressBar();self.progress.setRange(0,0);self.progress.hide();root.addWidget(self.progress)
-  self.status=QLabel("Choose a folder and scan videos.");self.status.setObjectName("Muted");root.addWidget(self.status)
-  self.log=QTextEdit();self.log.setReadOnly(True);self.log.setMaximumHeight(100);root.addWidget(self.log)
-  root.addStretch(1)
- def _project_changed(self,*_args):
-  root=self.project_context.root
-  self.output_dir=Path(root).expanduser().resolve() if root else None
-  self.output_label.setText(str(self.output_dir) if self.output_dir else "Open a project to set the output folder")
-  self.extract.setEnabled(bool(self.output_dir))
+    def __init__(self, project_context, parent=None):
+        super().__init__(parent)
+        self.project_context = project_context
+        self.output_dir = None
+        self.folder_queue = None
+        self.worker = None
+        self.batch = None
+        self.imported_jobs = None
+        root = QVBoxLayout(self)
+        root.setContentsMargins(8, 8, 8, 8)
+        self.sources = QTabWidget()
+        root.addWidget(self.sources)
 
- def _choose_folder(self):
-  folder=QFileDialog.getExistingDirectory(self,"Choose B-roll folder")
-  if folder:self.folder=Path(folder);self.folder_label.setText(folder);self._scan()
- def _scan(self):
-  if not self.folder:return
-  self.files.clear()
-  try:items=sorted((p for p in self.folder.iterdir() if p.is_file() and not p.is_symlink() and p.suffix.lower() in VIDEO_EXTENSIONS),key=lambda p:p.name.casefold())
-  except OSError as exc:QMessageBox.warning(self,"B-roll",str(exc));return
-  for p in items:self.files.addItem(str(p))
-  self.status.setText(f"{len(items)} videos found.")
- def _selected(self):
-  item=self.files.currentItem()
-  return Path(item.text()) if item else None
- def _extract(self):
-  source=self._selected()
-  if not self.output_dir:self.status.setText("Open a project first.");return
-  if not source:self.status.setText("Select a video first.");return
-  if self.worker and self.worker.isRunning():return
-  self.progress.show();self.extract.setEnabled(False)
-  self.worker=_Worker(dict(source=str(source),output_dir=str(self.output_dir),keyword=self.keyword.text(),
-   start_ms=self.start.value(),duration_ms=self.duration.value()),self)
-  self.worker.done.connect(self._done);self.worker.failed.connect(self._failed);self.worker.finished.connect(self._finished);self.worker.start()
- def _done(self,path):self.status.setText("B-roll clip extracted.");self.log.append(path)
- def _failed(self,message):self.status.setText("Extraction failed.");self.log.append(message)
- def _finished(self):self.progress.hide();self.extract.setEnabled(True)
- def _keep(self):
-  source=self._selected()
-  if not source:return
-  try:
-   target=keep_file(source);self.status.setText(f"Moved to Kept: {target.name}");self._scan()
-  except Exception as exc:QMessageBox.warning(self,"Keep video",str(exc))
- def _recycle(self):
-  source=self._selected()
-  if not source:return
-  answer=QMessageBox.question(self,"Recycle video",f"Move {source.name} to the system Recycle Bin?")
-  if answer!=QMessageBox.StandardButton.Yes:return
-  try:recycle_file(source);self.status.setText(f"Moved to Recycle Bin: {source.name}");self._scan()
-  except Exception as exc:QMessageBox.warning(self,"Recycle video",str(exc))
+        online = QWidget()
+        form = QFormLayout(online)
+        self.links = QTextEdit()
+        self.links.setPlaceholderText("One authorized YouTube URL per line, or URL | keyword")
+        self.links.setMaximumHeight(140)
+        self.keywords = QTextEdit()
+        self.keywords.setPlaceholderText("One keyword per URL (optional with inline keywords)")
+        self.keywords.setMaximumHeight(140)
+        inputs = QHBoxLayout()
+        inputs.addWidget(self.links, 3)
+        inputs.addWidget(self.keywords, 2)
+        form.addRow("Sources / keywords", inputs)
+        row = QHBoxLayout()
+        self.total = self._spin(1, 10000, 100)
+        self.low = self._spin(2, 6, 2)
+        self.high = self._spin(2, 6, 6)
+        for title, widget in (("Total clips", self.total), ("Min seconds", self.low), ("Max seconds", self.high)):
+            row.addWidget(QLabel(title))
+            row.addWidget(widget)
+        row.addStretch()
+        form.addRow("", row)
+        row = QHBoxLayout()
+        self.import_txt = QPushButton("Import TXT")
+        self.import_txt.clicked.connect(self._import_txt)
+        self.import_json = QPushButton("Import Batch JSON")
+        self.import_json.clicked.connect(self._import_json)
+        self.save_json = QPushButton("Save Batch JSON")
+        self.save_json.setEnabled(False)
+        self.save_json.clicked.connect(self._save_json)
+        self.clear_batch = QPushButton("Clear")
+        self.clear_batch.clicked.connect(self._clear)
+        for button in (self.import_txt, self.import_json, self.save_json, self.clear_batch):
+            row.addWidget(button)
+        form.addRow("", row)
+        self.batch_label = QLabel("")
+        form.addRow("", self.batch_label)
+        self.sources.addTab(online, "YouTube batch")
+
+        local = QWidget()
+        form = QFormLayout(local)
+        self.folder_label = QLabel("No source folder selected")
+        browse = QPushButton("Choose folder")
+        browse.clicked.connect(self._choose_folder)
+        self.scan = QPushButton("Scan videos")
+        self.scan.clicked.connect(self._scan)
+        row = QHBoxLayout()
+        row.addWidget(self.folder_label, 1)
+        row.addWidget(browse)
+        row.addWidget(self.scan)
+        form.addRow("Source folder", row)
+        self.files = QListWidget()
+        self.files.setMinimumHeight(110)
+        form.addRow("Video files", self.files)
+        self.keyword = QLineEdit("B-roll")
+        form.addRow("Clip name", self.keyword)
+        self.start = self._spin(0, 86400000, 0)
+        self.start.setSuffix(" ms")
+        self.duration = self._spin(250, 3600000, 3000)
+        self.duration.setSuffix(" ms")
+        row = QHBoxLayout()
+        row.addWidget(self.start)
+        row.addWidget(QLabel("Duration"))
+        row.addWidget(self.duration)
+        form.addRow("Start time", row)
+        self.keep = QPushButton("Keep selected file")
+        self.keep.clicked.connect(self._keep)
+        self.recycle = QPushButton("Move selected to Recycle Bin")
+        self.recycle.clicked.connect(self._recycle)
+        row = QHBoxLayout()
+        row.addWidget(self.keep)
+        row.addWidget(self.recycle)
+        form.addRow("", row)
+        self.sources.addTab(local, "Local video")
+
+        panel = QFrame()
+        panel.setObjectName("Panel")
+        form = QFormLayout(panel)
+        self.output_label = QLabel()
+        self.output_label.setWordWrap(True)
+        form.addRow("Save clips to project folder", self.output_label)
+        self.cut = QComboBox()
+        self.cut.addItems(["fast", "accurate", "smart"])
+        self.encoder = QComboBox()
+        self.encoder.addItems(["auto", "cpu"])
+        self.resolution = QComboBox()
+        self.resolution.addItems(["480", "720", "1080", "1440", "2160"])
+        self.resolution.setCurrentText("1080")
+        self.parallel = self._spin(1, 6, 1)
+        self.retries = self._spin(0, 3, 2)
+        self.audio = QCheckBox("Audio")
+        self.cache = QCheckBox("Reuse cache")
+        self.cache.setChecked(True)
+        row = QHBoxLayout()
+        for title, widget in (("Cut", self.cut), ("Encoder", self.encoder), ("Max height", self.resolution),
+                              ("Parallel", self.parallel), ("Retries", self.retries)):
+            row.addWidget(QLabel(title))
+            row.addWidget(widget)
+        row.addWidget(self.audio)
+        row.addWidget(self.cache)
+        row.addStretch()
+        form.addRow("Extraction", row)
+        self.extract = QPushButton("Start Queue")
+        self.extract.setObjectName("PrimaryButton")
+        self.extract.clicked.connect(self._extract)
+        self.pause = QPushButton("Pause after source")
+        self.pause.setCheckable(True)
+        self.pause.toggled.connect(self._pause)
+        self.cancel = QPushButton("Cancel")
+        self.cancel.clicked.connect(self._cancel)
+        row = QHBoxLayout()
+        row.addWidget(self.extract, 1)
+        row.addWidget(self.pause)
+        row.addWidget(self.cancel)
+        form.addRow("", row)
+        root.addWidget(panel)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        root.addWidget(self.progress)
+        self.status = QLabel("Ready")
+        root.addWidget(self.status)
+        self.log = QTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMinimumHeight(100)
+        root.addWidget(self.log, 1)
+        self.sources.currentChanged.connect(self._update_controls)
+        self.project_context.projectChanged.connect(self._project_changed)
+        self.project_context.projectUpdated.connect(self._project_changed)
+        self._project_changed()
+
+    @staticmethod
+    def _spin(low, high, value):
+        widget = QSpinBox()
+        widget.setRange(low, high)
+        widget.setValue(value)
+        return widget
+
+    def _project_changed(self, *_args):
+        root = self.project_context.root
+        self.output_dir = Path(root).resolve() if root else None
+        self.output_label.setText(str(self.output_dir) if self.output_dir else "Open a project first")
+        self._update_controls()
+
+    def _update_controls(self, *_args):
+        busy = self.worker is not None
+        self.extract.setEnabled(not busy and bool(self.output_dir))
+        self.extract.setText("Start Queue" if self.sources.currentIndex() == 0 else "Extract selected segment")
+        self.sources.setEnabled(not busy)
+        for widget in (self.cut, self.encoder, self.resolution, self.parallel, self.retries, self.audio, self.cache):
+            widget.setEnabled(not busy)
+        self.pause.setEnabled(busy and self.sources.currentIndex() == 0)
+        self.cancel.setEnabled(busy)
+
+    def _import_txt(self):
+        filename, _ = QFileDialog.getOpenFileName(self, "Import sources", "", "Text files (*.txt)")
+        if filename:
+            try:
+                text = Path(filename).read_text(encoding="utf-8-sig")
+                self._clear()
+                self.links.setPlainText(text)
+            except Exception as exc:
+                self.status.setText(str(exc))
+
+    def _import_json(self):
+        filename, _ = QFileDialog.getOpenFileName(self, "Import batch", "", "JSON files (*.json)")
+        if filename:
+            try:
+                jobs = load_batch(filename)
+                batch = json.loads(Path(filename).read_text(encoding="utf-8-sig"))
+                self._clear()
+                self.imported_jobs = jobs
+                self._batch_ready(batch)
+                self.batch_label.setText(f"Imported {len(jobs)} sources. Clear to enter new URLs.")
+                self.links.setReadOnly(True)
+                self.keywords.setReadOnly(True)
+            except Exception as exc:
+                self.status.setText(str(exc))
+
+    def _clear(self):
+        self.imported_jobs = self.batch = None
+        self.links.setReadOnly(False)
+        self.keywords.setReadOnly(False)
+        self.links.clear()
+        self.keywords.clear()
+        self.batch_label.clear()
+        self.save_json.setEnabled(False)
+
+    def _batch_ready(self, batch):
+        self.batch = batch
+        self.save_json.setEnabled(True)
+        self.batch_label.setText(f"{len(batch['videos'])} sources • {sum(len(v['segments']) for v in batch['videos'])} clips")
+
+    def _save_json(self):
+        if self.batch:
+            filename, _ = QFileDialog.getSaveFileName(self, "Save batch", "broll_batch.json", "JSON files (*.json)")
+            if filename:
+                try:
+                    Path(filename).write_text(json.dumps(self.batch, indent=2), encoding="utf-8")
+                except OSError as exc:
+                    self.status.setText(str(exc))
+
+    def _choose_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, "Choose B-roll folder")
+        if folder:
+            self.folder_queue = FolderQueue(folder)
+            self.folder_label.setText(folder)
+            self._scan()
+
+    def _scan(self):
+        queue = self.folder_queue
+        if queue is None:
+            return
+        try:
+            queue.scan()
+            self.status.setText("Checking that videos are stable…")
+            QTimer.singleShot(2100, lambda: self._finish_scan(queue))
+        except OSError as exc:
+            self.status.setText(str(exc))
+
+    def _finish_scan(self, queue):
+        if self.folder_queue is not queue or self.worker is not None:
+            return
+        try:
+            selected = self._selected()
+            self.files.clear()
+            for path in queue.scan():
+                self.files.addItem(str(path))
+                if selected == path:
+                    self.files.setCurrentRow(self.files.count()-1)
+            self.status.setText(f"{self.files.count()} stable videos found.")
+        except OSError as exc:
+            self.status.setText(str(exc))
+
+    def _selected(self):
+        item = self.files.currentItem()
+        return Path(item.text()) if item else None
+
+    def _extract(self):
+        if self.worker or not self.output_dir:
+            return
+        try:
+            if self.sources.currentIndex() == 0:
+                rows = None if self.imported_jobs else parse_sources(self.links.toPlainText(), self.keywords.toPlainText())
+                if rows and not len(rows) <= self.total.value() <= 10000:
+                    raise ValueError("Request at least one clip per source.")
+                if rows and self.low.value() > self.high.value():
+                    raise ValueError("Minimum duration cannot exceed maximum.")
+                if QMessageBox.question(self, "Authorized media",
+                        "Extract only videos you own or have permission to use. Continue?") != QMessageBox.StandardButton.Yes:
+                    return
+                args = dict(rows=rows, count=(self.total.value(), self.low.value(), self.high.value()), jobs=self.imported_jobs)
+            else:
+                source = self._selected()
+                if not source:
+                    raise ValueError("Select a local video first.")
+                args = dict(local=(source, self.keyword.text(), self.start.value(), self.duration.value()))
+        except Exception as exc:
+            self.status.setText(str(exc))
+            return
+        options = dict(cut_mode=self.cut.currentText(), include_audio=self.audio.isChecked(),
+                       parallel=self.parallel.value(), retries=self.retries.value(),
+                       max_height=int(self.resolution.currentText()), cache=self.cache.isChecked(),
+                       encoder=self.encoder.currentText())
+        self.log.clear()
+        self.progress.setValue(0)
+        self.worker = _Worker(self.output_dir, options, parent=self, **args)
+        self.worker.progress.connect(self._progress)
+        self.worker.log.connect(self.log.append)
+        self.worker.batch_ready.connect(self._batch_ready)
+        self.worker.done.connect(self._done)
+        self.worker.failed.connect(self.status.setText)
+        self.worker.finished.connect(self._finished)
+        self._update_controls()
+        self.worker.start()
+
+    def _progress(self, event):
+        total = event.get("batch_total", event.get("total", 0))
+        done = event.get("batch_done", event.get("done", 0))
+        if total and ("done" in event or "batch_done" in event):
+            self.progress.setValue(round(100 * min(done, total) / total))
+        if event.get("stage") == "Network":
+            self.status.setText(f"Downloading • {event.get('network_mbps', 0):.2f} MB/s")
+        else:
+            prefix = f"Source {event['source']}/{event['sources']} • " if "source" in event else ""
+            self.status.setText(f"{prefix}{event.get('stage', 'Extracting')} • {done}/{total}")
+
+    def _pause(self, checked):
+        if self.worker:
+            self.worker.runner.pause(checked)
+        self.pause.setText("Resume Queue" if checked else "Pause after source")
+
+    def _cancel(self):
+        if self.worker:
+            self.worker.cancel()
+            self.status.setText("Cancelling…")
+
+    def _done(self, payload):
+        report, path = payload
+        self.status.setText(f"{report['status'].title()} • {report['completed']}/{report['requested']} clips")
+        self.log.append(f"Report: {path}")
+
+    def _finished(self):
+        worker = self.worker
+        self.worker = None
+        self.pause.setChecked(False)
+        self._update_controls()
+        if worker:
+            worker.deleteLater()
+
+    def _keep(self):
+        source = self._selected()
+        if source:
+            try:
+                target = keep_file(source)
+                self.status.setText(f"Moved to Kept: {target.name}")
+                self._scan()
+            except Exception as exc:
+                self.status.setText(str(exc))
+
+    def _recycle(self):
+        source = self._selected()
+        if source and QMessageBox.question(self, "Recycle video", f"Move {source.name} to the Recycle Bin?") == QMessageBox.StandardButton.Yes:
+            try:
+                recycle_file(source)
+                self._scan()
+            except Exception as exc:
+                self.status.setText(str(exc))
