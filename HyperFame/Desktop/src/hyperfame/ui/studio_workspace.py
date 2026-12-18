@@ -17,7 +17,6 @@ from hyperfame.ui.adjustments import AdjustmentsPanel
 from hyperfame.ui.browser_preview import BrowserPreviewPanel
 from hyperfame.ui.gpu_worker_host import GPUWorkerWorkspace
 from hyperfame.ui.hyperframes_host import HyperFramesWorkspace
-from hyperfame.ui.media_inventory_workspace import MediaInventoryWorkspace
 from hyperfame.ui.render_jobs import RenderJobsPanel
 from hyperfame.ui.external_editors import (
     create_capcut_draft,
@@ -43,7 +42,6 @@ class StudioWorkspace(QWidget):
         self.hyperframes = HyperFramesWorkspace(settings, project_context=project_context, parent=self, render_jobs=self.render_jobs)
         self.browser_preview = BrowserPreviewPanel(project_context, self.hyperframes, self)
         self.gpu_worker = GPUWorkerWorkspace(settings, project_context=project_context, parent=self, render_jobs=self.render_jobs)
-        self.media_inventory = MediaInventoryWorkspace(project_context, self)
 
         # Keep the main production workflow focused on the planner and preview.
         # Export Queue contains five always-visible rows sharing the active
@@ -55,7 +53,6 @@ class StudioWorkspace(QWidget):
         self.workspace_tabs.addTab(self.adjustments, "2. Adjustments")
         self.workspace_tabs.addTab(self.browser_preview, "3. Preview")
         self.workspace_tabs.addTab(self._build_export_panel(), "4. Export Queue")
-        self.workspace_tabs.addTab(self.media_inventory, "5. Media Inventory")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)

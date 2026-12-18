@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 
 from hyperfame.ui.edge_tts_workspace import EdgeTTSWorkspace
+from hyperfame.ui.media_inventory_workspace import MediaInventoryWorkspace
 
 from PySide6.QtWidgets import (
     QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton,
@@ -66,6 +67,8 @@ class PreProcessWorkspace(QWidget):
                 page = self._b_roll_extractor_page()
             elif label == "YouTube Downloader":
                 page = self._youtube_downloader_page()
+            elif label == "Media Inventory":
+                page = self._media_inventory_page()
             else:
                 page = self._placeholder_page(title)
             self.pages.addWidget(page)
@@ -134,6 +137,16 @@ class PreProcessWorkspace(QWidget):
             layout.addWidget(BRollExtractorWorkspace(page), 1)
         except Exception as exc:
             return self._placeholder_page("B-Roll Extractor · unavailable", str(exc))
+        return page
+
+    def _media_inventory_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        try:
+            layout.addWidget(MediaInventoryWorkspace(self.project_context, page), 1)
+        except Exception as exc:
+            return self._placeholder_page("Media Inventory · unavailable", str(exc))
         return page
 
     def _placeholder_page(self, title: str, description: str | None = None) -> QWidget:
