@@ -18,8 +18,8 @@ class _Worker(QThread):
  def cancel(self):self.cancel_event.set()
 
 class BRollExtractorWorkspace(QWidget):
- def __init__(self,parent=None):
-  super().__init__(parent);self.folder=None;self.worker=None
+ def __init__(self,project_context,parent=None):
+  super().__init__(parent);self.folder=None;self.worker=None;self.project_context=project_context
   root=QVBoxLayout(self);root.setContentsMargins(8,8,8,8)
   panel=QFrame();panel.setObjectName("Panel");form=QFormLayout(panel);form.setContentsMargins(16,14,16,14)
   self.folder_label=QLabel("No source folder selected")
