@@ -1,0 +1,41 @@
+name: Desktop installer checks
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'HyperFame/Desktop/scripts/*.ps1'
+      - 'HyperFame/Desktop/scripts/launcher.pyw'
+      - 'HyperFame/Desktop/src/hyperfame/integrations/hyperframes/adapter.py'
+      - 'HyperFame/Desktop/src/hyperfame/core/settings.py'
+      - '.github/workflows/desktop-install-check.yml'
+  pull_request:
+    paths:
+      - 'HyperFame/Desktop/scripts/*.ps1'
+      - 'HyperFame/Desktop/scripts/launcher.pyw'
+      - 'HyperFame/Desktop/src/hyperfame/integrations/hyperframes/adapter.py'
+      - 'HyperFame/Desktop/src/hyperfame/core/settings.py'
+      - '.github/workflows/desktop-install-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-syntax:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse Windows PowerShell scripts
+        shell: powershell
+        run: |
+          Get-ChildItem HyperFame/Desktop/scripts -Filter *.ps1 | ForEach-Object {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors) { throw ($errors | Out-String) }
+            Write-Host "$($_.Name): PASS"
+          }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile Python entry points
+        run: python -m py_compile HyperFame/Desktop/scripts/launcher.pyw HyperFame/Desktop/src/hyperfame/integrations/hyperframes/adapter.py HyperFame/Desktop/src/hyperfame/core/settings.py

@@ -116,7 +116,7 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $Staged 'src\hyperfame\assets\HyperFame.ico'))) {
         throw 'Downloaded Desktop is missing its bundled HyperFame icon.'
     }
-    foreach ($name in @('install-desktop.ps1','update-desktop.ps1','uninstall-desktop.ps1','launcher.pyw')) {
+    foreach ($name in @('install-desktop.ps1','update-desktop.ps1','uninstall-desktop.ps1','launcher.pyw','setup-advanced.ps1')) {
         if (-not (Test-Path -LiteralPath (Join-Path $Scripts $name))) {
             throw "Downloaded Desktop is incomplete: $name"
         }
@@ -138,6 +138,10 @@ try {
         Invoke-Checked $Python @('-m','pip','install','--disable-pip-version-check','-r',$Requirement)
     }
     Invoke-Checked $Python @('-m','pip','check')
+    if ($Profile -eq 'advanced') {
+        . (Join-Path $Scripts 'setup-advanced.ps1')
+        Install-HyperFameAdvancedDependencies -Root $Root -Repo $Repo -Stage $Stage -Python $Python
+    }
     $Preflight = 'import sys; sys.path.insert(0,sys.argv[1]); import hyperfame.app'
     Invoke-Checked $Python @('-B','-c',$Preflight,(Join-Path $Staged 'src'))
     Invoke-Checked 'ffmpeg.exe' @('-version')

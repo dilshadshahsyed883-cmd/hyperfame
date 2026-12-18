@@ -1,5 +1,6 @@
 -r ai-video-studio.txt
 -r powershell-mcp.txt
+-r headless-mcp.txt
 pywinauto>=0.6.9; platform_system == "Windows"
 playwright>=1.50.0
 pytesseract>=0.3.13

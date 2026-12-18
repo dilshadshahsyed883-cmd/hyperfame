@@ -8,6 +8,7 @@ launches its supported CLI surface.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -38,17 +39,53 @@ class HyperFramesAdapter:
     def _repository_root() -> Path:
         return Path(__file__).resolve().parents[4]
 
+    @staticmethod
+    def _managed_runtime() -> Path | None:
+        local = os.environ.get("LOCALAPPDATA")
+        return Path(local) / "HyperFame" / "runtime" if local else None
+
+    def _node_executable(self) -> str | None:
+        runtime = self._managed_runtime()
+        if runtime:
+            node = runtime / "node" / "node.exe"
+            if node.is_file():
+                return str(node)
+        return shutil.which("node")
+
+    def _managed_cli(self) -> Path | None:
+        runtime = self._managed_runtime()
+        if runtime is None:
+            return None
+        try:
+            prefix = runtime / "hyperframes-cli"
+            version = (prefix / "active.txt").read_text(encoding="ascii").strip()
+            if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", version):
+                return None
+            cli = prefix / version / "node_modules" / "hyperframes" / "bin" / "hyperframes.mjs"
+            return cli if cli.is_file() and self._node_executable() else None
+        except (OSError, UnicodeError):
+            return None
+
     def _local_upstream_cli(self) -> Path | None:
-        script = self._repository_root() / "vendor" / "hyperframes" / "packages" / "cli" / "bin" / "hyperframes.mjs"
+        script = self._repository_root() / "vendor" / "HyperFrames" / "packages" / "cli" / "bin" / "hyperframes.mjs"
         distribution = script.parent.parent / "dist" / "cli.js"
-        if script.is_file() and distribution.is_file() and shutil.which("node"):
+        if script.is_file() and distribution.is_file() and self._node_executable():
             return script
         return None
 
     def executable(self) -> str | None:
         """Return a configured CLI, PATH installation, or prepared submodule CLI."""
-        candidates = [self.configured_path] if self.configured_path else []
-        candidates.extend(("hyperframes", "hyperframes.cmd", "hyperframes.exe"))
+        if self.configured_path:
+            configured = Path(self.configured_path).expanduser()
+            if configured.is_file():
+                return str(configured.resolve())
+            located = shutil.which(self.configured_path)
+            if located:
+                return located
+        managed = self._managed_cli()
+        if managed:
+            return str(managed)
+        candidates = ("hyperframes", "hyperframes.cmd", "hyperframes.exe")
         for candidate in candidates:
             if not candidate:
                 continue
@@ -64,7 +101,7 @@ class HyperFramesAdapter:
     def is_available(self) -> bool:
         executable = self.executable()
         if executable and executable.lower().endswith(".mjs"):
-            return shutil.which("node") is not None
+            return self._node_executable() is not None
         return executable is not None
 
     def command(self, arguments: Sequence[str]) -> list[str]:
@@ -84,7 +121,7 @@ class HyperFramesAdapter:
         suffix = Path(executable).suffix.lower()
         values = [str(item) for item in arguments]
         if suffix == ".mjs":
-            node = shutil.which("node")
+            node = self._node_executable()
             if not node:
                 raise HyperFramesUnavailable("Node.js is required to run the upstream HyperFrames CLI.")
             return [node, executable, *values]
@@ -134,7 +171,7 @@ class HyperFramesAdapter:
     @staticmethod
     def process_environment() -> dict[str, str]:
         """Return an independent environment mapping for QProcess/subprocess use."""
-        return dict(os.environ)
+        return {**os.environ, "HYPERFRAMES_NO_TELEMETRY": "1", "DO_NOT_TRACK": "1"}
 
     @staticmethod
     def stop_process_tree(process_id: int) -> None:

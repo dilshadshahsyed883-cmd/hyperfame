@@ -17,7 +17,7 @@ If Windows blocks a downloaded script, review the file and use `Unblock-File -Li
 Setup checks Git, Python (3.10+), FFmpeg and FFprobe; it attempts per-user WinGet
 installation of missing prerequisites, and reports a clear failure if WinGet is
 unavailable or cannot complete the installation. It creates the dedicated venv,
-installs the advanced dependency set by default, tests the application import
+installs the advanced dependency set by default (including both Python MCP transports), provisions Node.js and HyperFrames, tests the application import
 and FFmpeg, and creates a **HyperFame Studio** shortcut on the actual Windows
 Desktop with the bundled original HyperFame icon, also used by the application window. Use `-Base` for the smaller base profile or `-StartMenu` to add a Start
 Menu shortcut. The shortcut launches without a console, does not autostart at
@@ -27,7 +27,7 @@ login, and records startup failures.
 
 Close Studio and all its rendering/background tasks first. To migrate a legacy
 local updater to the repository-managed scripts, run the first-install command
-once, or run the new installer from the downloaded repository. It reuses the
+once, or run the new installer from the downloaded repository. Run that same first-install command once when migrating from a previous installer that did not provision advanced dependencies. It reuses the
 same `%LOCALAPPDATA%\HyperFame\app` and `runtime\.venv` locations. If Git uses
 a local mirror or an unexpected origin, setup stops rather than replacing it.
 
@@ -39,7 +39,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Hyper
 
 The updater fetches origin/main and stages **only** HyperFame/Desktop. It does not
 switch branches, reset the checkout, alter other product folders, or initialize
-submodules. Any previous Desktop files (including local edits) are retained in a
+submodules in the product checkout. The advanced dependency helper fetches the pinned HyperFrames source into a separate versioned runtime cache. Any previous Desktop files (including local edits) are retained in a
 timestamped backup. A previously initialized HyperFrames vendor checkout is
 copied forward. The updated Desktop is import-tested before and after swapping
 the folder; an unsuccessful initial rename never triggers deletion of the old
@@ -55,6 +55,9 @@ Setup refuses a running Studio rather than forcibly stopping it.
 %LOCALAPPDATA%\HyperFame\
   app\                       Git checkout (Desktop-only updates)
   runtime\.venv\             Python environment
+  runtime\node\              Managed portable Node.js, when needed
+  runtime\hyperframes-source\ Pinned official HyperFrames source checkout
+  runtime\hyperframes-cli\   Versioned official npm CLI and active version
   data\logs\                 setup/startup logs
   backups\                   previous Desktop folders
   install-desktop.ps1
@@ -71,13 +74,9 @@ invented settings location.
 
 ## Optional engines
 
-The advanced Python profile includes browser automation and OCR libraries.
-For features requiring them, install Chromium for Playwright and the Tesseract
-application separately; HyperFrames requires its own supported Node.js/CLI
-setup. A Chrome-compatible browser may be needed for web image discovery.
-GPU Worker runs remotely; CUDA/NVENC and NVIDIA drivers are not installed by
-the desktop installer. Optional vendor submodules are not downloaded by
-default. API keys and remote GPU credentials remain user configuration.
+The default advanced profile automatically installs/checks Node.js 22.19+ and npm (reusing a compatible installation or downloading a checksum-verified portable Node 22 LTS archive), the source revision pinned by the HyperFrames gitlink, the matching published official `hyperframes` npm CLI and its runtime dependencies, the CLI's pinned rendering browser, Playwright Chromium, PowerShell MCP and headless MCP Python dependencies. It checks CLI version, browser availability and Python imports before success. Source and CLI installs are versioned under `runtime` and reused on updates. The source checkout is for reference; the official published CLI supplies built JavaScript, so building the Bun monorepo is not required. Existing explicit CLI configuration and disabled feature settings are respected. New settings enable HyperFrames when the managed CLI is ready.
+
+`-Base` skips advanced engine/browser/MCP setup. Tesseract executable is still separate for OCR. A Chrome-compatible browser may be needed for web image discovery. GPU Worker runs remotely; CUDA/NVENC and NVIDIA drivers are not installed by the Desktop installer. API keys, remote GPU credentials and MCP client registration remain user configuration. No account sign-in or paid render is performed by setup.
 
 ## Uninstall
 

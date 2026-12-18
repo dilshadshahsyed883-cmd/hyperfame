@@ -46,7 +46,12 @@ def main():
                     except OSError:
                         pass
                 paths.append(str(Path(os.environ["LOCALAPPDATA"]) / "Microsoft" / "WinGet" / "Links"))
+                managed_node = root / "runtime" / "node"
+                if (managed_node / "node.exe").is_file():
+                    paths.insert(0, str(managed_node))
                 os.environ["PATH"] = os.pathsep.join(paths)
+                os.environ["HYPERFRAMES_NO_TELEMETRY"] = "1"
+                os.environ["DO_NOT_TRACK"] = "1"
                 sys.path.insert(0, str(desktop / "src"))
                 os.chdir(desktop)
                 from hyperfame.app import main as launch

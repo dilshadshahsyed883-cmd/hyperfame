@@ -48,6 +48,12 @@ class SettingsStore:
 
     def _load(self) -> dict[str, Any]:
         data = json.loads(json.dumps(self.DEFAULTS))
+        # A fresh advanced install is ready by default; explicit saved preferences win.
+        local = os.environ.get("LOCALAPPDATA")
+        if local and not self.path.exists():
+            marker = Path(local) / "HyperFame" / "runtime" / "hyperframes-cli" / "active.txt"
+            if marker.is_file():
+                data["features"]["hyperframes_enabled"] = True
         try:
             stored = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
