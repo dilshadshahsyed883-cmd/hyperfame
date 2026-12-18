@@ -132,6 +132,11 @@ class StudioWorkspace(QWidget):
             # tracking remain exactly the same. Hide its old in-row button to
             # avoid showing duplicate Export controls.
             controller.render_button.hide()
+            # The unified render queue is the visible progress/status surface.
+            # Preserve the controller's widgets for existing validation and callbacks.
+            controller.render_status.hide()
+            controller.render_metrics.hide()
+            controller.render_progress.hide()
             local_export.clicked.connect(controller.render_button.click)
         else:
             local_export.setEnabled(False)
