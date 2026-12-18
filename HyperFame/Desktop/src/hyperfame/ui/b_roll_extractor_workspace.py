@@ -30,9 +30,12 @@ class BRollExtractorWorkspace(QWidget):
   self.keyword=QLineEdit("B-roll");form.addRow("Clip name",self.keyword)
   self.start=QSpinBox();self.start.setRange(0,86400000);self.start.setSuffix(" ms");form.addRow("Start time",self.start)
   self.duration=QSpinBox();self.duration.setRange(250,3600000);self.duration.setValue(3000);self.duration.setSuffix(" ms");form.addRow("Duration",self.duration)
-  self.output=QLineEdit(str(Path.home()/"Videos"/"HyperFame B-roll"))
-  out=QPushButton("Browse");out.clicked.connect(self._choose_output)
-  row=QHBoxLayout();row.addWidget(self.output,1);row.addWidget(out);form.addRow("Output folder",row)
+  self.project_context=parent.project_context if hasattr(parent,"project_context") else None
+  self.output_dir=Path(self.project_context.root).resolve() if self.project_context and self.project_context.root else None
+  self.output_label=QLabel(str(self.output_dir) if self.output_dir else "Open a project to set the output folder");self.output_label.setWordWrap(True)
+  form.addRow("Save clips to project folder",self.output_label)
+  if self.project_context:
+   self.project_context.projectChanged.connect(self._project_changed);self.project_context.projectUpdated.connect(self._project_changed)
   self.extract=QPushButton("Extract selected segment");self.extract.setObjectName("PrimaryButton");self.extract.clicked.connect(self._extract)
   self.keep=QPushButton("Keep selected file");self.keep.clicked.connect(self._keep)
   self.recycle=QPushButton("Move selected to Recycle Bin");self.recycle.clicked.connect(self._recycle)
@@ -41,6 +44,12 @@ class BRollExtractorWorkspace(QWidget):
   self.status=QLabel("Choose a folder and scan videos.");self.status.setObjectName("Muted");root.addWidget(self.status)
   self.log=QTextEdit();self.log.setReadOnly(True);self.log.setMaximumHeight(100);root.addWidget(self.log)
   root.addStretch(1)
+ def _project_changed(self,*_args):
+  root=self.project_context.root
+  self.output_dir=Path(root).expanduser().resolve() if root else None
+  self.output_label.setText(str(self.output_dir) if self.output_dir else "Open a project to set the output folder")
+  self.extract.setEnabled(bool(self.output_dir))
+
  def _choose_folder(self):
   folder=QFileDialog.getExistingDirectory(self,"Choose B-roll folder")
   if folder:self.folder=Path(folder);self.folder_label.setText(folder);self._scan()
@@ -51,18 +60,16 @@ class BRollExtractorWorkspace(QWidget):
   except OSError as exc:QMessageBox.warning(self,"B-roll",str(exc));return
   for p in items:self.files.addItem(str(p))
   self.status.setText(f"{len(items)} videos found.")
- def _choose_output(self):
-  folder=QFileDialog.getExistingDirectory(self,"Choose output folder",self.output.text())
-  if folder:self.output.setText(folder)
  def _selected(self):
   item=self.files.currentItem()
   return Path(item.text()) if item else None
  def _extract(self):
   source=self._selected()
+  if not self.output_dir:self.status.setText("Open a project first.");return
   if not source:self.status.setText("Select a video first.");return
   if self.worker and self.worker.isRunning():return
   self.progress.show();self.extract.setEnabled(False)
-  self.worker=_Worker(dict(source=str(source),output_dir=self.output.text(),keyword=self.keyword.text(),
+  self.worker=_Worker(dict(source=str(source),output_dir=str(self.output_dir),keyword=self.keyword.text(),
    start_ms=self.start.value(),duration_ms=self.duration.value()),self)
   self.worker.done.connect(self._done);self.worker.failed.connect(self._failed);self.worker.finished.connect(self._finished);self.worker.start()
  def _done(self,path):self.status.setText("B-roll clip extracted.");self.log.append(path)
