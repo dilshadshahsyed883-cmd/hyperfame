@@ -14,7 +14,6 @@ from hyperfame.core.settings import SettingsStore
 from hyperfame.modules.ai_video_studio.host import AIStudioHost
 from hyperfame.modules.c_builder.host import CBuilderHost
 from hyperfame.ui.adjustments import AdjustmentsPanel
-from hyperfame.ui.edge_tts_workspace import EdgeTTSWorkspace
 from hyperfame.ui.browser_preview import BrowserPreviewPanel
 from hyperfame.ui.gpu_worker_host import GPUWorkerWorkspace
 from hyperfame.ui.hyperframes_host import HyperFramesWorkspace
@@ -44,7 +43,6 @@ class StudioWorkspace(QWidget):
         self.hyperframes = HyperFramesWorkspace(settings, project_context=project_context, parent=self, render_jobs=self.render_jobs)
         self.browser_preview = BrowserPreviewPanel(project_context, self.hyperframes, self)
         self.gpu_worker = GPUWorkerWorkspace(settings, project_context=project_context, parent=self, render_jobs=self.render_jobs)
-        self.edge_tts = EdgeTTSWorkspace(settings, project_context, self)
         self.media_inventory = MediaInventoryWorkspace(project_context, self)
 
         # Keep the main production workflow focused on the planner and preview.
@@ -57,8 +55,7 @@ class StudioWorkspace(QWidget):
         self.workspace_tabs.addTab(self.adjustments, "2. Adjustments")
         self.workspace_tabs.addTab(self.browser_preview, "3. Preview")
         self.workspace_tabs.addTab(self._build_export_panel(), "4. Export Queue")
-        self.workspace_tabs.addTab(self.edge_tts, "5. Edge TTS Studio")
-        self.workspace_tabs.addTab(self.media_inventory, "6. Media Inventory")
+        self.workspace_tabs.addTab(self.media_inventory, "5. Media Inventory")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)

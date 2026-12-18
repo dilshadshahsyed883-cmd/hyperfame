@@ -6,6 +6,8 @@ from PySide6.QtCore import Qt
 from pathlib import Path
 import sys
 
+from hyperfame.ui.edge_tts_workspace import EdgeTTSWorkspace
+
 from PySide6.QtWidgets import (
     QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton,
     QStackedWidget, QVBoxLayout, QWidget,
@@ -17,15 +19,16 @@ class PreProcessWorkspace(QWidget):
 
     APPS = [
         ("Image Downloader", "Image Downloader"),
-        ("Edge TTS", "Edge TTS"),
         ("Supporting Clips", "Supporting Clips Extractor"),
         ("B-Roll Extractor", "B-Roll Clips Extractor"),
         ("YouTube Downloader", "YouTube Downloader"),
         ("Media Inventory", "Media Inventory Report"),
     ]
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, settings, project_context, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.settings = settings
+        self.project_context = project_context
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 10, 14, 14)
         root.setSpacing(12)
@@ -54,11 +57,13 @@ class PreProcessWorkspace(QWidget):
             tabs_layout.addWidget(button)
             if index == 0:
                 page = self._image_downloader_page()
-            elif index == 2:
+            elif label == "Edge TTS":
+                page = self._edge_tts_page()
+            elif index == 1:
                 page = self._supporting_clips_page()
-            elif index == 3:
+            elif index == 2:
                 page = self._b_roll_extractor_page()
-            elif index == 4:
+            elif index == 3:
                 page = self._youtube_downloader_page()
             else:
                 page = self._placeholder_page(title)
@@ -82,6 +87,16 @@ class PreProcessWorkspace(QWidget):
                 "Image Downloader · unavailable",
                 f"Could not load the integrated downloader: {exc}"
             )
+        return page
+
+    def _edge_tts_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        try:
+            layout.addWidget(EdgeTTSWorkspace(self.settings, self.project_context, page), 1)
+        except Exception as exc:
+            return self._placeholder_page("Edge TTS · unavailable", str(exc))
         return page
 
     def _youtube_downloader_page(self) -> QWidget:

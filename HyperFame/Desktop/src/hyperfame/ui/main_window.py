@@ -287,7 +287,7 @@ class MainWindow(QMainWindow):
         if page_name == "Studio":
             page = self._ensure_studio()
         elif page_name == "Pre-Process":
-            page = PreProcessWorkspace(self)
+            page = PreProcessWorkspace(self.settings, self.project_context, self)
         elif page_name == "Projects":
             page = build_projects_page(self.navigate, self.project_context)
         elif page_name == "Settings":
