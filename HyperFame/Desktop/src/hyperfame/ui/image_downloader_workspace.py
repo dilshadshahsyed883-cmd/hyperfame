@@ -5,6 +5,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 import os
+import sys
 import threading
 
 from PySide6.QtCore import QThread, Signal
@@ -39,7 +40,12 @@ class _ImageDownloadWorker(QThread):
                 self.log.emit(line)
 
     def run(self):
-        from hyperfame_image_downloader import crawler, downloader
+        backend = Path(__file__).resolve().parents[3] / "apps" / "ImageDownloader"
+        backend_path = str(backend)
+        if backend_path not in sys.path:
+            sys.path.insert(0, backend_path)
+        import crawler
+        import downloader
         os.makedirs(self.output, exist_ok=True)
         saved = []
         completed = 0
