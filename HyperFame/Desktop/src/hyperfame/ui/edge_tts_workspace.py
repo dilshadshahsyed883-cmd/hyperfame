@@ -205,6 +205,8 @@ class EdgeTTSWorkspace(QWidget):
             cell.addWidget(widget)
             tuning.addLayout(cell, 1)
         form.addRow("Voice controls", tuning)
+        # Keep persisted tuning values available to generation without showing the advanced row.
+        form.setRowVisible(tuning, False)
         root.addWidget(controls)
 
         actions = QHBoxLayout()
