@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import threading
 from PySide6.QtCore import QThread, Signal
-from PySide6.QtWidgets import (QCheckBox,QComboBox,QFormLayout,QFrame,QHBoxLayout,
+from PySide6.QtWidgets import (QCheckBox,QComboBox,QFileDialog,QFormLayout,QFrame,QHBoxLayout,
  QLabel,QLineEdit,QMessageBox,QProgressBar,QPushButton,QSpinBox,QTextEdit,QVBoxLayout,QWidget)
 from hyperfame.modules.supporting_clips_extractor import (
  build_local_manual_scan, extract_supporting_clips, load_scan_result, parse_timestamp
@@ -71,9 +71,9 @@ class SupportingClipsWorkspace(QWidget):
      if len(parts)!=2:raise ValueError("Each manual range must be start,end.")
      pairs.append((parse_timestamp(parts[0]),parse_timestamp(parts[1])))
     scan=build_local_manual_scan(self.source,pairs)
-   kwargs=dict(source=self.source,scan=scan,output_dir=self.output.text().strip(),
+   kwargs=dict(source=self.source,scan=scan,output_dir=str(self.output_dir),
     source_type="local",
-    project_name=self.project.text(),scene_index=self.scene.value(),parallel=self.parallel.value(),
+    project_name=self.output_dir.name,scene_index=self.scene.value(),parallel=self.parallel.value(),
     cut_mode="fast" if self.cut.currentIndex()==1 else "accurate",
     encoder_preference="cpu" if self.encoder.currentIndex()==1 else "auto",include_audio=self.audio.isChecked())
   except Exception as exc:QMessageBox.warning(self,"Supporting Clips",str(exc));return
