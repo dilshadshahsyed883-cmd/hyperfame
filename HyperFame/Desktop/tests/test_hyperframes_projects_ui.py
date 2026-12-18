@@ -47,11 +47,61 @@ def test_projects_table_opens_only_eligible_project(tmp_path, monkeypatch):
         open_button.click()
         assert context.root == ready
         assert page.workspace_tabs.currentIndex() == 1
-        assert page.segments.count() == 1
+        assert page.segments.rowCount() == 1
         source.unlink()
         page.workspace_tabs.setCurrentIndex(0)
         assert not page.open_button.isEnabled()
         assert not table.cellWidget(0, 5).findChild(QPushButton).isEnabled()
+    finally:
+        page.close()
+        app.processEvents()
+
+
+def test_segments_table_chrome_preview_uses_existing_workspace(tmp_path, monkeypatch):
+    from hyperfame.ui import hyperframes_workspace as ui
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(HyperFramesAdapter, "executable", lambda self: "hyperframes")
+    settings = SettingsStore(tmp_path / "settings.json")
+    settings.set("features.hyperframes_enabled", True)
+    context = ProjectContext(settings)
+    root, _ = context.create(tmp_path / "preview", "Preview test")
+    workspace = root / WORKSPACE_DIRECTORY
+    folder = workspace / "compositions"
+    folder.mkdir(parents=True)
+    for name in ("intro", "outro"):
+        (folder / f"{name}.html").write_text(
+            f'<template><div id="root" data-composition-id="{name}">'
+            '<div data-start="0" data-duration="3"></div></div></template>', encoding="utf-8"
+        )
+    original = '<div class="clip" data-composition-id="intro" data-composition-src="compositions/intro.html" data-start="7" data-duration="3"></div>'
+    (workspace / "index.html").write_text(original, encoding="utf-8")
+    engine = HyperFramesWorkspace(settings, context, render_jobs=RenderJobStore(settings=settings))
+    page = HyperFramesPage(context, engine)
+    calls = []
+    monkeypatch.setattr(ui, "find_chrome_executable", lambda: "chrome")
+    monkeypatch.setattr(ui, "launch_local_chrome", lambda url, exe: calls.append((url, exe)) or True)
+    monkeypatch.setattr(engine, "_sync_hyperframes_project", lambda: (_ for _ in ()).throw(AssertionError("Existing workspace was rewritten")))
+    def start_preview():
+        engine.previewReady.emit("http://127.0.0.1:1234")
+        return True
+    monkeypatch.setattr(engine, "start_embedded_preview", start_preview)
+    try:
+        page.workspace_tabs.setCurrentIndex(1)
+        page.show()
+        app.processEvents()
+        assert engine.can_preview()  # No native sync manifest is needed for existing HTML.
+        assert page.segments.rowCount() == 2
+        assert page.segments.columnCount() == 5
+        page.select_all_button.click()
+        assert len(page._selected_segments()) == 2
+        page.refresh_segments()
+        assert len(page._selected_segments()) == 2
+        assert page.preview_button.text() == "Open in Chrome"
+        assert page.preview_button.isEnabled()
+        page.preview_button.click()
+        assert calls == [("http://127.0.0.1:1234", "chrome")]
+        assert (workspace / "index.html").read_text(encoding="utf-8") == original
+        assert page.preview_button.isEnabled()
     finally:
         page.close()
         app.processEvents()

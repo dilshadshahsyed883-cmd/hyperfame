@@ -79,6 +79,9 @@ class HyperFramesWorkspace(QWidget):
         self._preview_project_root: Path | None = None
         self._preview_stopping = False
         self._preview_restart_pending = False
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.timeout.connect(self._preview_start_timeout)
 
         root_layout = QHBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
@@ -245,18 +248,20 @@ class HyperFramesWorkspace(QWidget):
         self.previewAvailabilityChanged.emit()
 
     def can_preview(self) -> bool:
+        """An existing authored workspace can be previewed even if Studio sync is stale."""
         if not self.current_project_root or not self.current_project:
             return False
         status = self.feature.status()
         if not status.enabled or not status.installed:
             return False
-        workspace = self.current_project_root / ".hyperfame" / "hyperframes"
+        workspace = self.current_project_root / WORKSPACE_DIRECTORY
         try:
             workspace.resolve().relative_to(self.current_project_root.resolve())
+            index = workspace / "index.html"
+            index.resolve().relative_to(workspace.resolve())
         except (OSError, ValueError):
             return False
-        from hyperfame.integrations.hyperframes.project_sync import is_current_sync
-        return is_current_sync(workspace, self.current_project)
+        return index.is_file()
 
     def start_embedded_preview(self) -> bool:
         if not self.can_preview():
@@ -279,7 +284,7 @@ class HyperFramesWorkspace(QWidget):
         self._preview_stopping = False
         self.preview_process.setWorkingDirectory(str(project_dir))
         self.preview_process.start(command[0], command[1:])
-        QTimer.singleShot(20000, self._preview_start_timeout)
+        self._preview_timer.start(20000)
         return True
 
     def _read_preview_stdout(self) -> None:
@@ -295,6 +300,10 @@ class HyperFramesWorkspace(QWidget):
             except ValueError:
                 self.hf_output.appendPlainText(line)
                 continue
+            if self._preview_stopping or self._preview_project_root != self.current_project_root:
+                continue
+            if not isinstance(payload, dict):
+                continue
             if not payload.get("ok", False):
                 message = payload.get("error", {}).get("message", "Official preview failed to start.")
                 self.previewError.emit(str(message))
@@ -303,6 +312,7 @@ class HyperFramesWorkspace(QWidget):
             url = result.get("studioUrl") or result.get("serverUrl")
             if isinstance(url, str) and url.startswith("http://127.0.0.1:"):
                 self._preview_url = url
+                self._preview_timer.stop()
                 self.previewReady.emit(url)
                 self.hf_output.appendPlainText(f"[Official HyperFrames Studio ready: {url}]")
             else:
@@ -314,14 +324,15 @@ class HyperFramesWorkspace(QWidget):
             self.hf_output.appendPlainText(text)
 
     def _preview_start_timeout(self) -> None:
-        if self.preview_process.state() != QProcess.ProcessState.NotRunning and not self._preview_url:
+        if not self._preview_stopping and self.preview_process.state() != QProcess.ProcessState.NotRunning and not self._preview_url:
             self.previewError.emit("Official HyperFrames preview did not become ready within 20 seconds.")
 
     def _preview_process_finished(self, exit_code: int, _exit_status: QProcess.ExitStatus) -> None:
+        self._preview_timer.stop()
         was_stopping = self._preview_stopping
         self._preview_stopping = False
         self._preview_url = ""
-        if not was_stopping and exit_code != 0:
+        if not was_stopping:
             self.previewError.emit(f"Official HyperFrames preview exited with code {exit_code}.")
         if self._preview_restart_pending:
             self._preview_restart_pending = False
@@ -330,9 +341,13 @@ class HyperFramesWorkspace(QWidget):
     def _preview_process_error(self, _error: QProcess.ProcessError) -> None:
         message = self.preview_process.errorString()
         self.hf_output.appendPlainText(f"[HyperFrames preview process error: {message}]")
-        self.previewError.emit(message)
+        if not self._preview_stopping:
+            self._preview_timer.stop()
+            self.previewError.emit(message)
 
     def stop_embedded_preview(self) -> None:
+        self._preview_timer.stop()
+        self._preview_restart_pending = False
         if self.preview_process.state() == QProcess.ProcessState.NotRunning:
             self._preview_url = ""
             return
@@ -342,7 +357,7 @@ class HyperFramesWorkspace(QWidget):
         QTimer.singleShot(1800, self._kill_preview_if_running)
 
     def _kill_preview_if_running(self) -> None:
-        if self.preview_process.state() != QProcess.ProcessState.NotRunning:
+        if self._preview_stopping and self.preview_process.state() != QProcess.ProcessState.NotRunning:
             self.preview_process.kill()
 
     def stop_all_processes(self) -> None:
@@ -382,10 +397,10 @@ class HyperFramesWorkspace(QWidget):
                 self.process.state() != QProcess.ProcessState.NotRunning
             )
 
-    def _sync_hyperframes_project(self) -> None:
+    def _sync_hyperframes_project(self) -> bool:
         if self.current_project is None or self.current_project_root is None:
             QMessageBox.information(self, "HyperFrames", "Open a native HyperFame project first.")
-            return
+            return False
         try:
             result = sync_project(self.current_project_root, self.current_project)
             fps = self.current_project.get("settings", {}).get("fps")
@@ -401,8 +416,11 @@ class HyperFramesWorkspace(QWidget):
             self.project_context.replace_document(self.current_project, persist=False)
             self._project_needs_sync = False
             self._refresh_hyperframes_status()
+            self.previewAvailabilityChanged.emit()
+            return True
         except (OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
             QMessageBox.warning(self, "HyperFrames Sync", str(exc))
+            return False
 
     def _hyperframes_render_config(self) -> HyperFramesRenderConfig:
         return HyperFramesRenderConfig(
