@@ -101,7 +101,7 @@ def _cuda_only_adjustments(timeline: TimelineDocument) -> list[str]:
     for clip in timeline.clips:
         native = clip.properties.get("concat_native_clip", {})
         if isinstance(native, dict):
-            fields = [k for k in ("videoEffects", "transitionIn", "canvasViewportV1") if native.get(k)]
+            fields = [k for k in ("videoEffects", "transitionIn", "canvasViewportV1", "background") if native.get(k)]
             if fields:
                 unsupported.append(f"{clip.label or clip.clip_id}: {', '.join(fields)} requires the GPU Worker")
     return unsupported

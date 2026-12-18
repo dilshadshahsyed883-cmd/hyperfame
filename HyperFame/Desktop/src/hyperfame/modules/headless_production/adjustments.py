@@ -8,12 +8,12 @@ from pathlib import Path
 from hyperfame.core.timeline import TimelineDocument
 from .physics_motion import PHYSICS
 from .path_motion import PATHS
-from .canvas_presets import CANVAS, is_companion
+from .canvas_presets import CANVAS, is_companion, background_targets
 from .engine import HeadlessProductionError, HeadlessProductionService, project_revision
 
 DATA = Path(__file__).with_name("data")
 CAPABILITIES = json.loads((DATA / "gpu_ui_capabilities.json").read_text(encoding="utf-8"))
-FEATURES = ("Transitions", "Animations", "Canvas", "Canvas Presets", "Color Grading",
+FEATURES = ("Transitions", "Animations", "Canvas Effects", "Transform", "Canvas Presets", "Color Grading",
             "Visual Adjustments", "Effects", "Typography")
 MOTION = {6: "Push In", 7: "Pan Right", 8: "Fade In", 37: "Push Out", 38: "Pan Left",
           39: "Pan Up", 40: "Pan Down", 41: "Fade Out", 42: "Rotate Left",
@@ -58,7 +58,14 @@ def catalogue(feature):
             param("endScale", "End scale", 1, 2, 1.04), param("peakTime", "Peak time", .2, .8, .5),
             param("strength", "Strength", 0, 2, .65), param("speed", "Speed", .25, 3, 1),
             param("intensity", "Intensity", .2, 2, 1)]) for i, name in PATHS.items()]
-    if feature == "Canvas":
+    if feature == "Canvas Effects":
+        return [
+            dict(id="none", name="None", params=[]),
+            dict(id="blur", name="Blur", params=[param("softness", "Softness (%)", 0, 100, 50, 1)]),
+            dict(id="color", name="Solid color", params=[dict(key="color", label="Background color",
+                                                               type="color", default="#ffffff")]),
+        ]
+    if feature in ("Transform", "Canvas"):  # Canvas was the former Transform row.
         return [dict(id="transform", name="Transform", params=[
             param("scale", "Scale", .05, 8, 1), param("x", "Horizontal", -1, 1, 0),
             param("y", "Vertical", -1, 1, 0), param("rotation", "Rotation", -180, 180, 0),
@@ -81,7 +88,7 @@ def build_operations(project, feature, selections, images, videos, *, duration=.
     choices = {row["id"]: row for row in catalogue(feature)}
     if not selections or any(key not in choices for key, _ in selections):
         raise HeadlessProductionError("Select a supported preset or control.")
-    if feature in ("Canvas", "Visual Adjustments", "Typography") and not any(settings for _, settings in selections):
+    if feature in ("Transform", "Canvas", "Visual Adjustments", "Typography") and not any(settings for _, settings in selections):
         raise HeadlessProductionError("Check at least one parameter to change.")
     kinds = ({"image"} if images else set()) | ({"video"} if videos else set())
     timeline = TimelineDocument.from_dict(project["timeline"])
@@ -93,6 +100,11 @@ def build_operations(project, feature, selections, images, videos, *, duration=.
     if not visual:
         raise HeadlessProductionError("No matching image/video clips.")
     ids = [c.clip_id for c in visual]
+    if feature == "Canvas Effects":
+        eligible = background_targets(timeline)
+        ids = [clip_id for clip_id in ids if clip_id in eligible]
+        if not ids:
+            raise HeadlessProductionError("No eligible main-lane media; Canvas Preset and overlay clips are protected.")
     if feature == "Typography":
         settings = selections[0][1]
         result = []
@@ -115,7 +127,7 @@ def build_operations(project, feature, selections, images, videos, *, duration=.
     for index, (preset, settings) in enumerate(selections):
         # Effects can be combined; alternative motion, canvas, transition and LUT
         # presets are distributed in stable timeline order.
-        group = ids if feature in ("Effects", "Visual Adjustments", "Canvas") else groups[index]
+        group = ids if feature in ("Effects", "Visual Adjustments", "Transform", "Canvas") else groups[index]
         if not group:
             continue
         operation = dict(clipIds=group, mode="apply", settings=settings)
@@ -126,7 +138,9 @@ def build_operations(project, feature, selections, images, videos, *, duration=.
             operation.update(action="bulk_animation", presetIndex=preset)
         elif feature == "Canvas Presets":
             operation.update(action="bulk_canvas", presetNumber=preset)
-        elif feature == "Canvas":
+        elif feature == "Canvas Effects":
+            operation.update(action="bulk_adjustment", mode="background", presetId=preset)
+        elif feature in ("Transform", "Canvas"):
             operation.update(action="bulk_adjustment", mode="set")
         elif feature in ("Color Grading", "Visual Adjustments"):
             operation.update(action="bulk_color_grade", presetId=preset)

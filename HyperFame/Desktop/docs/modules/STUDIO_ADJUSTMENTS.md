@@ -1,6 +1,8 @@
 # Studio Adjustments
 Studio now has four steps: Timeline Planner, Adjustments, Preview, Export Queue.
 
+Canvas Effects (None, Blur with 0–100% softness, Solid Color) controls the backdrop on the lowest visible picture lane without blurring the original. Overlay, compound and Canvas Preset clips are protected. Transform is a separate row for scale, position, rotation and opacity. Multiple selected Canvas Effects cycle across eligible clips.
+
 Each adjustment row has independent Image/Video targets, a modal preset/control selector, and Apply All. Selected presets cycle through chronological eligible clips; effects stack. Manual controls change only checked parameters. Existing titles/captions are styled only when they overlap selected visual media. Audio is not targeted.
 
 The UI compiles native batch-edit operations and uses the same revision-bound dry-run/commit transaction as Headless MCP. It refreshes the active project after commit. The bundled GPU catalogue is taken from the SceneBuilder worker pin `c1998ec8d4c0e2a54b310222464d4fc6703bb2ea` (`cloud_render/scenebuilder/hybrid/gpu_ui_capabilities.json`); update it when changing the worker pin.

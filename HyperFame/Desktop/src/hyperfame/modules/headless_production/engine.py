@@ -1562,6 +1562,39 @@ class HeadlessProductionService:
                         changed.append(clip_id)
                     else:
                         skipped.append(clip_id)
+            elif mode == "background":
+                # SceneBuilder's Canvas effect is per original picture on the lowest
+                # media lane, not Gaussian blur applied to the foreground picture.
+                preset = operation.get("presetId")
+                settings = operation.get("settings", {})
+                if not isinstance(settings, dict):
+                    raise HeadlessProductionError("Canvas effect settings must be an object.")
+                if preset == "none" and not settings:
+                    background = {"kind": "none"}
+                elif preset == "blur" and set(settings) <= {"softness"}:
+                    background = {"kind": "blur", "amount": _safe_number(
+                        settings.get("softness", 50), "Canvas softness", 0, 100) / 100}
+                elif preset == "color" and set(settings) <= {"color"}:
+                    color = settings.get("color", "#ffffff")
+                    if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+                        raise HeadlessProductionError("Canvas color must be #RRGGBB.")
+                    background = {"kind": "color", "color": color.lower()}
+                else:
+                    raise HeadlessProductionError("Unsupported Canvas effect or settings.")
+                from .canvas_presets import background_targets
+                eligible = background_targets(timeline)
+                for clip_id in ids:
+                    clip = find_clip(timeline, clip_id)
+                    if clip_id not in eligible:
+                        skipped.append(clip_id)
+                        continue
+                    native = self._native_clip(clip)
+                    # Remove retained aliases that otherwise override the native
+                    # background on the exported worker manifest.
+                    for field in ("background_color", "background"):
+                        clip.properties.pop(field, None)
+                    native["background"] = deepcopy(background)
+                    changed.append(clip_id)
             elif mode in {"fit", "fill"}:
                 if operation.get("settings") is not None:
                     raise HeadlessProductionError("Fit/Fill do not accept settings.")

@@ -38,7 +38,7 @@ class StudioAdjustmentTests(unittest.TestCase):
             for feature, selection in [
                 ("Transitions", [("concat.cross-dissolve", {"speed": 1})]),
                 ("Animations", [(6, {"strength": 1}), (7, {"strength": 1})]),
-                ("Canvas", [("transform", {"opacity": .8})]),
+                ("Transform", [("transform", {"opacity": .8})]),
                 ("Canvas Presets", [(7, {})]),
                 ("Color Grading", [("concat.lut-teal-orange", {"intensity": 75})]),
                 ("Visual Adjustments", [("concat.adjust", {"contrast": 15})]),
@@ -70,6 +70,38 @@ class StudioAdjustmentTests(unittest.TestCase):
             duration=2).to_dict()
         save_project(root, project)
         return project
+
+    def test_canvas_background_is_independent_from_foreground_and_transform(self):
+        self.assertIn("Transform", FEATURES)
+        self.assertIn("Canvas Effects", FEATURES)
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            project = self.sample(root)
+            t = TimelineDocument.from_dict(project["timeline"])
+            t.tracks.append(TimelineTrack("Overlay", track_id="overlay", order=1))
+            t.clips.append(TimelineClip("a", "overlay", 0, 2, kind="image", clip_id="overlay"))
+            project["timeline"] = t.to_dict()
+            save_project(root, project)
+            for choice, expected in [
+                (("blur", {"softness": 50}), {"kind": "blur", "amount": .5}),
+                (("color", {"color": "#135ABC"}), {"kind": "color", "color": "#135abc"}),
+                (("none", {}), {"kind": "none"}),
+            ]:
+                apply_adjustments(root, project, "Canvas Effects", [choice], True, False)
+                _, project = load_project(root)
+                manifest = build_concat_manifest(root, project)
+                result = {c["id"]: c for c in manifest["clips"]}
+                self.assertEqual(result["source"]["background"], expected)
+                self.assertNotIn("background", result["overlay"])
+                self.assertFalse(result["source"].get("videoEffects"))
+                self.assertNotIn("canvasViewportV1", result["source"])
+                self.assertEqual(result["source"].get("scale", 1), 1)
+            with self.assertRaises(HeadlessProductionError):
+                apply_adjustments(root, project, "Canvas Effects", [("color", {"color": "bad"})], True, False)
+            apply_adjustments(root, project, "Canvas Presets", [(7, {})], True, False)
+            _, project = load_project(root)
+            with self.assertRaises(HeadlessProductionError):
+                apply_adjustments(root, project, "Canvas Effects", [("blur", {})], True, False)
 
     def test_all_ported_motion_presets_replace_generated_keys(self):
         with TemporaryDirectory() as folder:

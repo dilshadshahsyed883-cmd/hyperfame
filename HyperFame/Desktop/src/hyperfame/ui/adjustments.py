@@ -1,9 +1,10 @@
 """Compact Studio adjustment rows backed by native production transactions."""
 from __future__ import annotations
 
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
-    QGridLayout, QGroupBox, QHBoxLayout, QLabel, QMessageBox, QPushButton,
+    QCheckBox, QColorDialog, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
+    QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
     QScrollArea, QVBoxLayout, QWidget,
 )
 
@@ -19,8 +20,10 @@ class AdjustmentDialog(QDialog):
         self.resize(540, 620)
         layout = QVBoxLayout(self)
         hint = ("Select one or more controls. Only checked parameters are changed."
-                if feature in ("Canvas", "Visual Adjustments", "Typography")
+                if feature in ("Transform", "Visual Adjustments", "Typography")
                 else "Select one or more presets. Effects stack; other presets cycle in timeline order.")
+        if feature == "Canvas Effects":
+            hint = "Background fills the empty canvas around the original picture. Overlay and Canvas Preset clips are skipped."
         layout.addWidget(QLabel(hint, wordWrap=True))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -35,12 +38,23 @@ class AdjustmentDialog(QDialog):
             form = QFormLayout(group)
             controls = {}
             for spec in row["params"]:
+                if spec.get("type") == "color":
+                    field = QLineEdit(str(existing.get(row["id"], {}).get(spec["key"], spec["default"])))
+                    field.setPlaceholderText("#RRGGBB")
+                    picker = QPushButton("Choose color")
+                    picker.clicked.connect(lambda _, f=field: self.pick_color(f))
+                    box = QHBoxLayout()
+                    box.addWidget(field, 1)
+                    box.addWidget(picker)
+                    form.addRow(spec["label"], box)
+                    controls[spec["key"]] = (None, field)
+                    continue
                 spin = QDoubleSpinBox()
                 spin.setDecimals(4)
                 spin.setRange(float(spec["min"]), float(spec["max"]))
                 spin.setSingleStep(float(spec.get("step") or .01))
                 spin.setValue(float(existing.get(row["id"], {}).get(spec["key"], spec["default"])))
-                if feature in ("Canvas", "Visual Adjustments", "Typography"):
+                if feature in ("Transform", "Visual Adjustments", "Typography"):
                     enabled = QCheckBox(spec["label"])
                     enabled.setChecked(spec["key"] in existing.get(row["id"], {}))
                     form.addRow(enabled, spin)
@@ -73,6 +87,12 @@ class AdjustmentDialog(QDialog):
         buttons.button(QDialogButtonBox.StandardButton.Reset).clicked.connect(self.reset)
         layout.addWidget(buttons)
 
+    def pick_color(self, field):
+        initial = QColor(field.text())
+        chosen = QColorDialog.getColor(initial if initial.isValid() else QColor("#ffffff"), self)
+        if chosen.isValid():
+            field.setText(chosen.name())
+
     def reset(self):
         for _, group, controls in self.rows:
             group.setChecked(False)
@@ -81,7 +101,8 @@ class AdjustmentDialog(QDialog):
                     enabled.setChecked(False)
 
     def selections(self):
-        return [(ident, {key: spin.value() for key, (enabled, spin) in controls.items()
+        return [(ident, {key: spin.text().strip() if isinstance(spin, QLineEdit) else spin.value()
+                         for key, (enabled, spin) in controls.items()
                          if enabled is None or enabled.isChecked()})
                 for ident, group, controls in self.rows if group.isChecked()]
 

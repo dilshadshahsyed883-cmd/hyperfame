@@ -31,6 +31,20 @@ def is_companion(clip):
     return bool(native_of(clip).get("canvasOwner"))
 
 
+def background_targets(timeline):
+    """Original editable pictures on the GPU renderer's lowest visible media lane."""
+    picture_tracks = {c.track_id for c in timeline.clips
+                      if c.kind in {"image", "video"} and not is_companion(c)}
+    lane = next((t for t in timeline.tracks if t.visible and t.track_id in picture_tracks), None)
+    if lane is None or lane.locked:
+        return set()
+    return {c.clip_id for c in timeline.clips if c.track_id == lane.track_id
+            and c.kind in {"image", "video"} and not is_companion(c)
+            and not c.properties.get("compound_group_id") and not c.properties.get("canvas")
+            and not c.properties.get("canvasViewportV1")
+            and not native_of(c).get("canvasPreset") and not native_of(c).get("canvasViewportV1")}
+
+
 def ident(*parts):
     return "hfcanvas-"+sha256("\0".join(parts).encode()).hexdigest()[:24]
 
