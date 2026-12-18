@@ -19,6 +19,7 @@ class PreProcessWorkspace(QWidget):
 
     APPS = [
         ("Image Downloader", "Image Downloader"),
+        ("Edge TTS", "Edge TTS Studio"),
         ("Supporting Clips", "Supporting Clips Extractor"),
         ("B-Roll Extractor", "B-Roll Clips Extractor"),
         ("YouTube Downloader", "YouTube Downloader"),
@@ -59,11 +60,11 @@ class PreProcessWorkspace(QWidget):
                 page = self._image_downloader_page()
             elif label == "Edge TTS":
                 page = self._edge_tts_page()
-            elif index == 1:
+            elif label == "Supporting Clips":
                 page = self._supporting_clips_page()
-            elif index == 2:
+            elif label == "B-Roll Extractor":
                 page = self._b_roll_extractor_page()
-            elif index == 3:
+            elif label == "YouTube Downloader":
                 page = self._youtube_downloader_page()
             else:
                 page = self._placeholder_page(title)
