@@ -11,7 +11,7 @@ import threading
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
+    QCheckBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
     QLineEdit, QMessageBox, QProgressBar, QPushButton, QSpinBox,
     QPlainTextEdit, QVBoxLayout, QWidget,
 )
@@ -105,10 +105,11 @@ class _ImageDownloadWorker(QThread):
 class ImageDownloaderWorkspace(QWidget):
     """Image search and batch downloader embedded in the Pre-Process tab."""
 
-    def __init__(self, parent=None):
+    def __init__(self, project_context, parent=None):
         super().__init__(parent)
+        self.project_context = project_context
         self.worker: _ImageDownloadWorker | None = None
-        self.output_dir = Path.home() / "Downloads" / "HyperFame Images"
+        self.output_dir = Path(project_context.root).resolve() if project_context.root else None
         self._build()
 
     def _build(self):
@@ -143,12 +144,7 @@ class ImageDownloaderWorkspace(QWidget):
 
         self.output_label = QLabel(str(self.output_dir))
         self.output_label.setWordWrap(True)
-        choose = QPushButton("Choose folder")
-        choose.clicked.connect(self._choose_output)
-        output_row = QHBoxLayout()
-        output_row.addWidget(self.output_label, 1)
-        output_row.addWidget(choose)
-        form.addRow("Save images to", output_row)
+        form.addRow("Save images to project folder", self.output_label)
 
         actions = QHBoxLayout()
         self.start_button = QPushButton("Search & Download")
@@ -176,15 +172,21 @@ class ImageDownloaderWorkspace(QWidget):
         self.log.setReadOnly(True)
         self.log.setPlaceholderText("Search and download activity appears here.")
         root.addWidget(self.log, 1)
+        self.project_context.projectChanged.connect(self._project_changed)
+        self.project_context.projectUpdated.connect(self._project_changed)
+        self._project_changed()
 
-    def _choose_output(self):
-        folder = QFileDialog.getExistingDirectory(self, "Choose image folder", str(self.output_dir))
-        if folder:
-            self.output_dir = Path(folder)
-            self.output_label.setText(folder)
+    def _project_changed(self, *_args):
+        root = self.project_context.root
+        self.output_dir = Path(root).expanduser().resolve() if root else None
+        self.output_label.setText(str(self.output_dir) if self.output_dir else "Open a project to set the output folder")
+        self.start_button.setEnabled(bool(self.output_dir))
 
     def _start(self):
         if self.worker and self.worker.isRunning():
+            return
+        if not self.output_dir:
+            QMessageBox.information(self, "Image Downloader", "Open a project first.")
             return
         terms = [line.strip() for line in self.keywords.toPlainText().splitlines() if line.strip()]
         if not terms:
