@@ -5,6 +5,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 import os
+import re
 import sys
 import threading
 
@@ -66,10 +67,11 @@ class _ImageDownloadWorker(QThread):
                                 break
                             self.log.emit(f"Downloading batch {batch_no} for: {keyword}")
                             remaining = self.count - completed
+                            safe_prefix = re.sub(r"[^A-Za-z0-9._-]+", "_", keyword).strip("._")[:48] or "image"
                             completed += downloader.download_images(
                                 image_urls=batch,
                                 dst_dir=self.output,
-                                file_prefix=keyword[:48],
+                                file_prefix=safe_prefix,
                                 concurrency=self.workers,
                                 timeout=15,
                                 target=remaining,
