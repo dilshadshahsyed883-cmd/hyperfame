@@ -64,12 +64,13 @@ class _NarrationWorker(QObject):
     finished = Signal(dict)
     failed = Signal(str)
 
-    def __init__(self, project_root: Path, script: str, voice: str, options: dict):
+    def __init__(self, project_root: Path, script: str, voice: str, options: dict, *, api_key="", model="whisper-large-v3-turbo", language="en"):
         super().__init__()
         self.project_root = project_root
         self.script = script
         self.voice = voice
         self.options = options
+        self.api_key, self.model, self.language = api_key, model, language
         self.cancel_event = threading.Event()
 
     def cancel(self):
@@ -77,9 +78,10 @@ class _NarrationWorker(QObject):
 
     def run(self):
         try:
-            from hyperfame.modules.ai_video_studio.services.section_narration import generate_sectioned_narration
-            result = generate_sectioned_narration(
+            from hyperfame.modules.ai_video_studio.services.narration_workflow import generate_and_transcribe
+            result = generate_and_transcribe(
                 self.project_root, self.script, self.voice,
+                api_key=self.api_key, model=self.model, language=self.language,
                 rate=self.options["rate"], pitch=self.options["pitch"],
                 volume=self.options["volume"], default_gap_ms=self.options["gap"],
                 parallel_sections=self.options["parallel"],
@@ -196,7 +198,7 @@ class EdgeTTSWorkspace(QWidget):
         action_layout = QVBoxLayout(action_panel)
         action_layout.setContentsMargins(10, 8, 10, 8)
         actions = QHBoxLayout()
-        self.generate_button = QPushButton("Generate sections")
+        self.generate_button = QPushButton("Generate + Transcribe")
         self.generate_button.setObjectName("PrimaryButton")
         self.generate_button.clicked.connect(self.generate)
         self.force_button = QPushButton("Regenerate section")
@@ -703,17 +705,29 @@ class EdgeTTSWorkspace(QWidget):
         except Exception as exc:
             QMessageBox.warning(self, "Script validation", str(exc))
             return
+        from hyperfame.modules.ai_video_studio.services.secure_settings import load_groq_key
+        try:
+            key = load_groq_key()
+        except OSError:
+            key = ""
+        model = str(self.settings.get("edge_tts.groq_model", "whisper-large-v3-turbo"))
+        language = str(self.settings.get("edge_tts.groq_language", "en"))
+        transcription_notice = ("Generated section audio will be sent to Groq automatically for transcription."
+                                if key else "Groq API key is missing; audio will be generated and transcription can be retried after configuration.")
         answer = QMessageBox.question(
             self, "Generate sectioned narration",
             f"Generate {len(sections)} narration section(s) into the active project?\n\n"
-            "A new run replaces the existing section audio and transcript exports.",
+            "A new run replaces the existing section audio and transcript exports.\n\n"
+            + transcription_notice,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
         self.save_script()
-        self._start_worker(_NarrationWorker(root, script, voice, dict(self._options(),force_sections=force_sections)), "Generating sectioned narration…")
+        self._start_worker(_NarrationWorker(root, script, voice, dict(self._options(), force_sections=force_sections),
+                                            api_key=key, model=model, language=language),
+                           "Generating sectioned narration…")
 
     def transcribe(self):
         root = self._project_root()
@@ -803,22 +817,32 @@ class EdgeTTSWorkspace(QWidget):
         self.status.setText(f"{event.get('stage', 'Processing')} · {event.get('message', event.get('status', 'Working…'))}")
 
     def _operation_finished(self, result):
-        self.progress.setValue(100)
+        auto = result.get("auto_transcription", {})
+        state = auto.get("status")
+        if state not in {"cancelled", "failed"}:
+            self.progress.setValue(100)
         if result.get("transcript_file"):
             summary = result.get("transcription_summary", {})
             self.status.setText("Partial · retry failed transcripts." if summary.get("failed") else "Completed · section transcripts are ready.")
+            audio = f"Audio: {result['audio_path']}\n" if result.get("audio_path") else ""
             self.output_label.setText(
-                f"Combined transcript: {result.get('transcript_file', '')}\n"
+                audio + f"Combined transcript: {result.get('transcript_file', '')}\n"
                 f"Sections completed: {summary.get('completed', 0)}/{summary.get('total_sections', 0)}"
             )
-            QMessageBox.information(self, "Groq transcription", f"{summary.get('completed', 0)}/{summary.get('total_sections', 0)} sections completed.")
         else:
-            self.status.setText("Completed · sectioned narration is ready.")
+            if state == "missing_key":
+                self.status.setText("Audio ready · add Groq API key and retry transcription.")
+            elif state == "cancelled":
+                self.status.setText("Audio ready · transcription cancelled. Retry to finish.")
+            elif state == "failed":
+                self.status.setText("Audio ready · transcription failed. Retry missing / failed transcripts.")
+            else:
+                self.status.setText("Completed · sectioned narration is ready.")
             self.output_label.setText(
                 f"Audio: {result.get('audio_path', '')}\n"
                 f"Manifest: {result.get('sections_manifest_file', '')}"
+                + (f"\nTranscription error: {auto['error']}" if auto.get("error") else "")
             )
-            QMessageBox.information(self, "Edge TTS complete", "Sectioned narration was generated successfully.")
         self._refresh_history()
         self._refresh_controls()
 
