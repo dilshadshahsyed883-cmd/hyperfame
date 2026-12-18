@@ -19,7 +19,7 @@ installation of missing prerequisites, and reports a clear failure if WinGet is
 unavailable or cannot complete the installation. It creates the dedicated venv,
 installs the advanced dependency set by default, tests the application import
 and FFmpeg, and creates a **HyperFame Studio** shortcut on the actual Windows
-Desktop. Use `-Base` for the smaller base profile or `-StartMenu` to add a Start
+Desktop with the bundled original HyperFame icon, also used by the application window. Use `-Base` for the smaller base profile or `-StartMenu` to add a Start
 Menu shortcut. The shortcut launches without a console, does not autostart at
 login, and records startup failures.
 

@@ -66,7 +66,7 @@ function New-StudioShortcut {
     $link.TargetPath = $PythonW
     $link.Arguments = '"' + (Join-Path $Root 'launch.pyw') + '"'
     $link.WorkingDirectory = $Target
-    $icon = Join-Path $Data 'HyperFame.ico'
+    $icon = Join-Path $Target 'src\hyperfame\assets\HyperFame.ico'
     if (Test-Path -LiteralPath $icon) { $link.IconLocation = "$icon,0" }
     else { $link.IconLocation = "$PythonW,0" }
     $link.Description = 'HyperFame Studio'
@@ -113,6 +113,9 @@ try {
     Expand-Archive -LiteralPath $Zip -DestinationPath $Stage
     $Staged = Join-Path $Stage 'HyperFame\Desktop'
     $Scripts = Join-Path $Staged 'scripts'
+    if (-not (Test-Path -LiteralPath (Join-Path $Staged 'src\hyperfame\assets\HyperFame.ico'))) {
+        throw 'Downloaded Desktop is missing its bundled HyperFame icon.'
+    }
     foreach ($name in @('install-desktop.ps1','update-desktop.ps1','uninstall-desktop.ps1','launcher.pyw')) {
         if (-not (Test-Path -LiteralPath (Join-Path $Scripts $name))) {
             throw "Downloaded Desktop is incomplete: $name"
