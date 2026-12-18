@@ -39,7 +39,7 @@ jobs:
       - name: Install desktop test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install PySide6 pytest
+          python -m pip install -r HyperFame/Desktop/requirements/base.txt pytest
       - name: Compile desktop package
         run: python -m compileall -q HyperFame/Desktop/src/hyperfame
       - name: Run desktop tests
