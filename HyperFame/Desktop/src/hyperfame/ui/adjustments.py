@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 )
 
 from hyperfame.ui.adjustment_numbers import number_display
+from hyperfame.modules.headless_production.audio_adjustments import DEFAULT_AUDIO_SETTINGS
 
 from hyperfame.modules.headless_production.adjustments import (
     FEATURES, apply_adjustments, catalogue, ANIMATION_FILTERS, animation_category,
@@ -292,6 +293,56 @@ class AdjustmentDialog(QDialog):
         return dict(duration=self.duration.value(), intensity=self.intensity.value() / 100)
 
 
+class AudioAdjustmentsDialog(QDialog):
+    def __init__(self, previous, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Audio Adjustments")
+        self.resize(420, 250)
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        layout.addLayout(form)
+        values = {**DEFAULT_AUDIO_SETTINGS, **(dict(previous).get("audio", {}))}
+        self.fields = {}
+        for key, label in (("narration", "Narration volume"),
+                           ("supporting", "Supporting clips volume"),
+                           ("music", "Background music volume"),
+                           ("ducked_music", "Music during supporting clips")):
+            field = QDoubleSpinBox()
+            field.setRange(0, 100)
+            field.setDecimals(0)
+            field.setSingleStep(5)
+            field.setSuffix(" %")
+            field.setValue(values[key] * 100)
+            self.fields[key] = field
+            if key == "ducked_music":
+                self.ducking = QCheckBox("Enable music ducking")
+                self.ducking.setChecked(values["ducking"])
+                form.addRow(self.ducking)
+                self.ducking.toggled.connect(field.setEnabled)
+                field.setEnabled(self.ducking.isChecked())
+            form.addRow(label, field)
+        layout.addWidget(QLabel("Supporting videos: SnCn.mp4 (e.g. S1C2.mp4), or existing supporting role.", wordWrap=True))
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
+                                   QDialogButtonBox.StandardButton.Cancel |
+                                   QDialogButtonBox.StandardButton.Reset)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        buttons.button(QDialogButtonBox.StandardButton.Reset).clicked.connect(self.reset)
+        layout.addWidget(buttons)
+
+    def reset(self):
+        for key, field in self.fields.items():
+            field.setValue(DEFAULT_AUDIO_SETTINGS[key] * 100)
+        self.ducking.setChecked(DEFAULT_AUDIO_SETTINGS["ducking"])
+
+    def selections(self):
+        return [("audio", {**{key: field.value() / 100 for key, field in self.fields.items()},
+                           "ducking": self.ducking.isChecked()})]
+
+    def options(self):
+        return {}
+
+
 class AdjustmentsPanel(QWidget):
     def __init__(self, context, parent=None):
         super().__init__(parent)
@@ -308,7 +359,11 @@ class AdjustmentsPanel(QWidget):
             images, videos = QCheckBox(), QCheckBox()
             images.setChecked(True)
             videos.setChecked(True)
-            summary = QLabel("Select presets or controls")
+            if feature == "Audio Adjustments":
+                images.hide()
+                videos.hide()
+            summary = QLabel("Configure audio volumes and music ducking" if feature == "Audio Adjustments"
+                             else "Select presets or controls")
             apply = QPushButton("Apply All")
             self.rows[feature] = dict(button=feature_button, images=images, videos=videos,
                                      summary=summary, apply=apply, selections=[], options={})
@@ -332,14 +387,28 @@ class AdjustmentsPanel(QWidget):
             row["selections"] = []
             row["options"] = {}
             row["summary"].setText("Select presets or controls")
+        audio = self.rows["Audio Adjustments"]
+        saved = (document or {}).get("metadata", {}).get("studio_audio_adjustments")
+        if saved:
+            audio["selections"] = [("audio", saved)]
+        self.audio_summary(audio)
         self.status.setText("Select a feature." if document else "Open a project to apply adjustments.")
         self.update_rows()
+
+    @staticmethod
+    def audio_summary(row):
+        settings = dict(row["selections"]).get("audio")
+        row["summary"].setText(
+            f'Narration {settings["narration"]:.0%}  |  Supporting {settings["supporting"]:.0%}  |  '
+            f'Music {settings["music"]:.0%}  |  Ducking '
+            + (f'{min(settings["music"], settings["ducked_music"]):.0%}' if settings["ducking"] else "Off")
+            if settings else "Configure audio volumes and music ducking")
 
     def update_row(self, feature):
         row = self.rows[feature]
         row["button"].setEnabled(self.context.is_open)
         row["apply"].setEnabled(self.context.is_open and bool(row["selections"]) and
-                                (row["images"].isChecked() or row["videos"].isChecked()))
+                                (feature == "Audio Adjustments" or row["images"].isChecked() or row["videos"].isChecked()))
 
     def update_rows(self):
         for feature in FEATURES:
@@ -348,12 +417,15 @@ class AdjustmentsPanel(QWidget):
     def configure(self, feature):
         row = self.rows[feature]
         try:
-            dialog = AdjustmentDialog(feature, row["selections"], row["options"], self)
+            dialog = (AudioAdjustmentsDialog(row["selections"], self) if feature == "Audio Adjustments"
+                      else AdjustmentDialog(feature, row["selections"], row["options"], self))
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 row["selections"] = dialog.selections()
                 row["options"] = dialog.options()
                 row["summary"].setText(f'{len(row["selections"])} selected' if row["selections"]
                                        else "Select presets or controls")
+                if feature == "Audio Adjustments":
+                    self.audio_summary(row)
                 self.update_row(feature)
         except Exception as exc:
             QMessageBox.warning(self, feature, str(exc))

@@ -77,6 +77,23 @@ class AdjustmentDialogTests(unittest.TestCase):
         finally:
             dialog.close()
 
+    def test_audio_controls_roundtrip(self):
+        app = QApplication.instance() or QApplication([])
+        from hyperfame.ui.adjustments import AudioAdjustmentsDialog
+        dialog = AudioAdjustmentsDialog([])
+        try:
+            dialog.fields["supporting"].setValue(70)
+            dialog.ducking.setChecked(False)
+            self.assertFalse(dialog.fields["ducked_music"].isEnabled())
+            values = dict(dialog.selections())["audio"]
+            self.assertEqual(values["supporting"], .7)
+            self.assertFalse(values["ducking"])
+            dialog.reset()
+            self.assertTrue(dialog.fields["ducked_music"].isEnabled())
+            self.assertEqual(dict(dialog.selections())["audio"]["supporting"], 1)
+        finally:
+            dialog.close()
+
     def test_canvas_presets_use_shared_scale_and_y(self):
         app = QApplication.instance() or QApplication([])
         from hyperfame.ui.adjustments import AdjustmentDialog

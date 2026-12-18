@@ -574,6 +574,9 @@ class HeadlessProductionService:
             return {"success": True, "revision": revision, "result": result}
 
     def _apply_operation(self, name, project, timeline, args):
+        if name == "studio_audio_adjustment":
+            from .audio_adjustments import apply_audio
+            return apply_audio(timeline, project, args.get("settings"), args["_deterministicSeed"])
         if name == "track_add":
             track = add_track(timeline, str(args.get("name", "")), kind=str(args.get("kind", "video")))
             if args.get("_stableId"):

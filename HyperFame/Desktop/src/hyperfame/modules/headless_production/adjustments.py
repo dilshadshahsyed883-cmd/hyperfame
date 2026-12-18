@@ -10,11 +10,12 @@ from .physics_motion import PHYSICS
 from .path_motion import PATHS
 from .canvas_presets import CANVAS, is_companion, background_targets
 from .engine import HeadlessProductionError, HeadlessProductionService, project_revision
+from .audio_adjustments import validate_settings
 
 DATA = Path(__file__).with_name("data")
 CAPABILITIES = json.loads((DATA / "gpu_ui_capabilities.json").read_text(encoding="utf-8"))
 FEATURES = ("Transitions", "Animations", "Canvas Effects", "Transform", "Canvas Presets", "Color Grading",
-            "Visual Adjustments", "Effects", "Typography")
+            "Visual Adjustments", "Effects", "Typography", "Audio Adjustments")
 MOTION = {6: "Push In", 7: "Pan Right", 8: "Fade In", 37: "Push Out", 38: "Pan Left",
           39: "Pan Up", 40: "Pan Down", 41: "Fade Out", 42: "Rotate Left",
           43: "Rotate Right", 44: "Opacity Pulse"}
@@ -69,6 +70,13 @@ def canvas_shared_controls():
 
 def catalogue(feature):
     """Only expose presets backed by the pinned GPU contract and native editor."""
+    if feature == "Audio Adjustments":
+        return [dict(id="audio", name="Audio Adjustments", params=[
+            param("narration", "Narration volume", 0, 1, 1),
+            param("supporting", "Supporting clips volume", 0, 1, 1),
+            param("music", "Background music volume", 0, 1, .15),
+            param("ducked_music", "Music during supporting clips", 0, 1, .05),
+        ])]
     service = HeadlessProductionService()
     if feature in ("Transitions", "Color Grading", "Effects", "Visual Adjustments"):
         provider = service._provider("effects_list")
@@ -126,6 +134,10 @@ def catalogue(feature):
 
 
 def build_operations(project, feature, selections, images, videos, *, duration=.5, intensity=1):
+    if feature == "Audio Adjustments":
+        if len(selections) != 1 or selections[0][0] != "audio":
+            raise HeadlessProductionError("Configure audio controls first.")
+        return [dict(action="studio_audio_adjustment", settings=validate_settings(selections[0][1]))]
     if not images and not videos:
         raise HeadlessProductionError("Select Images or Videos.")
     choices = {row["id"]: row for row in catalogue(feature)}

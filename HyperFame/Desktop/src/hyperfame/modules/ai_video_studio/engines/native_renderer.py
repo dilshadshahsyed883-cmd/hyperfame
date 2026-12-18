@@ -641,15 +641,16 @@ def render_native_project(
     for audio_index, (input_no, clip, is_video) in enumerate(audio_sources, 1):
         props = clip.properties if isinstance(clip.properties, dict) else {}
         frames = _frames(props, float(clip.duration), float(clip.start))
-        local = f"(t-{float(clip.start):.8f})"
+        local = "t"
         volume = _ff_expr(_key_expression(frames, "volume", local, float(clip.volume)))
         effective_rate = max(0.1, min(8.0, float(clip.playback_rate)))
         source_duration = float(clip.duration) * effective_rate
         volume_expr = _ff_expr(f"max(0,min(1,{volume}))")
         graph.append(
             f"[{input_no}:a]atrim=start={float(clip.source_in):.8f}:duration={source_duration:.8f},"
-            f"asetpts=(PTS-STARTPTS)/{effective_rate:.8f}+{float(clip.start):.8f}/TB,"
-            f"volume='{volume_expr}':eval=frame[a{audio_index}]"
+            f"asetpts=(PTS-STARTPTS)/{effective_rate:.8f},"
+            f"volume='{volume_expr}':eval=frame,"
+            f"adelay={round(float(clip.start)*1000)}:all=1[a{audio_index}]"
         )
         audio_labels.append(f"[a{audio_index}]")
     if audio_labels:
