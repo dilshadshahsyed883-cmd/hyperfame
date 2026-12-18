@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import threading
 from PySide6.QtCore import QThread, Signal
-from PySide6.QtWidgets import (QCheckBox,QComboBox,QFileDialog,QFormLayout,QFrame,QHBoxLayout,
+from PySide6.QtWidgets import (QCheckBox,QComboBox,QFormLayout,QFrame,QHBoxLayout,
  QLabel,QLineEdit,QMessageBox,QProgressBar,QPushButton,QSpinBox,QTextEdit,QVBoxLayout,QWidget)
 from hyperfame.modules.supporting_clips_extractor import (
  build_local_manual_scan, extract_supporting_clips, load_scan_result, parse_timestamp
@@ -21,8 +21,8 @@ class _Worker(QThread):
  def cancel(self):self.cancel_event.set()
 
 class SupportingClipsWorkspace(QWidget):
- def __init__(self,parent=None):
-  super().__init__(parent); self.worker=None; self.source=None
+ def __init__(self,project_context,parent=None):
+  super().__init__(parent); self.project_context=project_context; self.worker=None; self.source=None; self.output_dir=Path(project_context.root).resolve() if project_context.root else None
   root=QVBoxLayout(self); root.setContentsMargins(8,8,8,8)
   panel=QFrame();panel.setObjectName("Panel");form=QFormLayout(panel);form.setContentsMargins(16,14,16,14)
   self.source_label=QLabel("No source selected");self.source_label.setWordWrap(True)
@@ -33,10 +33,8 @@ class SupportingClipsWorkspace(QWidget):
   row=QHBoxLayout();row.addWidget(self.scan_path,1);row.addWidget(scan_btn);form.addRow("GPU scan JSON",row)
   self.ranges=QTextEdit();self.ranges.setPlaceholderText("Manual ranges, one per line: 00:00:12.000,00:00:18.000")
   self.ranges.setMaximumHeight(90);form.addRow("Manual ranges",self.ranges)
-  self.output=QLineEdit(str(Path.home()/"Videos"/"HyperFame Supporting Clips"))
-  out_btn=QPushButton("Browse");out_btn.clicked.connect(self._choose_output)
-  row=QHBoxLayout();row.addWidget(self.output,1);row.addWidget(out_btn);form.addRow("Output folder",row)
-  self.project=QLineEdit("Supporting Clips");form.addRow("Project folder",self.project)
+  self.output_label=QLabel(str(self.output_dir) if self.output_dir else "Open a project to set the output folder");self.output_label.setWordWrap(True)
+  form.addRow("Save clips to project folder",self.output_label)
   self.scene=QSpinBox();self.scene.setRange(1,9999);self.scene.setValue(1);form.addRow("Scene number",self.scene)
   self.cut=QComboBox();self.cut.addItems(["Accurate cut (re-encode)","Fast cut (stream copy)"]);form.addRow("Cut mode",self.cut)
   self.encoder=QComboBox();self.encoder.addItems(["Auto · NVENC with CPU fallback","CPU · H.264"]);form.addRow("Encoder",self.encoder)
@@ -48,17 +46,19 @@ class SupportingClipsWorkspace(QWidget):
   root.addWidget(panel);self.progress=QProgressBar();root.addWidget(self.progress)
   self.status=QLabel("Ready · GPU scan JSON or manual timestamps");self.status.setObjectName("Muted");root.addWidget(self.status)
   self.log=QTextEdit();self.log.setReadOnly(True);root.addWidget(self.log,1)
+  self.project_context.projectChanged.connect(self._project_changed);self.project_context.projectUpdated.connect(self._project_changed);self._project_changed()
+ def _project_changed(self,*_args):
+  root=self.project_context.root;self.output_dir=Path(root).expanduser().resolve() if root else None
+  self.output_label.setText(str(self.output_dir) if self.output_dir else "Open a project to set the output folder");self.start.setEnabled(bool(self.output_dir))
  def _choose_source(self):
   path,_=QFileDialog.getOpenFileName(self,"Choose source video","","Video files (*.mp4 *.mkv *.mov *.webm *.avi *.m4v *.ts)")
   if path:self.source=path;self.source_label.setText(path)
  def _choose_scan(self):
   path,_=QFileDialog.getOpenFileName(self,"Choose GPU scan JSON","","JSON files (*.json)")
   if path:self.scan_path.setText(path)
- def _choose_output(self):
-  path=QFileDialog.getExistingDirectory(self,"Choose output folder",self.output.text())
-  if path:self.output.setText(path)
  def _start(self):
   if self.worker and self.worker.isRunning():return
+  if not self.output_dir:self.status.setText("Open a project first.");return
   if not self.source:self.status.setText("Choose a source video first.");return
   try:
    scan_path=self.scan_path.text().strip()
