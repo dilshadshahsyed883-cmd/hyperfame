@@ -5,7 +5,8 @@ import threading
 from PySide6.QtCore import QThread,Signal
 from PySide6.QtWidgets import (QFileDialog,QFormLayout,QFrame,QHBoxLayout,QLabel,QLineEdit,
  QListWidget,QMessageBox,QProgressBar,QPushButton,QSpinBox,QTextEdit,QVBoxLayout,QWidget)
-from hyperfame.modules.b_roll_extractor import extract_segment,keep_file,recycle_file,VIDEO_EXTENSIONS
+from hyperfame.modules.b_roll_extractor import extract_segment,keep_file,recycle_file
+VIDEO_EXTENSIONS = {'.mp4', '.mkv', '.mov', '.webm', '.avi', '.m4v'}
 
 class _Worker(QThread):
  done=Signal(str);failed=Signal(str)

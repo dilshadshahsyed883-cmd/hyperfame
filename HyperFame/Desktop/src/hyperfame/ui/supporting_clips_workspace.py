@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import threading
 from PySide6.QtCore import QThread, Signal
-from PySide6.QtWidgets import (QCheckBox,QComboBox,QFileDialog,QFormLayout,QFrame,QHBoxLayout,
+from PySide6.QtWidgets import (QComboBox,QFileDialog,QFormLayout,QFrame,QHBoxLayout,
  QLabel,QLineEdit,QMessageBox,QProgressBar,QPushButton,QSpinBox,QTextEdit,QVBoxLayout,QWidget)
 from hyperfame.modules.supporting_clips_extractor import (
  build_local_manual_scan, extract_supporting_clips, load_scan_result, parse_timestamp
@@ -42,7 +42,6 @@ class SupportingClipsWorkspace(QWidget):
   self.encoder=QComboBox();self.encoder.addItems(["Auto · NVENC with CPU fallback","CPU · H.264"]);form.addRow("Encoder",self.encoder)
   self.parallel=QSpinBox();self.parallel.setRange(1,6);self.parallel.setValue(2);form.addRow("Parallel clips",self.parallel)
   self.audio=QCheckBox("Include audio");self.audio.setChecked(True);form.addRow("",self.audio)
-  self.youtube=QCheckBox("Source is YouTube (I own or have permission to use it)");form.addRow("",self.youtube)
   self.start=QPushButton("Extract supporting clips");self.start.setObjectName("PrimaryButton");self.start.clicked.connect(self._start)
   self.cancel=QPushButton("Cancel");self.cancel.setEnabled(False);self.cancel.clicked.connect(self._cancel)
   row=QHBoxLayout();row.addWidget(self.start);row.addWidget(self.cancel);row.addStretch(1);form.addRow("",row)
@@ -73,7 +72,7 @@ class SupportingClipsWorkspace(QWidget):
      pairs.append((parse_timestamp(parts[0]),parse_timestamp(parts[1])))
     scan=build_local_manual_scan(self.source,pairs)
    kwargs=dict(source=self.source,scan=scan,output_dir=self.output.text().strip(),
-    source_type="youtube" if self.youtube.isChecked() else "local",authorized_youtube=self.youtube.isChecked(),
+    source_type="local",
     project_name=self.project.text(),scene_index=self.scene.value(),parallel=self.parallel.value(),
     cut_mode="fast" if self.cut.currentIndex()==1 else "accurate",
     encoder_preference="cpu" if self.encoder.currentIndex()==1 else "auto",include_audio=self.audio.isChecked())
