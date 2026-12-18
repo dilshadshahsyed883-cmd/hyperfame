@@ -20,7 +20,7 @@ class AdjustmentDialog(QDialog):
     def __init__(self, feature, previous, options, parent=None):
         super().__init__(parent)
         self.setWindowTitle(feature)
-        self.resize(540, 620)
+        self.resize(540, 300 if feature == "Transform" else 620)
         layout = QVBoxLayout(self)
         hint = ("Select one or more controls. Only checked parameters are changed."
                 if feature in ("Transform", "Visual Adjustments", "Typography")
@@ -48,15 +48,19 @@ class AdjustmentDialog(QDialog):
         manual = feature in ("Transform", "Visual Adjustments", "Typography")
         for row in catalogue(feature):
             group = QCheckBox(row["name"])
-            group.setChecked(row["id"] in existing)
+            group.setChecked(feature == "Transform" or row["id"] in existing)
             stack.addWidget(group)
+            if feature == "Transform":
+                # The dialog already identifies the single Transform group.
+                # No redundant parent checkbox should hide the controls.
+                group.hide()
             if feature in ("Transitions", "Animations"):
                 # These features use a single shared parameter panel.
                 self.rows.append((row["id"], group, {}))
                 continue
             details = QWidget()
             detail_layout = QVBoxLayout(details)
-            detail_layout.setContentsMargins(22, 0, 0, 6)
+            detail_layout.setContentsMargins(0 if feature == "Transform" else 22, 0, 0, 6)
             primary = QFormLayout()
             detail_layout.addLayout(primary)
             advanced = QWidget()
@@ -88,11 +92,14 @@ class AdjustmentDialog(QDialog):
                 if manual:
                     enabled = QCheckBox(spec["label"])
                     enabled.setChecked(spec["key"] in existing.get(row["id"], {}))
-                    # Keep the control label visible, but reveal its numeric
-                    # editor only when that parameter is opted in.
                     form.addRow(enabled, spin)
-                    spin.setVisible(enabled.isChecked())
-                    enabled.toggled.connect(spin.setVisible)
+                    if feature == "Transform":
+                        # Show every value, and automatically opt in when the
+                        # user edits it. Untouched controls stay unchecked.
+                        spin.valueChanged.connect(lambda _, check=enabled: check.setChecked(True))
+                    else:
+                        spin.setVisible(enabled.isChecked())
+                        enabled.toggled.connect(spin.setVisible)
                 else:
                     enabled = None
                     label = spec["label"].replace(" (%)", "") if display.suffix == "%" else spec["label"]
@@ -212,7 +219,7 @@ class AdjustmentDialog(QDialog):
 
     def reset(self):
         for _, group, controls in self.rows:
-            group.setChecked(False)
+            group.setChecked(self.feature == "Transform")
             for enabled, _, _, _ in controls.values():
                 if enabled:
                     enabled.setChecked(False)
@@ -236,7 +243,9 @@ class AdjustmentDialog(QDialog):
         return [(ident, {key: self.control_value(field, display, initial)
                          for key, (enabled, field, display, initial) in controls.items()
                          if enabled is None or enabled.isChecked()})
-                for ident, group, controls in self.rows if group.isChecked()]
+                for ident, group, controls in self.rows if group.isChecked()
+                and (self.feature != "Transform" or any(
+                    enabled.isChecked() for enabled, _, _, _ in controls.values() if enabled))]
 
     def options(self):
         return dict(duration=self.duration.value(), intensity=self.intensity.value() / 100)

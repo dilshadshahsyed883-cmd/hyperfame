@@ -1,0 +1,36 @@
+"""Offscreen Qt checks for compact Studio dialogs."""
+import os
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+try:
+    from PySide6.QtWidgets import QApplication
+except ImportError:
+    QApplication = None
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
+class AdjustmentDialogTests(unittest.TestCase):
+    def test_transform_controls_stay_visible_and_only_apply_checked(self):
+        app = QApplication.instance() or QApplication([])
+        from hyperfame.ui.adjustments import AdjustmentDialog
+        dialog = AdjustmentDialog("Transform", [], {})
+        dialog.show()
+        app.processEvents()
+        try:
+            _, group, controls = dialog.rows[0]
+            self.assertFalse(group.isVisible())
+            self.assertEqual(set(controls), {"scale", "x", "y", "rotation", "opacity"})
+            self.assertTrue(all(field.isVisible() for _, field, _, _ in controls.values()))
+            self.assertEqual(dialog.selections(), [])
+            controls["scale"][1].setValue(110)
+            self.assertEqual(dialog.selections(), [("transform", {"scale": 1.1})])
+            dialog.reset()
+            self.assertEqual(dialog.selections(), [])
+            self.assertTrue(all(field.isVisible() for _, field, _, _ in controls.values()))
+        finally:
+            dialog.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

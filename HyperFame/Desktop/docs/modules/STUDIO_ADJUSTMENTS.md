@@ -1,7 +1,7 @@
 # Studio Adjustments
 Studio now has four steps: Timeline Planner, Adjustments, Preview, Export Queue.
 
-Canvas Effects (None, Blur with 0–100% softness, Solid Color) controls the backdrop on the lowest visible picture lane without blurring the original. Overlay, compound and Canvas Preset clips are protected. Transform is a separate row for scale, position, rotation and opacity. Multiple selected Canvas Effects cycle across eligible clips.
+Canvas Effects (None, Blur with 0–100% softness, Solid Color) controls the backdrop on the lowest visible picture lane without blurring the original. Overlay, compound and Canvas Preset clips are protected. Transform is a separate row for scale, position, rotation and opacity. All five values are always visible in its compact dialog; editing a value checks that parameter automatically, while untouched values are not applied. Multiple selected Canvas Effects cycle across eligible clips.
 
 The Transitions popup is a checklist with one shared Duration and Intensity; preset-specific parameters use their native defaults. Animations also uses a single shared panel: strength, speed and duration, intensity for Physics/Smart Motion, and optional shared Smart Motion scale controls. The category dropdown filters All, Basic, Physics, Smart Motion or Selected without resetting selections. Other preset popups show only the checked presets’ parameters, with advanced controls collapsed for longer lists. Normalized numeric values display as percentages with 10-point steps where practical; discrete and precision-sensitive parameters retain appropriate native steps. Values are converted back to native units before editing.
 
