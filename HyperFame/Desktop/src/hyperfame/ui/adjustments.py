@@ -4,9 +4,11 @@ from __future__ import annotations
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox, QColorDialog, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
-    QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
     QScrollArea, QVBoxLayout, QWidget,
 )
+
+from hyperfame.ui.adjustment_numbers import number_display
 
 from hyperfame.modules.headless_production.adjustments import (
     FEATURES, apply_adjustments, catalogue,
@@ -31,15 +33,26 @@ class AdjustmentDialog(QDialog):
         stack = QVBoxLayout(body)
         self.rows = []
         existing = dict(previous)
+        manual = feature in ("Transform", "Visual Adjustments", "Typography")
         for row in catalogue(feature):
-            group = QGroupBox(row["name"])
-            group.setCheckable(True)
+            group = QCheckBox(row["name"])
             group.setChecked(row["id"] in existing)
-            form = QFormLayout(group)
+            stack.addWidget(group)
+            details = QWidget()
+            detail_layout = QVBoxLayout(details)
+            detail_layout.setContentsMargins(22, 0, 0, 6)
+            primary = QFormLayout()
+            detail_layout.addLayout(primary)
+            advanced = QWidget()
+            advanced_form = QFormLayout(advanced)
+            advanced_form.setContentsMargins(0, 0, 0, 0)
             controls = {}
-            for spec in row["params"]:
+            params = row["params"]
+            for i, spec in enumerate(params):
+                form = advanced_form if i >= 5 and len(params) > 5 else primary
+                initial = existing.get(row["id"], {}).get(spec["key"], spec["default"])
                 if spec.get("type") == "color":
-                    field = QLineEdit(str(existing.get(row["id"], {}).get(spec["key"], spec["default"])))
+                    field = QLineEdit(str(initial))
                     field.setPlaceholderText("#RRGGBB")
                     picker = QPushButton("Choose color")
                     picker.clicked.connect(lambda _, f=field: self.pick_color(f))
@@ -47,38 +60,69 @@ class AdjustmentDialog(QDialog):
                     box.addWidget(field, 1)
                     box.addWidget(picker)
                     form.addRow(spec["label"], box)
-                    controls[spec["key"]] = (None, field)
+                    controls[spec["key"]] = (None, field, None, initial)
                     continue
+                display = number_display(spec, feature, initial)
                 spin = QDoubleSpinBox()
-                spin.setDecimals(4)
-                spin.setRange(float(spec["min"]), float(spec["max"]))
-                spin.setSingleStep(float(spec.get("step") or .01))
-                spin.setValue(float(existing.get(row["id"], {}).get(spec["key"], spec["default"])))
-                if feature in ("Transform", "Visual Adjustments", "Typography"):
+                spin.setDecimals(display.decimals)
+                spin.setRange(display.minimum, display.maximum)
+                spin.setSingleStep(display.step)
+                spin.setSuffix(" " + display.suffix if display.suffix else "")
+                spin.setValue(display.display(initial))
+                if manual:
                     enabled = QCheckBox(spec["label"])
                     enabled.setChecked(spec["key"] in existing.get(row["id"], {}))
+                    # Keep the control label visible, but reveal its numeric
+                    # editor only when that parameter is opted in.
                     form.addRow(enabled, spin)
+                    spin.setVisible(enabled.isChecked())
+                    enabled.toggled.connect(spin.setVisible)
                 else:
                     enabled = None
-                    form.addRow(spec["label"], spin)
-                controls[spec["key"]] = (enabled, spin)
-            stack.addWidget(group)
+                    label = spec["label"].replace(" (%)", "") if display.suffix == "%" else spec["label"]
+                    form.addRow(label, spin)
+                controls[spec["key"]] = (enabled, spin, display, initial)
+            if len(params) > 5:
+                more = QPushButton("Advanced controls")
+                more.setCheckable(True)
+                more.setChecked(any(p["key"] in existing.get(row["id"], {}) and
+                                    (manual or existing[row["id"]][p["key"]] != p["default"]) for p in params[5:]))
+                detail_layout.addWidget(more)
+                detail_layout.addWidget(advanced)
+                advanced.setVisible(more.isChecked())
+                more.toggled.connect(advanced.setVisible)
+            stack.addWidget(details)
+            details.setVisible(group.isChecked() and bool(params))
+            if params:
+                group.toggled.connect(details.setVisible)
             self.rows.append((row["id"], group, controls))
         stack.addStretch()
         scroll.setWidget(body)
         layout.addWidget(scroll, 1)
         self.duration = QDoubleSpinBox()
+        self.duration.setDecimals(1)
         self.duration.setRange(.1, 10)
+        self.duration.setSingleStep(.1)
+        self.duration.setSuffix(" s")
         self.duration.setValue(options.get("duration", .5))
         self.intensity = QDoubleSpinBox()
-        self.intensity.setRange(0, 1)
-        self.intensity.setSingleStep(.05)
-        self.intensity.setValue(options.get("intensity", 1))
+        self.intensity.setDecimals(0)
+        self.intensity.setRange(0, 100)
+        self.intensity.setSingleStep(10)
+        self.intensity.setSuffix(" %")
+        self.intensity.setValue(options.get("intensity", 1) * 100)
         if feature == "Transitions":
-            form = QFormLayout()
-            form.addRow("Duration (seconds)", self.duration)
+            timing = QWidget()
+            form = QFormLayout(timing)
+            form.setContentsMargins(0, 0, 0, 0)
+            form.addRow("Duration", self.duration)
             form.addRow("Intensity", self.intensity)
-            layout.addLayout(form)
+            layout.addWidget(timing)
+            def update_timing(*_):
+                timing.setVisible(any(group.isChecked() for _, group, _ in self.rows))
+            for _, group, _ in self.rows:
+                group.toggled.connect(update_timing)
+            update_timing()
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
                                    QDialogButtonBox.StandardButton.Cancel |
                                    QDialogButtonBox.StandardButton.Reset)
@@ -96,15 +140,28 @@ class AdjustmentDialog(QDialog):
     def reset(self):
         for _, group, controls in self.rows:
             group.setChecked(False)
-            for enabled, _ in controls.values():
+            for enabled, _, _, _ in controls.values():
                 if enabled:
                     enabled.setChecked(False)
 
+    @staticmethod
+    def control_value(field, display, initial):
+        if display is None:
+            return field.text().strip()
+        # Preserve exact native defaults/previous values even when a formatted
+        # Qt spin box rounds them for display.
+        if field.value() == display.display(initial):
+            return initial
+        return display.native(field.value())
+
     def selections(self):
-        return [(ident, {key: spin.text().strip() if isinstance(spin, QLineEdit) else spin.value()
-                         for key, (enabled, spin) in controls.items()
+        return [(ident, {key: self.control_value(field, display, initial)
+                         for key, (enabled, field, display, initial) in controls.items()
                          if enabled is None or enabled.isChecked()})
                 for ident, group, controls in self.rows if group.isChecked()]
+
+    def options(self):
+        return dict(duration=self.duration.value(), intensity=self.intensity.value() / 100)
 
 
 class AdjustmentsPanel(QWidget):
@@ -166,7 +223,7 @@ class AdjustmentsPanel(QWidget):
             dialog = AdjustmentDialog(feature, row["selections"], row["options"], self)
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 row["selections"] = dialog.selections()
-                row["options"] = dict(duration=dialog.duration.value(), intensity=dialog.intensity.value())
+                row["options"] = dialog.options()
                 row["summary"].setText(f'{len(row["selections"])} selected' if row["selections"]
                                        else "Select presets or controls")
                 self.update_row(feature)
