@@ -22,7 +22,7 @@ try {
     New-Item -ItemType Directory -Force -Path $Backup | Out-Null
     if (Test-Path -LiteralPath $Target) { Move-Item -LiteralPath $Target -Destination (Join-Path $Backup 'Desktop') }
     if (Test-Path -LiteralPath $Runtime) { Move-Item -LiteralPath $Runtime -Destination (Join-Path $Backup 'runtime') }
-    foreach ($name in @('desktop-requirements-v2.txt','chrome-path.txt','readiness.json')) {
+    foreach ($name in @('desktop-requirements-v2.txt','chrome-path.txt','chromedriver-path.txt','readiness.json')) {
         $state = Join-Path (Join-Path $Root 'data') $name
         if (Test-Path -LiteralPath $state) { Move-Item -LiteralPath $state -Destination (Join-Path $Backup $name) }
     }

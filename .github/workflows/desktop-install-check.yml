@@ -12,6 +12,7 @@ on:
       - 'HyperFame/Desktop/scripts/launcher.pyw'
       - 'HyperFame/Desktop/src/hyperfame/integrations/hyperframes/adapter.py'
       - 'HyperFame/Desktop/src/hyperfame/core/settings.py'
+      - 'HyperFame/Desktop/src/hyperfame/modules/creative_assets/**'
       - '.github/workflows/desktop-install-check.yml'
   pull_request:
     paths:
@@ -19,6 +20,7 @@ on:
       - 'HyperFame/Desktop/scripts/launcher.pyw'
       - 'HyperFame/Desktop/src/hyperfame/integrations/hyperframes/adapter.py'
       - 'HyperFame/Desktop/src/hyperfame/core/settings.py'
+      - 'HyperFame/Desktop/src/hyperfame/modules/creative_assets/**'
       - '.github/workflows/desktop-install-check.yml'
 
 permissions:
@@ -43,7 +45,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Compile Python entry points
-        run: python -m py_compile HyperFame/Desktop/scripts/launcher.pyw HyperFame/Desktop/src/hyperfame/integrations/hyperframes/adapter.py HyperFame/Desktop/src/hyperfame/core/settings.py
+        run: python -m py_compile HyperFame/Desktop/scripts/launcher.pyw HyperFame/Desktop/src/hyperfame/integrations/hyperframes/adapter.py HyperFame/Desktop/src/hyperfame/core/settings.py HyperFame/Desktop/src/hyperfame/modules/creative_assets/catalog.py HyperFame/Desktop/src/hyperfame/modules/creative_assets/install_assets.py
   install-smoke:
     if: (github.event_name == 'workflow_dispatch' && inputs.install_smoke) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[installer smoke]'))
     runs-on: windows-latest
@@ -73,6 +75,7 @@ jobs:
           if (-not (Test-Path $shortcut)) { throw 'Desktop shortcut missing' }
           $ready = Get-Content (Join-Path $root 'data\readiness.json') -Raw | ConvertFrom-Json
           if (-not ($ready.ffmpeg_cpu -and $ready.hyperframes -and $ready.mcp -and $ready.image_browser)) { throw 'Advanced readiness checks failed' }
+          if ($ready.creative_assets.counts.sounds -ne 56 -or $ready.creative_assets.counts.font_families -ne 37 -or $ready.creative_assets.counts.overlays -ne 56) { throw 'Creative Assets verification failed' }
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'update-desktop.ps1')
           if ($LASTEXITCODE -ne 0) { throw 'Update failed' }
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'uninstall-desktop.ps1')

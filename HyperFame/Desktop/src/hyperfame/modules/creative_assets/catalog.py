@@ -1,6 +1,7 @@
-"""Read-only inventory of the pinned Scene Builder asset submodule.
+"""Read-only inventory of the pinned Scene Builder asset source.
 
-The source repository is already pinned at Source/Scene-Builder. This module
+The Windows installer provisions a pinned source cache. Legacy developer checkouts
+may still provide Source/Scene-Builder. This module
 uses its audited catalogues and license notices; it never fetches a remote
 asset shelf and never imports unrelated UI images as creative assets.
 """
@@ -9,6 +10,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 from functools import lru_cache
 import re
 import subprocess
@@ -17,6 +19,7 @@ from typing import Any
 
 
 SOURCE_REPOSITORY = "https://github.com/dilshadshahsyed883-cmd/scenebuilder"
+SOURCE_REVISION = "8413f34e3ebbef8547272a23502c1998f0dc4995"
 COLOR_GRADING_PRESET_NAMES = (
     ("hyperfame.color-grade.cinematic", "Cinematic"),
     ("hyperfame.color-grade.sports-vibrant", "Sports Vibrant"),
@@ -33,8 +36,14 @@ def repository_root() -> Path:
     return Path(__file__).resolve().parents[6]
 
 
+def managed_source_root() -> Path | None:
+    local = os.environ.get("LOCALAPPDATA")
+    return Path(local) / "HyperFame" / "runtime" / "creative-assets" / SOURCE_REVISION if local else None
+
+
 def source_root() -> Path:
-    root = repository_root() / "Source" / "Scene-Builder"
+    managed = managed_source_root()
+    root = managed if managed is not None and managed.is_dir() else repository_root() / "Source" / "Scene-Builder"
     required = (
         root / "upstream/src/crates/concat-api/src/sfx_catalogue.rs",
         root / "upstream/src/crates/concat-project/overlay-assets/catalog.json",
@@ -43,9 +52,8 @@ def source_root() -> Path:
     missing = [str(path) for path in required if not path.is_file()]
     if missing:
         raise AssetSourceUnavailable(
-            "Creative Assets source is unavailable. Initialize the pinned "
-            "Scene Builder submodule with git submodule update --init "
-            "Source/Scene-Builder. Missing: " + ", ".join(missing)
+            "Creative Assets source is unavailable. Run the HyperFame installer to provision the pinned source cache "
+            "(legacy: Source/Scene-Builder). Missing: " + ", ".join(missing)
         )
     return root
 
@@ -303,9 +311,9 @@ def _overlays(root: Path) -> list[dict[str, Any]]:
     return result
 
 
-def build_catalogue() -> dict[str, Any]:
+def build_catalogue(root: Path | None = None) -> dict[str, Any]:
     """Build the source-backed inventory used by the native Studio panel."""
-    root = source_root()
+    root = source_root() if root is None else root
     general_text, caption_presets = _text_presets(root)
     fonts, font_aliases, default_font_family = _font_catalogue(root)
     font_fallback_families = _font_fallback_families(root, default_font_family)
@@ -401,10 +409,10 @@ def _resolve_gpu_font_family_cached(family: str) -> str | None:
     return None
 
 
-def build_asset_manifest() -> dict[str, Any]:
+def build_asset_manifest(root: Path | None = None) -> dict[str, Any]:
     """Create a SHA-256 inventory for the selected offline creative assets."""
-    root = source_root()
-    catalogue = build_catalogue()
+    root = source_root() if root is None else root
+    catalogue = build_catalogue(root)
     records: list[dict[str, Any]] = []
 
     def add_record(kind: str, ident: str, name: str, relative: str, license_name: str, metadata: dict[str, Any] | None = None) -> None:

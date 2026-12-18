@@ -25,35 +25,46 @@ function Test-HyperFameReadiness {
     $readiness = [ordered]@{
         profile=$Profile; checked_utc=[DateTime]::UtcNow.ToString('o');
         ffmpeg_cpu=$true; nvenc=$nvenc; hyperframes=$false;
-        image_browser=$false; chrome_path=$null; ocr=$false; mcp=$false; warnings=@()
+        image_browser=$false; chrome_path=$null; chromedriver_path=$null; ocr=$false; mcp=$false; warnings=@()
     }
     if ($Profile -eq 'advanced') {
         $readiness.hyperframes = Test-Path -LiteralPath (Join-Path $Stage 'hyperframes-active.txt')
         $readiness.mcp = $true # Both transport imports checked by setup-advanced.
         try {
-            # Reuse the Playwright Chromium installed by the advanced setup.
-            # Selenium Manager resolves a matching ChromeDriver.
-            $browser = & $Python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()'
-            if ($LASTEXITCODE -ne 0 -or -not $browser -or -not (Test-Path -LiteralPath $browser)) {
-                throw 'Playwright Chromium executable is unavailable.'
-            }
-            $readiness.chrome_path = $browser
+            # Chrome for Testing and ChromeDriver must be a matching pair.
+            # Do not reuse a stale driver preinstalled on the system PATH.
             $smoke = @'
+import json
+from pathlib import Path
 from selenium import webdriver
-import sys
+from selenium.webdriver.chrome.service import Service
+from selenium.webdriver.common.selenium_manager import SeleniumManager
+paths = SeleniumManager().binary_paths([
+    "--browser", "chrome", "--browser-version", "stable",
+    "--skip-driver-in-path", "--skip-browser-in-path",
+])
+browser = paths["browser_path"]
+driver_path = paths["driver_path"]
+assert Path(browser).is_file() and Path(driver_path).is_file()
 options = webdriver.ChromeOptions()
-options.binary_location = sys.argv[1]
+options.binary_location = browser
 options.add_argument("--headless=new")
 options.add_argument("--no-first-run")
-driver = webdriver.Chrome(options=options)
+driver = webdriver.Chrome(service=Service(executable_path=driver_path), options=options)
 try:
     driver.get("about:blank")
 finally:
     driver.quit()
+print(json.dumps({"browser_path": browser, "driver_path": driver_path}))
 '@
+            $env:SE_AVOID_STATS = 'true'
             $smokePath = Join-Path $Stage 'selenium-smoke.py'
             [IO.File]::WriteAllText($smokePath,$smoke)
-            Invoke-Checked $Python @($smokePath,$browser) | Out-Host
+            $output = & $Python $smokePath
+            if ($LASTEXITCODE -ne 0) { throw 'Selenium Chrome/driver smoke test failed.' }
+            $pair = ($output -join [Environment]::NewLine) | ConvertFrom-Json
+            $readiness.chrome_path = $pair.browser_path
+            $readiness.chromedriver_path = $pair.driver_path
             $readiness.image_browser = $true
         } catch {
             $readiness.warnings += "Image Downloader browser readiness: $($_.Exception.Message)"

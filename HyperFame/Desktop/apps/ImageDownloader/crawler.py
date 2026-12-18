@@ -401,10 +401,14 @@ def crawl_image_urls(keywords, engine="Google", max_number=10000,
 
     if browser != "api":
         from selenium import webdriver
+        from selenium.webdriver.chrome.service import Service
         browser = str.lower(browser)
         chrome_options = webdriver.ChromeOptions()
         managed_browser = os.environ.get("HYPERFAME_CHROME_PATH", "")
-        if managed_browser and os.path.isfile(managed_browser):
+        managed_driver = os.environ.get("HYPERFAME_CHROMEDRIVER_PATH", "")
+        managed_pair = (managed_browser and os.path.isfile(managed_browser) and
+                        managed_driver and os.path.isfile(managed_driver))
+        if managed_pair:
             chrome_options.binary_location = managed_browser
         if "headless" in browser:
             chrome_options.add_argument("headless")
@@ -412,7 +416,10 @@ def crawl_image_urls(keywords, engine="Google", max_number=10000,
             chrome_options.add_argument("--proxy-server={}://{}".format(proxy_type, proxy))
         driver = None
         try:
-            driver = webdriver.Chrome(options=chrome_options)
+            if managed_pair:
+                driver = webdriver.Chrome(service=Service(executable_path=managed_driver), options=chrome_options)
+            else:
+                driver = webdriver.Chrome(options=chrome_options)
 
             if engine == "Google":
                 driver.set_window_size(1920, 1080)

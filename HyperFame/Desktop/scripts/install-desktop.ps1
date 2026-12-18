@@ -186,10 +186,17 @@ try {
         Install-HyperFameAdvancedDependencies -Root $Root -Repo $Repo -Stage $Stage -Python $Python
     }
     Invoke-Checked $Python @('-B','-c',$Preflight,(Join-Path $Staged 'src'))
+    # Install the creative library for both base and advanced profiles.
+    $assetInstaller = 'import sys; sys.path.insert(0,sys.argv[1]); from hyperfame.modules.creative_assets.install_assets import main; main()'
+    $assetJson = & $Python -B -c $assetInstaller (Join-Path $Staged 'src')
+    if ($LASTEXITCODE -ne 0) { throw 'Creative Assets download or verification failed.' }
+    $assetInventory = ($assetJson -join [Environment]::NewLine) | ConvertFrom-Json
+    Write-Host "Creative Assets verified: $($assetInventory.counts.sounds) sounds, $($assetInventory.counts.font_families) font families, $($assetInventory.counts.overlays) overlays."
     Invoke-Checked 'ffmpeg.exe' @('-version')
     Invoke-Checked 'ffprobe.exe' @('-version')
     . (Join-Path $Scripts 'setup-readiness.ps1')
     $Readiness = Test-HyperFameReadiness -Root $Root -Stage $Stage -Python $Python -Profile $Profile
+    $Readiness | Add-Member -NotePropertyName creative_assets -NotePropertyValue $assetInventory
 
         # Keep the optional initialized vendor checkout, including its Git metadata.
         $OldVendor = Join-Path $Target 'vendor\HyperFrames'
@@ -217,7 +224,7 @@ try {
     $ShortcutPaths = @((Join-Path $DesktopFolder 'HyperFame Studio.lnk'))
     if ($StartMenu) { $ShortcutPaths += (Join-Path ([Environment]::GetFolderPath('Programs')) 'HyperFame Studio.lnk') }
     $Active = Join-Path $Root 'runtime\hyperframes-cli\active.txt'
-    $StateFiles = @($Fingerprint,$ProfileFile,$Active,(Join-Path $Data 'chrome-path.txt'),
+    $StateFiles = @($Fingerprint,$ProfileFile,$Active,(Join-Path $Data 'chrome-path.txt'),(Join-Path $Data 'chromedriver-path.txt'),
         (Join-Path $Data 'readiness.json'),(Join-Path $Data 'mcp-client.example.json'),
         (Join-Path $Data 'mcp-powershell-client.example.json'),(Join-Path $Root 'launch.pyw')) +
         @('install-desktop.ps1','update-desktop.ps1','uninstall-desktop.ps1','cleanup-desktop.ps1' | ForEach-Object { Join-Path $Root $_ }) + $ShortcutPaths
@@ -243,7 +250,12 @@ try {
     } elseif (Test-Path -LiteralPath (Join-Path $Data 'chrome-path.txt')) {
         Remove-Item -LiteralPath (Join-Path $Data 'chrome-path.txt')
     }
-    $Readiness | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $Data 'readiness.json') -Encoding UTF8
+    if ($Readiness.chromedriver_path) {
+        Set-Content -LiteralPath (Join-Path $Data 'chromedriver-path.txt') -Value $Readiness.chromedriver_path -Encoding UTF8
+    } elseif (Test-Path -LiteralPath (Join-Path $Data 'chromedriver-path.txt')) {
+        Remove-Item -LiteralPath (Join-Path $Data 'chromedriver-path.txt')
+    }
+    $Readiness | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $Data 'readiness.json') -Encoding UTF8
     if ($Profile -eq 'advanced') { Write-HyperFameMcpExamples -Root $Root -Target $Target -Python $Python }
     foreach ($path in $ShortcutPaths) { New-StudioShortcut $path }
 

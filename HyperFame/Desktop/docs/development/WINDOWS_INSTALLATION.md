@@ -18,7 +18,7 @@ Setup checks Git, Python (3.10+), FFmpeg and FFprobe; it attempts per-user WinGe
 installation of missing prerequisites, and reports a clear failure if WinGet is
 unavailable or cannot complete the installation. It creates the dedicated venv,
 installs the advanced dependency set by default (including both Python MCP transports), provisions Node.js and HyperFrames, tests the application import
-and FFmpeg, and creates a **HyperFame Studio** shortcut on the actual Windows
+and FFmpeg, automatically downloads and validates the complete pinned Creative Assets library for both base and advanced profiles, and creates a **HyperFame Studio** shortcut on the actual Windows
 Desktop with the bundled original HyperFame icon, also used by the application window. Use `-Base` for the smaller base profile or `-StartMenu` to add a Start
 Menu shortcut. The shortcut launches without a console, does not autostart at
 login, and records startup failures.
@@ -57,6 +57,7 @@ Setup refuses a running Studio rather than forcibly stopping it.
   runtime\node\              Managed portable Node.js, when needed
   runtime\hyperframes-source\ Pinned official HyperFrames source checkout
   runtime\hyperframes-cli\   Versioned official npm CLI and active version
+  runtime\creative-assets\   Audited sparse Scene Builder asset checkout (versioned)
   data\logs\                 setup/startup logs
   backups\                   previous Desktop folders
   install-desktop.ps1
@@ -71,11 +72,15 @@ at custom locations are also untouched. Keep backups until you verify the
 update. The Desktop app uses its existing Roaming AppData layout, not a newly
 invented settings location.
 
+## Creative Assets
+
+Both profiles fetch the pinned Scene Builder source revision `8413f34e3ebbef8547272a23502c1998f0dc4995` using a shallow sparse checkout of the catalogue and required asset paths only. The installer verifies the source revision, clean checkout, 56 sound effects (50 bundled WAVs plus six deterministic sounds), 37 font families, 56 overlays, 10 LUTs, 21 color looks, 41 text presets, and SHA-256 asset manifest with license notices. A valid cache is reused on updates, and a damaged/edited cache is retained in a separate recovery directory before replacement. Personal user-imported assets are not downloaded or replaced. Four legacy color grading names still lack resolved recipes; catalogued assets do not make those recipes applyable.
+
 ## Optional engines
 
 The default advanced profile automatically installs/checks Node.js 22.19+ and npm (reusing a compatible installation or downloading a checksum-verified portable Node 22 LTS archive), the source revision pinned by the HyperFrames gitlink, the matching published official `hyperframes` npm CLI and its runtime dependencies, the CLI's pinned rendering browser, Playwright Chromium, PowerShell MCP and headless MCP Python dependencies. It checks CLI version, browser availability and Python imports before success. Source and CLI installs are versioned under `runtime` and reused on updates. The source checkout is for reference; the official published CLI supplies built JavaScript, so building the Bun monorepo is not required. Existing explicit CLI configuration and disabled feature settings are respected. New settings enable HyperFrames when the managed CLI is ready.
 
-`-Base` skips advanced engine/browser/MCP setup. The installer attempts per-user Tesseract OCR setup via WinGet and tests it; if unavailable, OCR is reported as optional/manual. Image Downloader uses the installed Playwright Chromium with Selenium Manager; a local about:blank smoke test verifies browser/driver compatibility. The CPU encoder is tested on a small synthetic frame and NVENC is probed without requiring an NVIDIA GPU. Results are recorded in data/readiness.json. A missing optional engine produces a warning, not a false success for that feature. GPU Worker runs remotely; CUDA/NVENC and NVIDIA drivers are not installed by the Desktop installer. API keys and remote GPU credentials remain user configuration. Advanced setup generates local stdio examples in data/mcp-client.example.json and data/mcp-powershell-client.example.json. Review and import the desired example into your authorized MCP client; setup does not change any client, expose a server, or grant remote access. No account sign-in or paid render is performed by setup.
+`-Base` skips advanced engine/browser/MCP setup. The installer attempts per-user Tesseract OCR setup via WinGet and tests it; if unavailable, OCR is reported as optional/manual. Image Downloader uses Selenium Manager's matching Chrome for Testing/ChromeDriver pair, ignoring stale binaries on PATH. A local about:blank smoke test verifies browser/driver compatibility. Playwright Chromium remains independent. The CPU encoder is tested on a small synthetic frame and NVENC is probed without requiring an NVIDIA GPU. Results are recorded in data/readiness.json. A missing optional engine produces a warning, not a false success for that feature. GPU Worker runs remotely; CUDA/NVENC and NVIDIA drivers are not installed by the Desktop installer. API keys and remote GPU credentials remain user configuration. Advanced setup generates local stdio examples in data/mcp-client.example.json and data/mcp-powershell-client.example.json. Review and import the desired example into your authorized MCP client; setup does not change any client, expose a server, or grant remote access. No account sign-in or paid render is performed by setup.
 
 ## Uninstall
 

@@ -57,8 +57,10 @@ def main():
                 os.environ["PATH"] = os.pathsep.join(paths)
                 try:
                     chrome = Path((root / "data" / "chrome-path.txt").read_text(encoding="utf-8-sig").strip())
-                    if chrome.is_file():
+                    driver = Path((root / "data" / "chromedriver-path.txt").read_text(encoding="utf-8-sig").strip())
+                    if chrome.is_file() and driver.is_file():
                         os.environ["HYPERFAME_CHROME_PATH"] = str(chrome)
+                        os.environ["HYPERFAME_CHROMEDRIVER_PATH"] = str(driver)
                 except (OSError, UnicodeError):
                     pass
                 os.environ["HYPERFRAMES_NO_TELEMETRY"] = "1"
