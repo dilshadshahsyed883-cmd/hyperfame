@@ -48,8 +48,10 @@ class SupportingClipsWorkspace(QWidget):
   self.scan_path=QLineEdit();self.scan_path.setPlaceholderText("Optional reviewed GPU scan JSON")
   scan_btn=QPushButton("Browse");scan_btn.clicked.connect(self._choose_scan)
   row=QHBoxLayout();row.addWidget(self.scan_path,1);row.addWidget(scan_btn);form.addRow("GPU scan JSON",row)
+  form.setRowVisible(row,False)
   self.ranges=QTextEdit();self.ranges.setPlaceholderText("Manual ranges, one per line: 00:00:12.000,00:00:18.000")
   self.ranges.setMaximumHeight(90);form.addRow("Manual ranges",self.ranges)
+  form.setRowVisible(self.ranges,False)
   self.batch_path=QLineEdit();self.batch_path.setPlaceholderText("Optional authorized YouTube batch JSON");batch_btn=QPushButton("Browse");batch_btn.clicked.connect(self._choose_batch);row=QHBoxLayout();row.addWidget(self.batch_path,1);row.addWidget(batch_btn);form.addRow("Batch JSON",row)
   self.output_label=QLabel(str(self.output_dir) if self.output_dir else "Open a project to set the output folder");self.output_label.setWordWrap(True)
   form.addRow("Save clips to project folder",self.output_label)
@@ -62,7 +64,7 @@ class SupportingClipsWorkspace(QWidget):
   self.cancel=QPushButton("Cancel");self.cancel.setEnabled(False);self.cancel.clicked.connect(self._cancel)
   row=QHBoxLayout();row.addWidget(self.start);row.addWidget(self.cancel);row.addStretch(1);form.addRow("",row)
   root.addWidget(panel);self.progress=QProgressBar();root.addWidget(self.progress)
-  self.status=QLabel("Ready · GPU scan JSON or manual timestamps");self.status.setObjectName("Muted");root.addWidget(self.status)
+  self.status=QLabel("Ready · choose a video and mark ranges in Preview, or import Batch JSON");self.status.setObjectName("Muted");root.addWidget(self.status)
   self.log=QTextEdit();self.log.setReadOnly(True);root.addWidget(self.log,1)
   self.project_context.projectChanged.connect(self._project_changed);self.project_context.projectUpdated.connect(self._project_changed);self._project_changed()
  def _project_changed(self,*_args):
@@ -74,9 +76,13 @@ class SupportingClipsWorkspace(QWidget):
    if result:
     self.scan_path.clear();self.batch_path.clear()
     self.ranges.append(f"{result[0]/1000:.3f},{result[1]/1000:.3f}")
+    self.status.setText(f"{len(self.ranges.toPlainText().splitlines())} marked range(s) ready")
  def _choose_source(self):
   path,_=QFileDialog.getOpenFileName(self,"Choose source video","","Video files (*.mp4 *.mkv *.mov *.webm *.avi *.m4v *.ts)")
-  if path:self.source=path;self.source_label.setText(path)
+  if path:
+   if path!=self.source:self.scan_path.clear();self.ranges.clear()
+   self.source=path;self.source_label.setText(path);self.batch_path.clear()
+   self.status.setText("Open Preview to mark clip ranges.")
  def _choose_scan(self):
   path,_=QFileDialog.getOpenFileName(self,"Choose GPU scan JSON","","JSON files (*.json)")
   if path:self.scan_path.setText(path)
@@ -97,6 +103,7 @@ class SupportingClipsWorkspace(QWidget):
    elif scan_path:scan=load_scan_result(scan_path)
    else:
     pairs=[]
+    if not self.ranges.toPlainText().strip():raise ValueError("Open Preview and mark at least one clip range, or import Batch JSON.")
     for line in self.ranges.toPlainText().splitlines():
      if not line.strip():continue
      parts=[x.strip() for x in line.split(",")]
