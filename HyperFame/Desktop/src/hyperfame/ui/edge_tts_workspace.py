@@ -8,12 +8,14 @@ import tempfile
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, QUrl, Signal
+from PySide6.QtCore import QObject, QThread, QUrl, Signal, Qt, QLocale
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QInputDialog,
     QPushButton, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
+    QSplitter, QTabWidget, QListWidget, QListWidgetItem, QTableWidget,
+    QTableWidgetItem, QHeaderView, QAbstractItemView, QSizePolicy,
 )
 
 
@@ -131,6 +133,8 @@ class EdgeTTSWorkspace(QWidget):
         self._catalog_thread = self._catalog_worker = None
         self._preview_thread = self._preview_worker = None
         self._script_project = None
+        self._voice_rows = []
+        self._preview_suppressed = False
 
         self.audio_output = QAudioOutput(self)
         self.player = QMediaPlayer(self)
@@ -149,97 +153,163 @@ class EdgeTTSWorkspace(QWidget):
         header.addWidget(self.project_label)
         root.addLayout(header)
 
-        root.addWidget(QLabel("Narration script"))
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.setChildrenCollapsible(False)
+        root.addWidget(split, 1)
+        editor = QWidget()
+        left = QVBoxLayout(editor)
+        left.setContentsMargins(0, 0, 8, 0)
+        left.setSpacing(8)
+        split.addWidget(editor)
+
+        left.addWidget(QLabel("Narration script"))
         self.script = QTextEdit()
+        self.script.setAcceptRichText(False)
         self.script.setPlaceholderText(
             "Paste narration here. Place each clip marker on its own line after the section it follows.\n\n"
             "Example:\nFirst narration section.\n\n[[CLIP_INSERT:S1C1;GAP_MS=1000]]\n\nNext section."
         )
-        self.script.setMinimumHeight(190)
-        root.addWidget(self.script, 1)
+        self.script.setMinimumHeight(150)
+        left.addWidget(self.script, 1)
+
         script_actions = QHBoxLayout()
         import_button = QPushButton("Import .txt")
         import_button.clicked.connect(self.import_script)
         clear_button = QPushButton("Clear")
         clear_button.clicked.connect(self.script.clear)
-        script_actions.addWidget(import_button)
-        script_actions.addWidget(clear_button)
-        save_script=QPushButton("Save project script");save_script.clicked.connect(self.save_script);script_actions.addWidget(save_script)
-        section_preview=QPushButton("Preview section");section_preview.clicked.connect(self.preview_section);script_actions.addWidget(section_preview)
+        save_script = QPushButton("Save script")
+        save_script.clicked.connect(self.save_script)
+        section_preview = QPushButton("Preview section")
+        section_preview.clicked.connect(self.preview_section)
+        for button in (import_button, clear_button, save_script, section_preview):
+            script_actions.addWidget(button)
         script_actions.addStretch(1)
-        script_actions.addWidget(QLabel("[[CLIP_INSERT:S1C1;GAP_MS=1000]]"))
-        root.addLayout(script_actions)
+        self.character_count = QLabel("0 characters")
+        self.character_count.setObjectName("Muted")
+        self.script.textChanged.connect(lambda: self.character_count.setText(
+            f"{len(self.script.toPlainText()):,} characters"))
+        script_actions.addWidget(self.character_count)
+        left.addLayout(script_actions)
 
-        controls = QFrame()
-        controls.setObjectName("Panel")
-        form = QFormLayout(controls)
-        form.setContentsMargins(12, 10, 12, 10)
-        form.setHorizontalSpacing(14)
-        form.setVerticalSpacing(8)
-        voice_row = QHBoxLayout()
-        self.voice = QComboBox()
-        self.voice.setMinimumWidth(300)
+        action_panel = QFrame()
+        action_panel.setObjectName("Panel")
+        action_layout = QVBoxLayout(action_panel)
+        action_layout.setContentsMargins(10, 8, 10, 8)
+        actions = QHBoxLayout()
+        self.generate_button = QPushButton("Generate sections")
+        self.generate_button.setObjectName("PrimaryButton")
+        self.generate_button.clicked.connect(self.generate)
+        self.force_button = QPushButton("Regenerate section")
+        self.force_button.clicked.connect(self.regenerate_section)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(self.cancel)
+        for button in (self.generate_button, self.force_button, self.cancel_button):
+            actions.addWidget(button)
+        actions.addStretch(1)
+        action_layout.addLayout(actions)
+        transcription = QHBoxLayout()
+        self.transcribe_button = QPushButton("Transcribe sections")
+        self.transcribe_button.clicked.connect(self.transcribe)
+        self.retry_button = QPushButton("Retry missing / failed transcripts")
+        self.retry_button.clicked.connect(self.transcribe)
+        transcription.addWidget(self.transcribe_button)
+        transcription.addWidget(self.retry_button)
+        transcription.addStretch(1)
+        action_layout.addLayout(transcription)
+        left.addWidget(action_panel)
+
+        result_panel = QFrame()
+        result_panel.setObjectName("Panel")
+        results = QVBoxLayout(result_panel)
+        results.setContentsMargins(10, 8, 10, 8)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        results.addWidget(self.progress)
+        self.status = QLabel("Ready · open a HyperFame project to generate narration.")
+        self.status.setObjectName("Muted")
+        self.status.setWordWrap(True)
+        results.addWidget(self.status)
+        self.output_label = QLabel("")
+        self.output_label.setObjectName("Muted")
+        self.output_label.setWordWrap(True)
+        results.addWidget(self.output_label)
+        left.addWidget(result_panel)
+
+        sidebar = QTabWidget()
+        sidebar.setMinimumWidth(280)
+        split.addWidget(sidebar)
+        split.setStretchFactor(0, 4)
+        split.setStretchFactor(1, 1)
+        split.setSizes([1100, 320])
+        settings_tab = QWidget()
+        side = QVBoxLayout(settings_tab)
+        side.setContentsMargins(10, 10, 10, 10)
+        side.setSpacing(8)
+        sidebar.addTab(settings_tab, "Settings")
+        side.addWidget(QLabel("English voice"))
+        self.voice = QComboBox(self)
+        self.voice.hide()
         self.voice.currentIndexChanged.connect(self._voice_changed)
+        self.select_voice_button = QPushButton("Select voice")
+        self.select_voice_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.select_voice_button.clicked.connect(self._choose_voice)
+        side.addWidget(self.select_voice_button)
+        self.voice_detail = QLabel("Choose an English narration voice")
+        self.voice_detail.setObjectName("Muted")
+        self.voice_detail.setWordWrap(True)
+        side.addWidget(self.voice_detail)
+        voice_actions = QHBoxLayout()
         self.refresh_voices_button = QPushButton("Refresh")
         self.refresh_voices_button.clicked.connect(self.load_voices)
-        self.preview_button = QPushButton("Preview voice")
-        self.preview_button.clicked.connect(self.preview_voice)
-        voice_row.addWidget(self.voice, 1)
-        voice_row.addWidget(self.refresh_voices_button)
-        voice_row.addWidget(self.preview_button)
-        form.addRow("English voice", voice_row)
+        self.preview_button = QPushButton("Preview")
+        self.preview_button.clicked.connect(lambda: self.preview_voice())
+        self.stop_preview_button = QPushButton("Stop")
+        self.stop_preview_button.clicked.connect(self._stop_preview)
+        for button in (self.refresh_voices_button, self.preview_button, self.stop_preview_button):
+            voice_actions.addWidget(button)
+        side.addLayout(voice_actions)
 
+        # Preserve the earlier request to hide tuning; generation uses saved values.
         self.rate = self._spin(-50, 50, "rate", 0, "%")
         self.pitch = self._spin(-100, 100, "pitch", 0, " Hz")
         self.volume = self._spin(-50, 50, "volume", 0, "%")
         self.gap = self._spin(0, 30000, "gap_ms", 1000, " ms")
         self.parallel = self._spin(1, 10, "parallel_sections", 3)
-        tuning = QHBoxLayout()
-        for caption, widget in (("Speed", self.rate), ("Pitch", self.pitch),
-                                ("Volume", self.volume), ("Default gap", self.gap),
-                                ("Parallel sections", self.parallel)):
-            cell = QVBoxLayout()
-            label = QLabel(caption)
-            label.setObjectName("Muted")
-            cell.addWidget(label)
-            cell.addWidget(widget)
-            tuning.addLayout(cell, 1)
-        form.addRow("Voice controls", tuning)
-        # Keep persisted tuning values available to generation without showing the advanced row.
-        form.setRowVisible(tuning, False)
-        root.addWidget(controls)
+        for control in (self.rate, self.pitch, self.volume, self.gap, self.parallel):
+            control.setParent(self)
+            control.hide()
 
-        actions = QHBoxLayout()
-        self.generate_button = QPushButton("Generate sections")
-        self.generate_button.setObjectName("Primary")
-        self.generate_button.clicked.connect(self.generate)
-        self.force_button=QPushButton("Regenerate section");self.force_button.clicked.connect(self.regenerate_section)
-        self.cancel_button = QPushButton("Cancel")
-        self.cancel_button.setEnabled(False)
-        self.cancel_button.clicked.connect(self.cancel)
-        self.transcribe_button = QPushButton("Transcribe sections")
-        self.transcribe_button.clicked.connect(self.transcribe)
-        self.retry_button = QPushButton("Retry missing / failed transcripts")
-        self.retry_button.clicked.connect(self.transcribe)
+        marker = QLabel("Clip marker")
+        side.addWidget(marker)
+        marker_value = QLabel("[[CLIP_INSERT:S1C1;GAP_MS=1000]]")
+        marker_value.setWordWrap(True)
+        marker_value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        marker_value.setObjectName("Muted")
+        side.addWidget(marker_value)
+        side.addStretch(1)
         self.groq_button = QPushButton("Groq API settings")
         self.groq_button.clicked.connect(self.groq_settings)
-        for button in (self.generate_button, self.force_button, self.cancel_button, self.transcribe_button, self.retry_button):
-            actions.addWidget(button)
-        actions.addStretch(1)
-        actions.addWidget(self.groq_button)
-        root.addLayout(actions)
+        side.addWidget(self.groq_button)
 
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 100)
-        root.addWidget(self.progress)
-        self.status = QLabel("Ready · open a HyperFame project to generate narration.")
-        self.status.setObjectName("Muted")
-        self.status.setWordWrap(True)
-        root.addWidget(self.status)
-        self.output_label = QLabel("")
-        self.output_label.setObjectName("Muted")
-        self.output_label.setWordWrap(True)
-        root.addWidget(self.output_label)
+        history_tab = QWidget()
+        history = QVBoxLayout(history_tab)
+        history.setContentsMargins(10, 10, 10, 10)
+        sidebar.addTab(history_tab, "History")
+        history.addWidget(QLabel("Project narration sections"))
+        self.history_list = QListWidget()
+        self.history_list.itemDoubleClicked.connect(self._play_history)
+        history.addWidget(self.history_list, 1)
+        history_actions = QHBoxLayout()
+        play = QPushButton("Play section")
+        play.clicked.connect(lambda: self._play_history(self.history_list.currentItem()))
+        refresh = QPushButton("Refresh")
+        refresh.clicked.connect(self._refresh_history)
+        history_stop = QPushButton("Stop")
+        history_stop.clicked.connect(self._stop_preview)
+        for button in (play, refresh, history_stop):
+            history_actions.addWidget(button)
+        history.addLayout(history_actions)
 
         self.project_context.projectChanged.connect(self._project_changed)
         self.project_context.projectUpdated.connect(self._project_changed)
@@ -301,6 +371,7 @@ class EdgeTTSWorkspace(QWidget):
             self.project_label.setToolTip("")
             self.status.setText("Open a HyperFame project before generating or transcribing narration.")
             self.output_label.clear()
+        self._refresh_history()
         self._refresh_controls()
 
     def _refresh_controls(self):
@@ -312,6 +383,8 @@ class EdgeTTSWorkspace(QWidget):
         self.transcribe_button.setEnabled(active and not busy and bool(root and (root / "Narration" / "narration_sections.json").is_file()))
         self.retry_button.setEnabled(active and not busy and bool(root and (root / "Narration" / "narration_sections.json").is_file()))
         self.cancel_button.setEnabled(busy and isinstance(self._worker, (_NarrationWorker, _TranscriptionWorker)))
+        self.select_voice_button.setEnabled(not busy and bool(self.voice.count()))
+        self.preview_button.setEnabled(bool(self.voice.currentData()) and self._preview_thread is None)
 
     def _refresh_manifest_state(self):
         root = self._project_root()
@@ -350,7 +423,8 @@ class EdgeTTSWorkspace(QWidget):
         previous = self.voice.currentData() or self.settings.get("edge_tts.voice", "")
         self.voice.blockSignals(True)
         self.voice.clear()
-        for row in rows:
+        self._voice_rows = [row for row in rows if row.get("ShortName")]
+        for row in self._voice_rows:
             name = row.get("ShortName", "")
             self.voice.addItem(f"{name}  ·  {row.get('Locale', '')}  ·  {row.get('Gender', '')}", name)
         index = self.voice.findData(previous)
@@ -367,7 +441,192 @@ class EdgeTTSWorkspace(QWidget):
         value = self.voice.itemData(index)
         if value:
             self.settings.set("edge_tts.voice", value)
+            row = next((r for r in self._voice_rows if r.get("ShortName") == value), {})
+            self.select_voice_button.setText(self._voice_title(value) + "  ›")
+            self.select_voice_button.setToolTip(value)
+            self.voice_detail.setText(f"{row.get('Locale', '')} · {row.get('Gender', '')}")
+        else:
+            self.select_voice_button.setText("Select voice")
+            self.voice_detail.setText("Choose an English narration voice")
         self._refresh_controls()
+
+    @staticmethod
+    def _voice_title(name):
+        parts = str(name).split("-", 2)
+        return (parts[-1].removesuffix("Neural") or name)
+
+    @staticmethod
+    def _voice_country(locale):
+        return QLocale.territoryToString(QLocale(locale).territory()) if locale else ""
+
+    def _choose_voice(self):
+        if not self._voice_rows:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Select narration voice")
+        dialog.resize(760, 540)
+        layout = QVBoxLayout(dialog)
+        search = QLineEdit()
+        search.setPlaceholderText("Search by name, locale or country...")
+        tools = QHBoxLayout()
+        tools.addWidget(search, 1)
+        favorites_only = QPushButton("Favorites")
+        favorites_only.setCheckable(True)
+        tools.addWidget(favorites_only)
+        reset = QPushButton("Reset")
+        tools.addWidget(reset)
+        layout.addLayout(tools)
+
+        filters = QHBoxLayout()
+        gender = QComboBox()
+        gender.addItems(["All genders"] + sorted({r.get("Gender", "") for r in self._voice_rows if r.get("Gender")}))
+        country = QComboBox()
+        country.addItems(["All countries"] + sorted({self._voice_country(r.get("Locale", "")) for r in self._voice_rows if r.get("Locale")}))
+        for label, control in (("Gender", gender), ("Country", country)):
+            filters.addWidget(QLabel(label))
+            filters.addWidget(control, 1)
+        filters.addWidget(QLabel("Language: English"))
+        layout.addLayout(filters)
+        count = QLabel()
+        count.setObjectName("Muted")
+        layout.addWidget(count)
+
+        table = QTableWidget(0, 4)
+        table.setHorizontalHeaderLabels(["Voice", "Country / locale", "Gender", "Favorite"])
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.verticalHeader().hide()
+        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        for col in (2, 3):
+            table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        layout.addWidget(table, 1)
+
+        actions = QHBoxLayout()
+        preview = QPushButton("Preview selected")
+        stop = QPushButton("Stop")
+        star = QPushButton("Toggle favorite")
+        for button in (preview, stop, star):
+            actions.addWidget(button)
+        actions.addStretch(1)
+        select = QPushButton("Select voice")
+        select.setObjectName("PrimaryButton")
+        close = QPushButton("Cancel")
+        actions.addWidget(close)
+        actions.addWidget(select)
+        layout.addLayout(actions)
+        saved = self.settings.get("edge_tts.favorites", [])
+        favorites = {value for value in saved if isinstance(value, str)} if isinstance(saved, (list, tuple)) else set()
+
+        def selected():
+            item = table.item(table.currentRow(), 0)
+            return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+        def update_actions():
+            active = selected() is not None
+            for button in (preview, star, select):
+                button.setEnabled(active)
+
+        def refresh(*_args):
+            previous = selected() or self.voice.currentData()
+            query = search.text().strip().casefold()
+            visible = []
+            for row in self._voice_rows:
+                name = row["ShortName"]
+                locale = row.get("Locale", "")
+                region = self._voice_country(locale)
+                sex = row.get("Gender", "")
+                if gender.currentIndex() and sex != gender.currentText():
+                    continue
+                if country.currentIndex() and region != country.currentText():
+                    continue
+                if favorites_only.isChecked() and name not in favorites:
+                    continue
+                if query and query not in f"{name} {locale} {region} {sex}".casefold():
+                    continue
+                visible.append((name, locale, region, sex))
+            table.setRowCount(0)
+            table.setRowCount(len(visible))
+            selected_row = 0
+            for n, (name, locale, region, sex) in enumerate(visible):
+                for col, value in enumerate((self._voice_title(name), f"{region} · {locale}", sex, "★" if name in favorites else "—")):
+                    cell = QTableWidgetItem(value)
+                    cell.setToolTip(name)
+                    if col == 0:
+                        cell.setData(Qt.ItemDataRole.UserRole, name)
+                    table.setItem(n, col, cell)
+                if name == previous:
+                    selected_row = n
+            if visible:
+                table.setCurrentCell(selected_row, 0)
+                table.selectRow(selected_row)
+            count.setText(f"{len(visible)} of {len(self._voice_rows)} English voices")
+            update_actions()
+
+        def toggle_favorite():
+            name = selected()
+            if not name:
+                return
+            if name in favorites:
+                favorites.remove(name)
+            else:
+                favorites.add(name)
+            self.settings.set("edge_tts.favorites", sorted(favorites))
+            refresh()
+
+        def choose():
+            name = selected()
+            index = self.voice.findData(name) if name else -1
+            if index >= 0:
+                self.voice.setCurrentIndex(index)
+                dialog.accept()
+
+        def reset_filters():
+            search.clear()
+            gender.setCurrentIndex(0)
+            country.setCurrentIndex(0)
+            favorites_only.setChecked(False)
+            refresh()
+
+        search.textChanged.connect(refresh)
+        gender.currentIndexChanged.connect(refresh)
+        country.currentIndexChanged.connect(refresh)
+        favorites_only.toggled.connect(refresh)
+        reset.clicked.connect(reset_filters)
+        table.itemSelectionChanged.connect(update_actions)
+        table.cellDoubleClicked.connect(lambda *_: choose())
+        preview.clicked.connect(lambda: self.preview_voice(selected()))
+        stop.clicked.connect(self._stop_preview)
+        star.clicked.connect(toggle_favorite)
+        select.clicked.connect(choose)
+        close.clicked.connect(dialog.reject)
+        refresh()
+        dialog.exec()
+        self._stop_preview()
+
+    def _refresh_history(self):
+        self.history_list.clear()
+        root = self._project_root()
+        if not root:
+            return
+        folder = root / "Narration" / "Sections"
+        if not folder.is_dir():
+            return
+        for path in sorted(folder.glob("section_*.mp3")):
+            if path.is_file() and not path.is_symlink():
+                item = QListWidgetItem(path.name)
+                item.setData(Qt.ItemDataRole.UserRole, str(path))
+                self.history_list.addItem(item)
+
+    def _play_history(self, item):
+        if not item:
+            return
+        path = Path(item.data(Qt.ItemDataRole.UserRole))
+        root = self._project_root()
+        if root and path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(root):
+            self._stop_preview()
+            self._play_preview(str(path))
 
     def import_script(self):
         path, _ = QFileDialog.getOpenFileName(self, "Import narration script", "", "Text files (*.txt);;All files (*)")
@@ -377,16 +636,19 @@ class EdgeTTSWorkspace(QWidget):
             except Exception as exc:
                 QMessageBox.warning(self, "Import script", str(exc))
 
-    def preview_voice(self):
-        voice = self.voice.currentData()
+    def preview_voice(self, voice=None):
+        voice = voice or self.voice.currentData()
         if not voice or (self._preview_thread is not None and self._preview_thread.isRunning()):
             return
+        self._preview_suppressed = False
+        self.player.stop()
+        self.player.setSource(QUrl())
         destination = Path(tempfile.gettempdir()) / "HyperFame" / "edge-tts-preview.mp3"
         thread = QThread(self)
         worker = _PreviewWorker(voice, destination)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
-        worker.ready.connect(self._play_preview)
+        worker.ready.connect(self._play_voice_preview)
         worker.failed.connect(self._worker_error)
         worker.ready.connect(thread.quit)
         worker.failed.connect(thread.quit)
@@ -400,7 +662,15 @@ class EdgeTTSWorkspace(QWidget):
     def _clear_preview_thread(self, thread):
         if self._preview_thread is thread:
             self._preview_thread = self._preview_worker = None
-        self.preview_button.setEnabled(True)
+        self._refresh_controls()
+
+    def _play_voice_preview(self, path):
+        if not self._preview_suppressed:
+            self._play_preview(path)
+
+    def _stop_preview(self):
+        self._preview_suppressed = True
+        self.player.stop()
 
     def _play_preview(self, path):
         self.player.setSource(QUrl.fromLocalFile(path))
@@ -549,6 +819,7 @@ class EdgeTTSWorkspace(QWidget):
                 f"Manifest: {result.get('sections_manifest_file', '')}"
             )
             QMessageBox.information(self, "Edge TTS complete", "Sectioned narration was generated successfully.")
+        self._refresh_history()
         self._refresh_controls()
 
     def _operation_failed(self, error):

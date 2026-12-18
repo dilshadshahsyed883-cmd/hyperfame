@@ -100,3 +100,57 @@ def test_all_preprocess_tabs_construct_without_fallback(tmp_path, monkeypatch):
         assert not workspace.has_active_jobs()
     finally:
         workspace.close()
+
+
+def test_edge_tts_split_and_voice_picker(tmp_path, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QLineEdit, QSplitter, QTableWidget
+    from hyperfame.core.project_context import ProjectContext
+    from hyperfame.ui.edge_tts_workspace import EdgeTTSWorkspace
+
+    app = QApplication.instance() or QApplication([])
+    settings = SettingsStore(tmp_path / "edge-settings.json")
+    context = ProjectContext(settings)
+    monkeypatch.setattr(EdgeTTSWorkspace, "load_voices", lambda self: None)
+    workspace = EdgeTTSWorkspace(settings, context)
+    try:
+        workspace.resize(1250, 760)
+        workspace.show()
+        app.processEvents()
+        split = workspace.findChild(QSplitter)
+        assert split.count() == 2
+        assert split.sizes()[0] > split.sizes()[1]
+        sidebar = workspace.findChild(QTabWidget)
+        assert [sidebar.tabText(i) for i in range(sidebar.count())] == ["Settings", "History"]
+        assert all(control.isHidden() for control in (
+            workspace.rate, workspace.pitch, workspace.volume, workspace.gap, workspace.parallel))
+        workspace._voices_loaded([
+            {"ShortName": "en-US-AndrewNeural", "Locale": "en-US", "Gender": "Male"},
+            {"ShortName": "en-GB-SoniaNeural", "Locale": "en-GB", "Gender": "Female"},
+        ])
+        errors = []
+
+        def inspect_dialog():
+            dialog = app.activeModalWidget()
+            try:
+                assert dialog is not None
+                table = dialog.findChild(QTableWidget)
+                assert table.rowCount() == 2
+                dialog.findChild(QLineEdit).setText("sonia")
+                assert table.rowCount() == 1
+                next(b for b in dialog.findChildren(QPushButton) if b.text() == "Toggle favorite").click()
+                assert settings.get("edge_tts.favorites", []) == ["en-GB-SoniaNeural"]
+                next(b for b in dialog.findChildren(QPushButton) if b.text() == "Select voice").click()
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                if dialog is not None:
+                    dialog.reject()
+
+        QTimer.singleShot(0, inspect_dialog)
+        workspace._choose_voice()
+        assert not errors, errors
+        assert workspace.voice.currentData() == "en-GB-SoniaNeural"
+        assert workspace.select_voice_button.text().startswith("Sonia")
+    finally:
+        workspace.close()
