@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import threading
 from PySide6.QtCore import QThread, Signal
-from PySide6.QtWidgets import (QComboBox,QFileDialog,QFormLayout,QFrame,QHBoxLayout,
+from PySide6.QtWidgets import (QCheckBox,QComboBox,QFileDialog,QFormLayout,QFrame,QHBoxLayout,
  QLabel,QLineEdit,QMessageBox,QProgressBar,QPushButton,QSpinBox,QTextEdit,QVBoxLayout,QWidget)
 from hyperfame.modules.supporting_clips_extractor import (
  build_local_manual_scan, extract_supporting_clips, load_scan_result, parse_timestamp
