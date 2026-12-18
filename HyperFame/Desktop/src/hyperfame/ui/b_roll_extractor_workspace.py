@@ -6,6 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, QTimer, Signal
 from hyperfame.ui.preprocess_preview import review_video
+from hyperfame.ui.clip_reviewer_workspace import ClipReviewerWorkspace
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QMessageBox, QProgressBar, QPushButton, QSpinBox,
@@ -127,6 +128,9 @@ class BRollExtractorWorkspace(QWidget):
         form.addRow("", self.batch_label)
         self.sources.addTab(online, "YouTube batch")
 
+        self.reviewer = ClipReviewerWorkspace(project_context, self)
+        self.sources.addTab(self.reviewer, "Local video")
+
         local = QWidget()
         form = QFormLayout(local)
         self.folder_label = QLabel("No source folder selected")
@@ -172,9 +176,9 @@ class BRollExtractorWorkspace(QWidget):
         row.addWidget(self.keep)
         row.addWidget(self.recycle)
         form.addRow("", row)
-        self.sources.addTab(local, "Local video")
+        self.sources.addTab(local, "Manual ranges")
 
-        panel = QFrame()
+        panel = self.extraction_panel = QFrame()
         panel.setObjectName("Panel")
         form = QFormLayout(panel)
         self.output_label = QLabel()
@@ -224,6 +228,7 @@ class BRollExtractorWorkspace(QWidget):
         self.log.setReadOnly(True)
         self.log.setMinimumHeight(100)
         root.addWidget(self.log, 1)
+        self.reviewer.exportActiveChanged.connect(self._review_export_changed)
         self.sources.currentChanged.connect(self._update_controls)
         self.project_context.projectChanged.connect(self._project_changed)
         self.project_context.projectUpdated.connect(self._project_changed)
@@ -242,8 +247,18 @@ class BRollExtractorWorkspace(QWidget):
         self.output_label.setText(str(self.output_dir) if self.output_dir else "Open a project first")
         self._update_controls()
 
+    def _review_export_changed(self, active):
+        for index in (0, 2):
+            self.sources.setTabEnabled(index, not active)
+        self.progress.setRange(0, 0 if active else 100)
+
     def _update_controls(self, *_args):
         busy = self.worker is not None
+        reviewing = self.sources.currentWidget() is self.reviewer
+        self.extraction_panel.setVisible(not reviewing)
+        self.progress.setVisible(not reviewing)
+        self.status.setVisible(not reviewing)
+        self.log.setVisible(not reviewing)
         self.extract.setEnabled(not busy and bool(self.output_dir))
         self.extract.setText("Start Queue" if self.sources.currentIndex() == 0 else "Extract selected segment")
         self.sources.setEnabled(not busy)
@@ -353,7 +368,7 @@ class BRollExtractorWorkspace(QWidget):
         return Path(item.text()) if item else None
 
     def _extract(self):
-        if self.worker or not self.output_dir:
+        if self.worker or self.reviewer.segment_worker or self.sources.currentWidget() is self.reviewer or not self.output_dir:
             return
         try:
             if self.sources.currentIndex() == 0:
@@ -446,4 +461,5 @@ class BRollExtractorWorkspace(QWidget):
                 self._scan()
             except Exception as exc:
                 self.status.setText(str(exc))
+
 

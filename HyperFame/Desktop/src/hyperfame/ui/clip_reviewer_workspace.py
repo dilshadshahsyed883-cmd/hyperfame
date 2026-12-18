@@ -1,0 +1,698 @@
+"""Embedded Clip Reviewer adapted from the supplied Folder/Segment Review app.
+
+Uses the native B-roll backend and project output rather than a standalone window.
+"""
+from pathlib import Path
+import threading
+
+from PySide6.QtCore import QSettings, QThread, QTimer, QUrl, Qt, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimediaWidgets import QVideoWidget
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QLineEdit,
+    QFileDialog, QSlider, QMessageBox, QTabWidget, QSpinBox, QProgressBar,
+)
+from hyperfame.modules.b_roll_extractor.engine import (
+    FolderQueue, SegmentCursor, SEGMENT_EXTENSIONS, keep_file, recycle_file,
+    sanitize_keyword, extract_segment, find_ffmpeg,
+)
+
+VIDEO_FILTER = 'Video files (*.mp4 *.mkv *.mov *.webm *.avi *.m4v *.mpg *.mpeg *.ts *.mts *.m2ts *.flv)'
+
+
+class _SegmentWorker(QThread):
+    saved = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, source, output, keyword, start, duration, ffmpeg, parent):
+        super().__init__(parent)
+        self.args = (source, output, keyword, start, duration, ffmpeg)
+        self.cancel_event = threading.Event()
+
+    def cancel(self):
+        self.cancel_event.set()
+
+    def run(self):
+        try:
+            result = extract_segment(*self.args, cancel_event=self.cancel_event)
+            self.saved.emit(str(result))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class ClipReviewerWorkspace(QWidget):
+    exportActiveChanged = Signal(bool)
+
+    def __init__(self, project_context, parent=None):
+        super().__init__(parent)
+        self.project_context = project_context
+        self.settings = QSettings('HyperFame', 'ClipReviewer')
+
+        # Existing folder-review mode state.
+        self.queue = None
+        self.current = None
+        self.busy = False
+        self.operation = None
+        self.signature = None
+
+        # New segment-review mode state.
+        self.segment_source = None
+        self.segment_total_ms = 0
+        self.segment_start_ms = 0
+        self.segment_end_ms = 0
+        self.segment_ready = False
+        self.segment_window_playing = False
+        self.segment_worker = None
+        self.segment_export_next_start = 0
+        self.segment_export_result = None
+        self.segment_export_error_message = None
+        self.cursor = None
+
+        self.tabs = QTabWidget()
+        self.folder_page = self._build_folder_page()
+        self.segment_page = self._build_segment_page()
+        self.tabs.addTab(self.folder_page, 'Folder Review')
+        self.tabs.addTab(self.segment_page, 'Segment Review')
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.tabs)
+        self.tabs.currentChanged.connect(self._tab_changed)
+        project_context.projectChanged.connect(self._project_changed)
+        project_context.projectUpdated.connect(self._project_changed)
+        self._project_changed()
+
+        for key, callback in [('K', lambda: self.decide('keep')), ('D', lambda: self.decide('delete')),
+                              ('R', self.restart), ('Space', self.toggle_pause)]:
+            shortcut = QShortcut(QKeySequence(key), self.folder_page)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(lambda cb=callback: self.shortcut(cb))
+
+        self.poll = QTimer(self)
+        self.poll.setInterval(1000)
+        self.poll.timeout.connect(self.scan)
+        self.poll.start()
+        self.action_timer = QTimer(self)
+        self.action_timer.setInterval(300)
+        self.action_timer.timeout.connect(self.finish_decision)
+        self.enable_actions(False)
+        self.update_ffmpeg_status()
+
+    def _project_changed(self, *_args):
+        root = self.project_context.root
+        self.segment_output_edit.setText(str(Path(root).resolve()) if root else '')
+        self._set_segment_controls(self.segment_ready)
+
+    def _tab_changed(self, _index):
+        self.player.pause()
+        self.segment_player.pause()
+        self.segment_window_playing = False
+        if self.tabs.currentWidget() == self.folder_page:
+            self.scan()
+
+    def hideEvent(self, event):
+        self.player.pause()
+        self.segment_player.pause()
+        self.segment_window_playing = False
+        super().hideEvent(event)
+
+    # ------------------------------------------------------------------
+    # Existing folder-review mode (kept functionally unchanged).
+    # ------------------------------------------------------------------
+    def _build_folder_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        row = QHBoxLayout()
+        self.folder_edit = QLineEdit(str(self.settings.value('folder', '')))
+        self.folder_edit.setPlaceholderText('Select your clips folder')
+        self.browse = QPushButton('Browse...')
+        self.start = QPushButton('Start / Open folder')
+        self.browse.clicked.connect(self.choose_folder)
+        self.start.clicked.connect(lambda: self.open_folder(self.folder_edit.text()))
+        self.folder_edit.returnPressed.connect(lambda: self.open_folder(self.folder_edit.text()))
+        row.addWidget(self.folder_edit, 1)
+        row.addWidget(self.browse)
+        row.addWidget(self.start)
+        layout.addLayout(row)
+        self.title = QLabel('Choose a folder to begin')
+        self.title.setStyleSheet('font-size:18px; font-weight:bold')
+        layout.addWidget(self.title)
+        self.video = QVideoWidget()
+        self.video.setMinimumHeight(180)
+        layout.addWidget(self.video, 1)
+        self.seek = QSlider(Qt.Orientation.Horizontal)
+        self.seek.sliderMoved.connect(self._folder_seek)
+        layout.addWidget(self.seek)
+        controls = QHBoxLayout()
+        self.keep = QPushButton('KEEP  [K]')
+        self.delete = QPushButton('Recycle  [D]')
+        self.replay = QPushButton('Replay  [R]')
+        self.pause = QPushButton('Pause / Play  [Space]')
+        self.keep.setObjectName('PrimaryButton')
+        
+        for button in (self.keep, self.delete, self.replay, self.pause):
+            button.setMinimumHeight(46)
+            controls.addWidget(button)
+        self.keep.clicked.connect(lambda: self.decide('keep'))
+        self.delete.clicked.connect(lambda: self.decide('delete'))
+        self.replay.clicked.connect(self.restart)
+        self.pause.clicked.connect(self.toggle_pause)
+        layout.addLayout(controls)
+        self.status = QLabel('Keep moves to Kept. Recycle sends to Recycle Bin. Only this folder is reviewed.')
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+
+        self.player = QMediaPlayer(self)
+        self.audio = QAudioOutput(self)
+        self.audio.setVolume(0.8)
+        self.player.setAudioOutput(self.audio)
+        self.player.setLoops(QMediaPlayer.Loops.Infinite)
+        self.player.setVideoOutput(self.video)
+        self.player.errorOccurred.connect(self.playback_error)
+        self.player.durationChanged.connect(lambda value: self.seek.setRange(0, value))
+        self.player.positionChanged.connect(self.position_changed)
+        return page
+
+    def _folder_seek(self, position):
+        self.player.setPosition(position)
+
+    def shortcut(self, callback):
+        if self.isVisible() and self.tabs.currentWidget() == self.folder_page and not self.folder_edit.hasFocus():
+            callback()
+
+    def enable_actions(self, enabled):
+        for button in (self.keep, self.delete, self.replay, self.pause):
+            button.setEnabled(enabled)
+        self.seek.setEnabled(enabled)
+
+    def choose_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, 'Select input clips folder', self.folder_edit.text())
+        if folder:
+            self.open_folder(folder)
+
+    def open_folder(self, folder):
+        if self.busy:
+            return
+        path = Path(folder.strip()).expanduser()
+        if not folder.strip() or not path.is_dir():
+            QMessageBox.warning(self, 'Folder unavailable', 'Please select an existing folder.')
+            return
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self.current = None
+        self.queue = FolderQueue(path.resolve())
+        self.folder_edit.setText(str(self.queue.folder))
+        self.settings.setValue('folder', str(self.queue.folder))
+        self.enable_actions(False)
+        self.title.setText('Waiting for completed clips...')
+        self.scan()
+
+    def scan(self):
+        if not self.queue or self.busy or not self.isVisible() or self.tabs.currentWidget() != self.folder_page:
+            return
+        try:
+            files = self.queue.scan()
+        except OSError as exc:
+            self.status.setText(f'Cannot read folder: {exc}. Waiting for it to return.')
+            return
+        if self.current:
+            if self.current not in files:
+                self.player.stop()
+                self.player.setSource(QUrl())
+                self.current = None
+                self.enable_actions(False)
+            else:
+                return
+        if not files:
+            self.title.setText('Waiting for new completed clips...')
+            self.status.setText('Watching this folder every second. Incomplete files and subfolders are skipped.')
+            return
+        self.current = files[0]
+        try:
+            stat = self.current.stat()
+        except OSError:
+            self.current = None
+            return
+        self.signature = (stat.st_size, stat.st_mtime_ns)
+        self.title.setText(self.current.name)
+        self.status.setText(f'{len(files)} ready | Keep -> Kept folder | Recycle -> Recycle Bin')
+        self.enable_actions(True)
+        self.player.setSource(QUrl.fromLocalFile(str(self.current)))
+        self.player.play()
+
+    def decide(self, action):
+        if self.busy or not self.current:
+            return
+        self.busy = True
+        self.operation = action
+        self.attempts = 0
+        self.enable_actions(False)
+        self.start.setEnabled(False)
+        self.browse.setEnabled(False)
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self.action_timer.start()
+
+    def finish_decision(self):
+        self.attempts += 1
+        try:
+            if self.current.is_symlink():
+                raise ValueError("The selected clip is no longer a regular file.")
+            stat = self.current.stat()
+            if (stat.st_size, stat.st_mtime_ns) != self.signature:
+                raise ValueError('This clip changed while you were reviewing it. Review the new version first.')
+            if self.operation == 'keep':
+                keep_file(self.current)
+            else:
+                recycle_file(self.current)
+        except (PermissionError, OSError) as exc:
+            if self.attempts < 12:
+                self.status.setText('Waiting for the player or converter to release the file...')
+                return
+            self.decision_failed(str(exc))
+            return
+        except Exception as exc:
+            self.decision_failed(str(exc))
+            return
+        self.action_timer.stop()
+        self.current = None
+        self.busy = False
+        self.start.setEnabled(True)
+        self.browse.setEnabled(True)
+        self.scan()
+
+    def decision_failed(self, message):
+        self.action_timer.stop()
+        self.busy = False
+        self.current = None
+        self.start.setEnabled(True)
+        self.browse.setEnabled(True)
+        QMessageBox.warning(self, 'Clip was not moved or deleted', message)
+        self.scan()
+
+    def restart(self):
+        if self.current and not self.busy:
+            self.player.setPosition(0)
+            self.player.play()
+
+    def toggle_pause(self):
+        if self.current and not self.busy:
+            if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+                self.player.pause()
+            else:
+                self.player.play()
+
+    def position_changed(self, position):
+        if not self.seek.isSliderDown():
+            self.seek.setValue(position)
+
+    def playback_error(self, error, message):
+        if self.current and not self.busy:
+            self.status.setText(f'Playback error: {message}. Keep/Recycle still available.')
+
+    # ------------------------------------------------------------------
+    # New segment-review mode.
+    # ------------------------------------------------------------------
+    def _build_segment_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        input_row = QHBoxLayout()
+        self.segment_input_edit = QLineEdit(str(self.settings.value('segment_input', '')))
+        self.segment_input_edit.setPlaceholderText('Select one video from any location')
+        self.segment_browse_video = QPushButton('Browse Video...')
+        self.segment_load = QPushButton('Load / Play')
+        self.segment_browse_video.clicked.connect(self.choose_segment_video)
+        self.segment_load.clicked.connect(lambda: self.open_segment_video(self.segment_input_edit.text()))
+        self.segment_input_edit.returnPressed.connect(lambda: self.open_segment_video(self.segment_input_edit.text()))
+        input_row.addWidget(QLabel('Input video:'))
+        input_row.addWidget(self.segment_input_edit, 1)
+        input_row.addWidget(self.segment_browse_video)
+        input_row.addWidget(self.segment_load)
+        layout.addLayout(input_row)
+
+        output_row = QHBoxLayout()
+        self.segment_output_edit = QLineEdit()
+        self.segment_output_edit.setReadOnly(True)
+        self.segment_output_edit.setPlaceholderText('Open a project first')
+        output_row.addWidget(QLabel('Project output:'))
+        output_row.addWidget(self.segment_output_edit, 1)
+        layout.addLayout(output_row)
+
+        options_row = QHBoxLayout()
+        self.keyword_edit = QLineEdit(str(self.settings.value('segment_keyword', 'Keyword')))
+        self.keyword_edit.setPlaceholderText('Keyword')
+        self.segment_duration = QSpinBox()
+        self.segment_duration.setRange(2, 4)
+        self.segment_duration.setValue(int(self.settings.value('segment_duration', 3)))
+        self.segment_duration.setSuffix(' sec')
+        self.segment_duration.valueChanged.connect(self.segment_duration_changed)
+        options_row.addWidget(QLabel('Clip name:'))
+        options_row.addWidget(self.keyword_edit, 1)
+        options_row.addWidget(QLabel('Segment duration:'))
+        options_row.addWidget(self.segment_duration)
+        layout.addLayout(options_row)
+
+        ffmpeg_row = QHBoxLayout()
+        self.ffmpeg_edit = QLineEdit(str(self.settings.value('ffmpeg_path', '')))
+        self.ffmpeg_edit.setPlaceholderText('Auto-detect FFmpeg from PATH, or browse to ffmpeg.exe')
+        self.ffmpeg_browse = QPushButton('Locate FFmpeg...')
+        self.ffmpeg_status = QLabel('Checking FFmpeg...')
+        self.ffmpeg_browse.clicked.connect(self.choose_ffmpeg)
+        self.ffmpeg_edit.editingFinished.connect(self.update_ffmpeg_status)
+        ffmpeg_row.addWidget(QLabel('FFmpeg:'))
+        ffmpeg_row.addWidget(self.ffmpeg_edit, 1)
+        ffmpeg_row.addWidget(self.ffmpeg_browse)
+        ffmpeg_row.addWidget(self.ffmpeg_status)
+        layout.addLayout(ffmpeg_row)
+
+        self.segment_video = QVideoWidget()
+        self.segment_video.setMinimumHeight(180)
+        layout.addWidget(self.segment_video, 1)
+        self.segment_seek = QSlider(Qt.Orientation.Horizontal)
+        self.segment_seek.setRange(0, 0)
+        self.segment_seek.sliderPressed.connect(self.segment_seek_pressed)
+        self.segment_seek.sliderReleased.connect(self.segment_seek_released)
+        layout.addWidget(self.segment_seek)
+
+        self.segment_time_label = QLabel('00:00.000 – 00:03.000')
+        self.segment_time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.segment_time_label)
+
+        controls = QHBoxLayout()
+        self.segment_keep = QPushButton('KEEP')
+        self.segment_keep.setObjectName('PrimaryButton')
+        self.segment_skip = QPushButton('SKIP')
+        self.segment_skip_2 = QPushButton('SKIP 2×')
+        self.segment_skip_3 = QPushButton('SKIP 3×')
+        self.segment_skip_5 = QPushButton('SKIP 5×')
+        self.segment_skip_10 = QPushButton('SKIP 10×')
+        self.segment_replay = QPushButton('Replay Segment')
+        self.segment_pause = QPushButton('Pause / Play')
+        for button in (self.segment_keep, self.segment_skip, self.segment_skip_2,
+                       self.segment_skip_3, self.segment_skip_5, self.segment_skip_10,
+                       self.segment_replay, self.segment_pause):
+            button.setMinimumHeight(44)
+            controls.addWidget(button)
+        self.segment_keep.clicked.connect(self.keep_segment)
+        self.segment_skip.clicked.connect(lambda: self.skip_segment(1))
+        self.segment_skip_2.clicked.connect(lambda: self.skip_segment(2))
+        self.segment_skip_3.clicked.connect(lambda: self.skip_segment(3))
+        self.segment_skip_5.clicked.connect(lambda: self.skip_segment(5))
+        self.segment_skip_10.clicked.connect(lambda: self.skip_segment(10))
+        self.segment_replay.clicked.connect(lambda: self.start_segment(self.segment_start_ms))
+        self.segment_pause.clicked.connect(self.toggle_segment_pause)
+        layout.addLayout(controls)
+
+        self.segment_progress = QProgressBar()
+        self.segment_progress.setRange(0, 0)
+        self.segment_progress.hide()
+        layout.addWidget(self.segment_progress)
+        self.segment_cancel = QPushButton('Cancel export')
+        self.segment_cancel.hide()
+        self.segment_cancel.clicked.connect(self.cancel_export)
+        layout.addWidget(self.segment_cancel)
+        self.segment_status = QLabel('Select a video. The current segment pauses at its end.')
+        self.segment_status.setWordWrap(True)
+        layout.addWidget(self.segment_status)
+
+        self.segment_player = QMediaPlayer(self)
+        self.segment_audio = QAudioOutput(self)
+        self.segment_audio.setVolume(0.8)
+        self.segment_player.setAudioOutput(self.segment_audio)
+        self.segment_player.setVideoOutput(self.segment_video)
+        self.segment_player.positionChanged.connect(self.segment_position_changed)
+        self.segment_player.durationChanged.connect(self.segment_duration_received)
+        self.segment_player.mediaStatusChanged.connect(self.segment_media_status_changed)
+        self.segment_player.errorOccurred.connect(self.segment_playback_error)
+        self._set_segment_controls(False)
+        return page
+
+    def choose_segment_video(self):
+        selected, _ = QFileDialog.getOpenFileName(
+            self, 'Select one video', self.segment_input_edit.text(), VIDEO_FILTER
+        )
+        if selected:
+            self.segment_input_edit.setText(selected)
+            self.open_segment_video(selected)
+
+    def choose_ffmpeg(self):
+        selected, _ = QFileDialog.getOpenFileName(
+            self, 'Locate FFmpeg executable', self.ffmpeg_edit.text(),
+            'FFmpeg executable (ffmpeg.exe ffmpeg);;All files (*)'
+        )
+        if selected:
+            self.ffmpeg_edit.setText(selected)
+            self.settings.setValue('ffmpeg_path', selected)
+            self.update_ffmpeg_status()
+
+    def update_ffmpeg_status(self):
+        configured = self.ffmpeg_edit.text().strip()
+        executable = find_ffmpeg(configured)
+        if executable:
+            self.ffmpeg_status.setText('Ready')
+            self.ffmpeg_status.setStyleSheet('color:#287b4c;font-weight:bold')
+            if not configured:
+                self.ffmpeg_edit.setPlaceholderText(f'Auto-detected: {executable}')
+        else:
+            self.ffmpeg_status.setText('Not found')
+            self.ffmpeg_status.setStyleSheet('color:#b43d43;font-weight:bold')
+        if configured:
+            self.settings.setValue('ffmpeg_path', configured)
+        return executable
+
+    def open_segment_video(self, filename):
+        if self._segment_export_running():
+            return
+        path = Path(str(filename).strip()).expanduser()
+        if not str(filename).strip() or not path.is_file():
+            QMessageBox.warning(self, 'Video unavailable', 'Please select an existing video file.')
+            return
+        if path.is_symlink() or path.suffix.lower() not in SEGMENT_EXTENSIONS:
+            QMessageBox.warning(self, 'Unsupported video', 'Please select a supported video file.')
+            return
+        self.segment_player.stop()
+        self.segment_player.setSource(QUrl())
+        self.segment_source = path.resolve()
+        self.cursor = None
+        self.segment_total_ms = 0
+        self.segment_start_ms = 0
+        self.segment_end_ms = 0
+        self.segment_ready = False
+        self.segment_window_playing = False
+        self.segment_input_edit.setText(str(self.segment_source))
+        self.settings.setValue('segment_input', str(self.segment_source))
+        self.settings.setValue('segment_keyword', self.keyword_edit.text())
+        self.settings.setValue('segment_duration', self.segment_duration.value())
+        self.segment_seek.setValue(0)
+        self.segment_seek.setRange(0, 0)
+        self.segment_time_label.setText('Loading video...')
+        self.segment_status.setText(f'Loading: {self.segment_source.name}')
+        self._set_segment_controls(False)
+        self.segment_player.setSource(QUrl.fromLocalFile(str(self.segment_source)))
+
+    def segment_media_status_changed(self, status):
+        if status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
+            duration = self.segment_player.duration()
+            if duration > 0:
+                self.segment_duration_received(duration)
+                if not self.segment_ready:
+                    self.segment_ready = True
+                    self.start_segment(0)
+
+    def segment_duration_received(self, duration):
+        if duration <= 0:
+            return
+        self.segment_total_ms = duration
+        self.segment_seek.setRange(0, duration)
+        if self.segment_source and not self.segment_ready:
+            status = self.segment_player.mediaStatus()
+            if status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
+                self.segment_ready = True
+                self.start_segment(0)
+
+    def _set_segment_controls(self, enabled):
+        busy = self._segment_export_running()
+        available = bool(enabled and self.segment_source and self.segment_total_ms > 0
+                         and self.segment_start_ms < self.segment_total_ms and not busy)
+        for button in (self.segment_keep, self.segment_skip, self.segment_skip_2,
+                       self.segment_skip_3, self.segment_skip_5, self.segment_skip_10,
+                       self.segment_replay, self.segment_pause):
+            button.setEnabled(available)
+        self.segment_keep.setEnabled(available and bool(self.project_context.root))
+        self.segment_seek.setEnabled(bool(self.segment_source and self.segment_total_ms > 0 and not busy))
+        for widget in (self.segment_input_edit, self.segment_browse_video, self.segment_load,
+                       self.keyword_edit,
+                       self.segment_duration, self.ffmpeg_edit, self.ffmpeg_browse):
+            widget.setEnabled(not busy)
+
+    def _segment_export_running(self):
+        return self.segment_worker is not None
+
+    def start_segment(self, start_ms, autoplay=True):
+        if not self.segment_source or self.segment_total_ms <= 0 or self._segment_export_running():
+            return
+        if self.cursor is None or self.cursor.duration_ms != self.segment_total_ms or self.cursor.segment_ms != self.segment_duration.value() * 1000:
+            self.cursor = SegmentCursor(self.segment_total_ms, self.segment_duration.value() * 1000)
+        self.cursor.seek(int(start_ms))
+        self.segment_start_ms, self.segment_end_ms = self.cursor.replay()
+        self.segment_window_playing = bool(autoplay and self.isVisible() and self.tabs.currentWidget() == self.segment_page and not self.cursor.finished)
+        self.segment_time_label.setText(
+            f'{self._format_time(self.segment_start_ms)} – {self._format_time(self.segment_end_ms)}'
+        )
+        self.segment_player.setPosition(self.segment_start_ms)
+        if self.segment_window_playing:
+            self.segment_player.play()
+            self.segment_status.setText('Previewing current segment. It will pause at the segment end.')
+        else:
+            self.segment_player.pause()
+            self.segment_status.setText('Segment ready. Press Replay Segment or Play to preview it.')
+        self._set_segment_controls(self.segment_start_ms < self.segment_total_ms)
+
+    def segment_position_changed(self, position):
+        if not self.segment_seek.isSliderDown():
+            self.segment_seek.setValue(position)
+        if self.segment_window_playing and position >= self.segment_end_ms:
+            self.segment_window_playing = False
+            self.segment_player.pause()
+            if position != self.segment_end_ms:
+                self.segment_player.setPosition(self.segment_end_ms)
+            self.segment_status.setText('Segment preview complete. Choose KEEP or SKIP.')
+
+    def segment_seek_pressed(self):
+        self.segment_player.pause()
+        self.segment_window_playing = False
+
+    def segment_seek_released(self):
+        self.start_segment(self.segment_seek.value())
+
+    def segment_duration_changed(self, value):
+        self.settings.setValue('segment_duration', value)
+        if self.segment_source and self.segment_total_ms > 0 and not self._segment_export_running():
+            self.start_segment(self.segment_start_ms)
+
+    def skip_segment(self, multiplier=1):
+        if not self.segment_source or self._segment_export_running() or self.segment_total_ms <= 0:
+            return
+        if self.cursor is None:
+            return
+        next_start = self.cursor.skip(multiplier)
+        if next_start >= self.segment_total_ms:
+            self.start_segment(self.segment_total_ms, autoplay=False)
+            self.segment_status.setText('End of video reached. Move the seek bar to review another section.')
+            return
+        self.start_segment(next_start)
+
+    def keep_segment(self):
+        if not self.segment_source or self._segment_export_running() or not self.project_context.root:
+            return
+        output_dir = Path(self.project_context.root).resolve()
+        if not output_dir.is_dir():
+            self.segment_status.setText('Open an existing project first.')
+            return
+        ffmpeg = self.update_ffmpeg_status()
+        if not ffmpeg:
+            self.segment_status.setText('FFmpeg not found. Use Locate FFmpeg.')
+            return
+        duration_ms = self.segment_end_ms - self.segment_start_ms
+        if duration_ms <= 0:
+            return
+        keyword = sanitize_keyword(self.keyword_edit.text())
+        self.keyword_edit.setText(keyword)
+        self.settings.setValue('segment_keyword', keyword)
+        self.settings.setValue('segment_duration', self.segment_duration.value())
+        self.segment_player.pause()
+        self.segment_window_playing = False
+        self.segment_export_next_start = self.segment_end_ms
+        self.segment_export_result = self.segment_export_error_message = None
+        worker = _SegmentWorker(self.segment_source, output_dir, keyword, self.segment_start_ms,
+                                duration_ms, ffmpeg, self)
+        self.segment_worker = worker
+        worker.saved.connect(self._segment_saved)
+        worker.failed.connect(self._segment_failed)
+        worker.finished.connect(self._segment_finished)
+        self._set_segment_controls(False)
+        self.tabs.setTabEnabled(0, False)
+        self.exportActiveChanged.emit(True)
+        self.segment_progress.show()
+        self.segment_cancel.show()
+        self.segment_cancel.setEnabled(True)
+        self.segment_status.setText('Exporting segment with FFmpeg stream copy…')
+        worker.start()
+
+    def cancel_export(self):
+        if self.segment_worker:
+            self.segment_worker.cancel()
+            self.segment_cancel.setEnabled(False)
+            self.segment_status.setText('Cancelling export…')
+
+    def _segment_saved(self, result):
+        self.segment_export_result = result
+
+    def _segment_failed(self, error):
+        self.segment_export_error_message = error
+
+    def _segment_finished(self):
+        worker = self.segment_worker
+        self.segment_worker = None
+        if worker:
+            worker.deleteLater()
+        self.tabs.setTabEnabled(0, True)
+        self.exportActiveChanged.emit(False)
+        self.segment_progress.hide()
+        self.segment_cancel.hide()
+        if self.segment_export_result:
+            self.start_segment(self.segment_export_next_start)
+            self.segment_status.setText(f'Saved: {Path(self.segment_export_result).name}')
+        else:
+            self.segment_status.setText(self.segment_export_error_message or 'Export failed.')
+        self._set_segment_controls(self.segment_ready)
+
+    def toggle_segment_pause(self):
+        if not self.segment_source or self._segment_export_running() or self.segment_start_ms >= self.segment_total_ms:
+            return
+        if self.segment_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.segment_player.pause()
+            self.segment_window_playing = False
+            self.segment_status.setText('Paused. Press Play to continue the current segment.')
+        else:
+            position = self.segment_player.position()
+            if position >= self.segment_end_ms:
+                self.segment_player.setPosition(self.segment_start_ms)
+            self.segment_window_playing = True
+            self.segment_player.play()
+            self.segment_status.setText('Previewing current segment.')
+
+    def segment_playback_error(self, error, message):
+        if self.segment_source and not self._segment_export_running():
+            self.segment_window_playing = False
+            self.segment_status.setText(f'Playback error: {message}')
+
+    @staticmethod
+    def _format_time(milliseconds):
+        milliseconds = max(0, int(milliseconds))
+        seconds, millis = divmod(milliseconds, 1000)
+        minutes, seconds = divmod(seconds, 60)
+        hours, minutes = divmod(minutes, 60)
+        if hours:
+            return f'{hours:02d}:{minutes:02d}:{seconds:02d}.{millis:03d}'
+        return f'{minutes:02d}:{seconds:02d}.{millis:03d}'
+
+    def closeEvent(self, event):
+        if self.busy:
+            event.ignore()
+            self.status.setText('Finishing your selection; close again in a moment.')
+            return
+        if self._segment_export_running():
+            event.ignore()
+            self.segment_status.setText('A segment is exporting. Close again after the export finishes.')
+            return
+        self.poll.stop()
+        self.action_timer.stop()
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self.segment_player.stop()
+        self.segment_player.setSource(QUrl())
+        event.accept()
+

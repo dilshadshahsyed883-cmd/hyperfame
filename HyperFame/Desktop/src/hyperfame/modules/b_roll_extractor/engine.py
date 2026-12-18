@@ -162,6 +162,8 @@ def extract_segment(source, output_dir, keyword="B-roll", start_ms=0, duration_m
         raise ValueError("Select a supported regular video file.")
     if type(start_ms) is not int or type(duration_ms) is not int or start_ms < 0 or duration_ms <= 0:
         raise ValueError("Start must be non-negative and duration positive, in integer milliseconds.")
+    if cancel_event is not None and cancel_event.is_set():
+        raise InterruptedError("B-roll extraction cancelled.")
     ffmpeg = find_ffmpeg(ffmpeg_path)
     if not ffmpeg:
         raise FileNotFoundError("FFmpeg was not found. Install it or configure its executable path.")
@@ -179,15 +181,20 @@ def extract_segment(source, output_dir, keyword="B-roll", start_ms=0, duration_m
                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                                 encoding="utf-8", errors="replace", creationflags=flags)
         began = time.monotonic()
-        while proc.poll() is None:
+        while True:
             if cancel_event is not None and cancel_event.is_set():
                 proc.kill(); proc.wait()
                 raise InterruptedError("B-roll extraction cancelled.")
             if time.monotonic() - began > timeout_seconds:
                 proc.kill(); proc.wait()
                 raise TimeoutError("FFmpeg segment extraction timed out.")
-            time.sleep(0.1)
-        error = proc.stderr.read() if proc.stderr else ""
+            try:
+                # Drain stderr while waiting, so a noisy FFmpeg process cannot block on a full pipe.
+                _, error = proc.communicate(timeout=0.1)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        error = error or ""
         if proc.returncode:
             raise RuntimeError(error[-2000:].strip() or f"FFmpeg exited with code {proc.returncode}.")
         if not temp.is_file() or temp.stat().st_size == 0:
@@ -233,3 +240,4 @@ class SegmentCursor:
 
     def replay(self):
         return self.start_ms, self.end_ms
+
