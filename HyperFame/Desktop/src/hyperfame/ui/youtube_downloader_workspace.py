@@ -141,6 +141,8 @@ class YouTubeDownloaderWorkspace(QWidget):
         root.addWidget(self.log, 1)
 
         self.mode.currentIndexChanged.connect(self._sync_mode)
+        self.subtitles.toggled.connect(self._sync_subtitle_options)
+        self.auto_subtitles.toggled.connect(self._auto_subtitles_changed)
         self._sync_mode()
 
     def _sync_mode(self):
@@ -149,8 +151,16 @@ class YouTubeDownloaderWorkspace(QWidget):
         self.container.setEnabled(not audio)
         self.audio_format.setEnabled(audio)
         self.audio_quality.setEnabled(audio)
+        self.subtitles.setEnabled(True)
+        self.auto_subtitles.setEnabled(True)
         self.embed_subtitles.setEnabled(not audio and self.subtitles.isChecked())
-        self.subtitles.toggled.connect(self.embed_subtitles.setEnabled)
+
+    def _sync_subtitle_options(self, enabled):
+        self.embed_subtitles.setEnabled(enabled and self.mode.currentData() == "video")
+
+    def _auto_subtitles_changed(self, enabled):
+        if enabled and not self.subtitles.isChecked():
+            self.subtitles.setChecked(True)
 
     def _choose_output(self):
         folder = QFileDialog.getExistingDirectory(self, "Choose download folder", str(self.output_dir))
