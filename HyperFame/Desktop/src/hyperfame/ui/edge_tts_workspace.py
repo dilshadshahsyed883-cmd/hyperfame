@@ -483,9 +483,21 @@ class EdgeTTSWorkspace(QWidget):
 
     def _operation_finished(self, result):
         self.progress.setValue(100)
-        self.status.setText("Completed · sectioned narration is ready.")
-        self.output_label.setText(f"Audio: {result.get('audio_path', '')}\nManifest: {result.get('sections_manifest_file', '')}")
-        QMessageBox.information(self, "Edge TTS complete", "Sectioned narration was generated successfully.")
+        if result.get("transcript_file"):
+            summary = result.get("transcription_summary", {})
+            self.status.setText("Completed · section transcripts are ready.")
+            self.output_label.setText(
+                f"Combined transcript: {result.get('transcript_file', '')}\n"
+                f"Sections completed: {summary.get('completed', 0)}/{summary.get('total_sections', 0)}"
+            )
+            QMessageBox.information(self, "Groq transcription", "Section transcription / recovery finished.")
+        else:
+            self.status.setText("Completed · sectioned narration is ready.")
+            self.output_label.setText(
+                f"Audio: {result.get('audio_path', '')}\n"
+                f"Manifest: {result.get('sections_manifest_file', '')}"
+            )
+            QMessageBox.information(self, "Edge TTS complete", "Sectioned narration was generated successfully.")
         self._refresh_manifest_state()
         self._refresh_controls()
 
