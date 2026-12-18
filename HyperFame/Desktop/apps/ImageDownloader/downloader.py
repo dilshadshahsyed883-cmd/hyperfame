@@ -225,7 +225,7 @@ def download_image(image_url, dst_dir, file_name, timeout=20,
 
             with quality.lock:
                 quality.saved_paths.append(path)
-                quality.sources.append({"file": os.path.basename(path), "image_url": str(image_url), "source_url": getattr(image_url,"source_url",""), "license": "unverified"})
+                quality.sources.append({"file": os.path.basename(path), "image_url": str(image_url), "source_url": getattr(image_url,"source_url",""), "license": "unverified", "sha256": digest.hex()})
 
             log(f"## OK:  {os.path.basename(path)}  {image_url}")
             return True
