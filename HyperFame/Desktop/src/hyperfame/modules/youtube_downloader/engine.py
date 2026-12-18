@@ -184,7 +184,7 @@ def build_ydl_options(options: DownloadOptions, *, progress_hook=None, cancel_ev
         else:
             format_selector = (
                 f"bestvideo*[height<={height}]+bestaudio/"
-                f"best[height<={height}]/best"
+                f"best[height<={height}]"
             )
     result = {
         "format": format_selector,
@@ -305,7 +305,7 @@ class YouTubeDownloadJob:
                     progress(clean)
 
             opts = build_ydl_options(self.options, progress_hook=hook, cancel_event=self.cancel_event)
-            opts["postprocessor_hooks"] = [lambda event: self._progress(event)]
+            opts["postprocessor_hooks"] = [hook]
             with yt_dlp.YoutubeDL(opts) as ydl:
                 code = ydl.download([url])
             if self.cancel_event.is_set():
@@ -368,3 +368,4 @@ def download_youtube(url, options: DownloadOptions, *, progress=None):
     job = YouTubeDownloadJob(url=url, options=options)
     job.run(progress=progress)
     return job
+

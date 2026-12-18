@@ -4,6 +4,8 @@ import asyncio
 import json
 import os
 import re
+import hashlib
+from hyperfame.core.narration_publish import publish_narration
 import subprocess
 import tempfile
 from dataclasses import asdict, dataclass
@@ -148,7 +150,25 @@ def _assemble(project: Path, sections: list[dict], output: Path, cancel_event=No
     return timeline
 
 
-def generate_sectioned_narration(
+def generate_sectioned_narration(project_folder, script: str, voice: str, **options) -> dict:
+    project = Path(project_folder).expanduser().resolve()
+    if not project.is_dir():
+        raise NotADirectoryError(f"Project folder not found: {project}")
+    # Keep the last good audio and transcripts until every section and assembly succeed.
+    with tempfile.TemporaryDirectory(prefix=".narration-stage-", dir=project) as work:
+        staged = Path(work) / project.name
+        staged.mkdir()
+        result = _generate_staged_narration(staged, script, voice, **options)
+        cancel = options.get("cancel_event")
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError("Narration generation cancelled before publishing.")
+        publish_narration(project, staged)
+        for name in ("audio_path", "manifest_file", "sections_manifest_file"):
+            result[name] = str(project / Path(result[name]).relative_to(staged))
+        return result
+
+
+def _generate_staged_narration(
     project_folder, script: str, voice: str, *, rate: int = 0, pitch: int = 0, volume: int = 0,
     default_gap_ms: int = 1000, parallel_sections: int = 3, progress=None, cancel_event=None,
 ) -> dict:
@@ -339,9 +359,18 @@ def transcribe_sectioned_narration(
         if target.is_symlink() or not target.resolve(strict=False).is_relative_to(project):
             raise ValueError(f"Section {sid} transcript path is unsafe.")
         duration = float(section.get("duration_ms", 0)) / 1000 or None
-        if target.is_file():
+        audio_hash = None
+        if audio and audio.is_file():
+            try:
+                with audio.open("rb") as stream:
+                    audio_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+            except OSError:
+                pass
+        if target.is_file() and audio_hash:
             try:
                 cached = json.loads(target.read_text(encoding="utf-8"))
+                if (cached.get("audio_sha256"), cached.get("model"), cached.get("language")) != (audio_hash, model, language):
+                    raise ValueError("Transcript cache input changed.")
                 validate_timestamps(cached, duration)
                 section["transcript_file"] = target.relative_to(project).as_posix()
                 section["transcript"] = cached.get("text", "")
@@ -354,14 +383,14 @@ def transcribe_sectioned_narration(
             except Exception:
                 pass
         try:
-            if audio is None or not audio.is_file():
+            if audio is None or not audio.is_file() or audio_hash is None:
                 raise FileNotFoundError(f"Missing section audio file for {sid}.")
             result = transcribe_audio_file(audio, api_key, model, language)
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Groq section transcription cancelled after the current request.")
             segments, words = validate_timestamps(result, duration)
             transcript = {
-                "schema_version": 1, "section_id": sid,
+                "schema_version": 1, "section_id": sid, "audio_sha256": audio_hash,
                 "audio_file": str(audio_rel).replace("\\", "/"),
                 "time_unit": "seconds", "timestamp_origin": "section_audio_start",
                 "duration": result.get("duration") or duration, "text": result["text"],
@@ -442,3 +471,4 @@ def transcribe_sectioned_narration(
     return {"transcript_file": str(transcript_json), "transcript_text_file": str(transcript_txt),
             "transcript": combined, "duration_seconds": total_ms / 1000,
             "transcription_summary": summary}
+

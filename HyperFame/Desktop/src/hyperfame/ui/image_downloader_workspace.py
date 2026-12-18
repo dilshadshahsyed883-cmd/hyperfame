@@ -6,6 +6,8 @@ import re
 import sys
 import threading
 import time
+import json
+import uuid
 
 from PySide6.QtCore import QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
@@ -28,12 +30,13 @@ class _ImageDownloadWorker(QThread):
     finished_result = Signal(dict)
 
     def __init__(self, jobs, output, workers, image_type, color, face_only,
-                 auto_finish, mode=None, parent=None):
+                 auto_finish, mode=None, parent=None, quality_options=(450,800,"any"), crop=(50,0,100)):
         super().__init__(parent)
         self.jobs, self.output, self.workers = jobs, Path(output), workers
         self.image_type, self.color, self.face_only = image_type, color, face_only
         self.auto_finish, self.mode = auto_finish, mode
         self._cancel = threading.Event()
+        self.quality_options, self.crop = quality_options, crop
 
     def cancel(self):
         self._cancel.set()
@@ -53,7 +56,7 @@ class _ImageDownloadWorker(QThread):
                     if self._cancel.is_set():
                         break
                     try:
-                        result = finish_image(source, self.output, self.mode)
+                        result = finish_image(source, self.output, self.mode, self.crop)
                         if result:
                             exported += 1
                             self.log.emit(f"Exported: {result.name}")
@@ -65,7 +68,7 @@ class _ImageDownloadWorker(QThread):
             else:
                 import crawler
                 import downloader
-                quality = downloader.ImageQuality(self.output)
+                quality = downloader.ImageQuality(self.output, *self.quality_options)
                 for row, (keyword, count) in enumerate(self.jobs):
                     if self._cancel.is_set():
                         self.row_changed.emit(row, 0, "Cancelled")
@@ -104,7 +107,7 @@ class _ImageDownloadWorker(QThread):
                                 if self._cancel.is_set():
                                     break
                                 try:
-                                    target_file = finish_image(source, self.output)
+                                    target_file = finish_image(source, self.output, crop=self.crop)
                                     exported += 1
                                     self.log.emit(f"Exported: {target_file.name}")
                                 except Exception as exc:
@@ -117,6 +120,10 @@ class _ImageDownloadWorker(QThread):
                     state = ("Cancelled" if self._cancel.is_set() else
                              "Error" if error else "Complete" if done == count else "Partial")
                     self.row_changed.emit(row, done, state)
+                if quality.sources:
+                    report=self.output / f"image-sources-{uuid.uuid4().hex[:10]}.json"
+                    report.write_text(json.dumps(quality.sources,indent=2),encoding="utf-8")
+                    self.log.emit(f"Source report: {report.name} (licenses require verification)")
         except Exception as exc:
             failed += 1
             self.log.emit(f"Error: {exc}")
@@ -171,9 +178,23 @@ class ImageDownloaderWorkspace(QWidget):
         self.face_only = QCheckBox("Faces")
         self.auto_finish = QCheckBox("Auto-finish to Clips")
         filters = QHBoxLayout()
-        for widget in (self.image_type, self.color, self.face_only, self.auto_finish):
+        for widget in (self.image_type, self.color, self.face_only, self.auto_finish, self.min_short, self.min_long, self.aspect, self.crop_x,self.crop_y,self.crop_zoom):
             filters.addWidget(widget)
         form.addRow("Filters", filters)
+        self.min_short = QSpinBox(); self.min_short.setRange(450,4096); self.min_short.setValue(450)
+        self.min_long = QSpinBox(); self.min_long.setRange(800,8192); self.min_long.setValue(800)
+        self.aspect = QComboBox(); self.aspect.addItems(["any","landscape","portrait","16:9"])
+        quality_row=QHBoxLayout()
+        for label,control in (("Min short edge",self.min_short),("Min long edge",self.min_long),("Ratio",self.aspect)):
+            quality_row.addWidget(QLabel(label));quality_row.addWidget(control)
+        form.addRow("Image quality",quality_row)
+        self.crop_x=QSpinBox();self.crop_x.setRange(0,100);self.crop_x.setValue(50)
+        self.crop_y=QSpinBox();self.crop_y.setRange(0,100)
+        self.crop_zoom=QSpinBox();self.crop_zoom.setRange(100,300);self.crop_zoom.setValue(100)
+        crop_row=QHBoxLayout()
+        for label,control in (("X %",self.crop_x),("Y %",self.crop_y),("Zoom %",self.crop_zoom)):
+            crop_row.addWidget(QLabel(label));crop_row.addWidget(control)
+        form.addRow("Finish crop",crop_row)
         self.output_label = QLabel()
         self.output_label.setWordWrap(True)
         form.addRow("Project folder", self.output_label)
@@ -183,9 +204,11 @@ class ImageDownloaderWorkspace(QWidget):
         self.start_button.clicked.connect(self._start)
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.clicked.connect(self._cancel)
+        self.retry_button=QPushButton("Retry missing")
+        self.retry_button.clicked.connect(self._retry)
         self.open_button = QPushButton("Open folder")
         self.open_button.clicked.connect(self._open)
-        for widget in (self.start_button, self.cancel_button, self.open_button):
+        for widget in (self.start_button, self.cancel_button, self.open_button,self.retry_button):
             actions.addWidget(widget)
         actions.addStretch()
         form.addRow(actions)
@@ -228,16 +251,20 @@ class ImageDownloaderWorkspace(QWidget):
 
     def _project_changed(self, *_args):
         path = self.project_context.root
+        previous=self.output_dir
         self.output_dir = Path(path).expanduser().resolve() if path else None
+        if previous != self.output_dir:
+            self.queue.setRowCount(0)
         self.output_label.setText(str(self.output_dir) if self.output_dir else "Open a project")
         self._controls()
 
     def _controls(self):
         busy = self.worker is not None
+        self.retry_button.setEnabled(bool(self.output_dir) and not busy and self.queue.rowCount()>0)
         for widget in (self.start_button, self.open_button, *self.tool_buttons):
             widget.setEnabled(bool(self.output_dir) and not busy)
         for widget in (self.keywords, self.import_button, self.count, self.workers,
-                       self.image_type, self.color, self.face_only, self.auto_finish):
+                       self.image_type, self.color, self.face_only, self.auto_finish, self.min_short, self.min_long, self.aspect, self.crop_x,self.crop_y,self.crop_zoom):
             widget.setEnabled(not busy)
         self.cancel_button.setEnabled(busy and not self.worker._cancel.is_set())
 
@@ -248,6 +275,15 @@ class ImageDownloaderWorkspace(QWidget):
                 self.keywords.appendPlainText(Path(path).read_text(encoding="utf-8-sig"))
             except (OSError, UnicodeError) as exc:
                 QMessageBox.warning(self, "Import failed", str(exc))
+
+    def _retry(self):
+        rows=[]
+        for row in range(self.queue.rowCount()):
+            missing=int(self.queue.item(row,1).text())-int(self.queue.item(row,2).text())
+            if missing>0:rows.append(f"{self.queue.item(row,0).text()}, {missing}")
+        if rows:
+            self.keywords.setPlainText("\n".join(rows))
+            self._start()
 
     def _open(self):
         if self.output_dir and self.output_dir.is_dir():
@@ -280,7 +316,9 @@ class ImageDownloaderWorkspace(QWidget):
         self._result = None
         self.worker = _ImageDownloadWorker(jobs, self.output_dir, self.workers.value(),
             self.image_type.currentData(), self.color.currentData(), self.face_only.isChecked(),
-            self.auto_finish.isChecked(), mode, self)
+            self.auto_finish.isChecked(), mode, self,
+            (self.min_short.value(),self.min_long.value(),self.aspect.currentText()),
+            (self.crop_x.value(),self.crop_y.value(),self.crop_zoom.value()))
         self.worker.log.connect(self.log.appendPlainText)
         self.worker.row_changed.connect(self._row)
         self.worker.progress.connect(self.progress.setValue)
@@ -328,3 +366,4 @@ class ImageDownloaderWorkspace(QWidget):
             event.ignore()
             return
         super().closeEvent(event)
+

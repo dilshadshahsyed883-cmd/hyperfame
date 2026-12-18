@@ -33,7 +33,8 @@ class ProjectToolsTests(unittest.TestCase):
                 self.assertEqual(image.size, (500, 800))
             self.assertTrue(landscape.exists())
             self.assertTrue(portrait.exists())
-            self.assertNotEqual(converted, finish_image(landscape, root))
+            self.assertEqual(converted, finish_image(landscape, root))
+            self.assertEqual(len(list((root / "Clips").glob("scene*.jpg"))), 1)
             self.assertEqual(set(project_images(root)), {landscape, portrait})
 
     def test_convert_and_copy(self):
@@ -61,3 +62,4 @@ class ProjectToolsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

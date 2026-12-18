@@ -247,6 +247,7 @@ class MainWindow(QMainWindow):
             self.project_context.open(value)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Open Project", str(exc))
+            self._refresh_project_selector()
 
     def open_project(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Open HyperFame Project", str(self.storage_root))
@@ -324,8 +325,14 @@ class MainWindow(QMainWindow):
             self.showMaximized()
 
     def closeEvent(self, event) -> None:
+        preprocess = self._pages.get("Pre-Process")
+        if preprocess is not None and preprocess.has_active_jobs():
+            QMessageBox.information(self, "Pre-Process jobs", "Wait for or cancel active Pre-Process jobs before closing HyperFame.")
+            event.ignore()
+            return
         if self._studio_workspace is not None:
             if not self._studio_workspace.close():
                 event.ignore()
                 return
         event.accept()
+

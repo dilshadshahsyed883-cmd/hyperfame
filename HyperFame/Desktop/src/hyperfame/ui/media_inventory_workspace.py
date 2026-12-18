@@ -5,6 +5,8 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import copy
+import threading
 from collections import defaultdict
 from pathlib import Path
 
@@ -18,10 +20,12 @@ from hyperfame.core.media_library import scan_media_folder
 from hyperfame.ui.components import Panel, SectionHeading, muted
 
 
-def _sha256(path: str) -> str:
+def _sha256(path: str, cancel_event=None) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            if cancel_event and cancel_event.is_set():
+                raise InterruptedError("Media scan cancelled.")
             digest.update(chunk)
     return digest.hexdigest()
 
@@ -45,28 +49,50 @@ def _format_duration(value: float | None) -> str:
 class _InventoryWorker(QThread):
     completed = Signal(object)
     failed = Signal(str)
+    progress = Signal(str)
 
-    def __init__(self, folder: str, project_document: dict | None) -> None:
-        super().__init__()
+    def __init__(self, folder: str, project_document: dict | None, hash_cache, parent=None) -> None:
+        super().__init__(parent)
         self.folder = folder
-        self.project_document = project_document or {}
+        self.project_document = copy.deepcopy(project_document or {})
+        self.hash_cache = hash_cache
+        self.cancel_event = threading.Event()
+
+    def cancel(self):
+        self.cancel_event.set()
 
     def run(self) -> None:
         try:
             root = Path(self.folder).expanduser().resolve()
-            assets = scan_media_folder(root, probe_metadata=True)
-            document_text = json.dumps(self.project_document, ensure_ascii=False, default=str).casefold()
+            assets = scan_media_folder(root, probe_metadata=True, cancel_event=self.cancel_event,
+                                       progress=lambda n: self.progress.emit(f"Scanned {n} files…"))
+            def strings(value):
+                if isinstance(value, str):
+                    yield value.replace("\\", "/").casefold()
+                elif isinstance(value, dict):
+                    for child in value.values():
+                        yield from strings(child)
+                elif isinstance(value, (list, tuple)):
+                    for child in value:
+                        yield from strings(child)
+            references = set(strings(self.project_document))
             hashes: dict[str, list[int]] = defaultdict(list)
             rows = []
             for index, asset in enumerate(assets):
                 try:
-                    file_hash = _sha256(asset.path)
+                    stat = Path(asset.path).stat()
+                    key = (asset.path, stat.st_size, stat.st_mtime_ns)
+                    file_hash = self.hash_cache.get(key) or _sha256(asset.path, self.cancel_event)
+                    self.hash_cache[key] = file_hash
                     if file_hash:
                         hashes[file_hash].append(index)
+                except InterruptedError:
+                    raise
                 except OSError:
                     file_hash = ""
                 normalized_path = str(Path(asset.path).resolve()).replace("\\", "/").casefold()
-                referenced = normalized_path in document_text or asset.filename.casefold() in document_text
+                referenced = normalized_path in references or asset.relative_path.casefold() in references
+                self.progress.emit(f"Hashing {index + 1}/{len(assets)}…")
                 row = asset.to_dict()
                 row["status"] = "Referenced" if referenced else "Not referenced"
                 row["sha256"] = file_hash
@@ -81,6 +107,8 @@ class _InventoryWorker(QThread):
                 "rows": rows,
                 "total_bytes": sum(int(row["size_bytes"]) for row in rows),
             })
+        except InterruptedError:
+            self.failed.emit("Scan cancelled.")
         except Exception as exc:
             self.failed.emit(str(exc))
 
@@ -88,13 +116,15 @@ class _InventoryWorker(QThread):
 class MediaInventoryWorkspace(QWidget):
     """Scans the active project folder and presents a filterable media report."""
 
-    HEADERS = ["File", "Type", "Format", "Size", "Duration", "Resolution", "FPS", "Usage", "Duplicate"]
+    HEADERS = ["File", "Type", "Format", "Size", "Duration", "Resolution", "FPS", "Usage", "Duplicate", "Health"]
 
     def __init__(self, project_context, parent=None) -> None:
         super().__init__(parent)
         self.project_context = project_context
         self._report: dict | None = None
         self._worker: _InventoryWorker | None = None
+        self._hash_cache = {}
+        self._scan_document = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 14, 14, 14)
@@ -114,6 +144,10 @@ class MediaInventoryWorkspace(QWidget):
         self.scan_button.clicked.connect(self.scan)
         folder_row.addWidget(self.folder_input, 1)
         folder_row.addWidget(self.scan_button)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(lambda: self._worker.cancel() if self._worker else None)
+        folder_row.addWidget(self.cancel_button)
         panel.layout_box.addLayout(folder_row)
 
         metrics = QHBoxLayout()
@@ -131,6 +165,10 @@ class MediaInventoryWorkspace(QWidget):
         panel.layout_box.addLayout(metrics)
         root.addWidget(panel)
 
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Filter by filename, type, usage or health…")
+        self.search.textChanged.connect(self._filter)
+        root.addWidget(self.search)
         self.table = QTableWidget(0, len(self.HEADERS))
         self.table.setHorizontalHeaderLabels(self.HEADERS)
         self.table.setAlternatingRowColors(True)
@@ -152,6 +190,8 @@ class MediaInventoryWorkspace(QWidget):
     def _project_changed(self, *_args) -> None:
         root = self.project_context.root
         self.folder_input.setText(str(root) if root else "")
+        if self._worker and self._worker.isRunning():
+            self._worker.cancel()
         self._report = None
         self.table.setRowCount(0)
         self.summary.setText("Select or open a project, then scan its folder.")
@@ -168,17 +208,40 @@ class MediaInventoryWorkspace(QWidget):
             return
         self.scan_button.setEnabled(False)
         self.status.setText("Scanning media and calculating duplicate hashes…")
-        self._worker = _InventoryWorker(folder, self.project_context.document)
+        self._scan_document = copy.deepcopy(self.project_context.document)
+        self._worker = _InventoryWorker(folder, self._scan_document, self._hash_cache, self)
+        self.cancel_button.setEnabled(True)
+        self._worker.progress.connect(self.status.setText)
         self._worker.completed.connect(self._show_report)
         self._worker.failed.connect(self._scan_failed)
-        self._worker.finished.connect(lambda: self.scan_button.setEnabled(True))
+        self._worker.finished.connect(self._finished)
         self._worker.start()
+
+    def _finished(self):
+        self.scan_button.setEnabled(True)
+        self.cancel_button.setEnabled(False)
+        if self._worker:
+            self._worker.deleteLater()
+        self._worker = None
+
+    def _filter(self, value):
+        value = value.casefold()
+        for row in range(self.table.rowCount()):
+            self.table.setRowHidden(row, not any(value in self.table.item(row, col).text().casefold()
+                for col in range(self.table.columnCount()) if self.table.item(row, col)))
 
     def _scan_failed(self, message: str) -> None:
         self.status.setText("Scan failed")
-        QMessageBox.warning(self, "Media Inventory", message)
+        if message != "Scan cancelled.":
+            QMessageBox.warning(self, "Media Inventory", message)
+        else:
+            self.status.setText(message)
 
     def _show_report(self, report: dict) -> None:
+        if (not self.project_context.root or str(Path(self.project_context.root).resolve()) != report["folder"] or
+                self._scan_document != self.project_context.document):
+            self.status.setText("Project changed; scan again.")
+            return
         self._report = report
         rows = report["rows"]
         self.table.setSortingEnabled(False)
@@ -192,7 +255,7 @@ class MediaInventoryWorkspace(QWidget):
                 row["relative_path"], row["media_type"].title(), row["extension"],
                 _format_size(int(row["size_bytes"])), _format_duration(row.get("duration")),
                 resolution, f'{row["frame_rate"]:.3g}' if row.get("frame_rate") else "—",
-                row["status"], "Yes" if row["duplicate"] else "No",
+                row["status"], "Yes" if row["duplicate"] else "No", row.get("probe_status", "unknown"),
             ]
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
@@ -200,6 +263,7 @@ class MediaInventoryWorkspace(QWidget):
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 self.table.setItem(row_index, column, item)
         self.table.setSortingEnabled(True)
+        self._filter(self.search.text())
         videos = sum(row["media_type"] == "video" for row in rows)
         images = sum(row["media_type"] == "image" for row in rows)
         audio = sum(row["media_type"] == "audio" for row in rows)
@@ -236,3 +300,4 @@ class MediaInventoryWorkspace(QWidget):
             self.status.setText(f"Exported report · {path}")
         except OSError as exc:
             QMessageBox.warning(self, "Export Report", str(exc))
+

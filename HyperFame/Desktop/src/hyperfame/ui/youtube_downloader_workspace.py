@@ -19,18 +19,37 @@ class _DownloadWorker(QThread):
     completed = Signal(dict)
     failed = Signal(str)
 
-    def __init__(self, url: str, options: DownloadOptions, parent=None):
+    def __init__(self, url: str, options: DownloadOptions, parent=None, metadata_only=False):
         super().__init__(parent)
-        self.job = YouTubeDownloadJob(url, options)
+        self.urls = [u.strip() for u in url.splitlines() if u.strip()]
+        self.options = options
+        self.job = YouTubeDownloadJob(self.urls[0], options)
+        self.cancelled = threading.Event()
+        self.metadata_only = metadata_only
 
     def run(self):
         try:
-            result = self.job.run(progress=self.progress.emit)
-            self.completed.emit(result or {"status": "cancelled"})
+            if self.metadata_only:
+                self.completed.emit({"status":"metadata", "metadata":self.job.metadata()})
+                return
+            results = []
+            for index, url in enumerate(self.urls, 1):
+                if self.cancelled.is_set():
+                    break
+                self.job = YouTubeDownloadJob(url, self.options)
+                try:
+                    result = self.job.run(progress=lambda event: self.progress.emit(dict(event, queue_index=index, queue_total=len(self.urls))))
+                    results.append(result or {"status":"cancelled"})
+                except Exception as exc:
+                    results.append({"status":"failed","url":url,"error":str(exc)})
+            completed=sum(r["status"]=="completed" for r in results)
+            state="cancelled" if self.cancelled.is_set() else "completed" if completed==len(self.urls) else "partial" if completed else "failed"
+            self.completed.emit({"status":state,"completed":completed,"total":len(self.urls),"results":results})
         except Exception as exc:
             self.failed.emit(str(exc))
 
     def cancel(self):
+        self.cancelled.set()
         self.job.cancel()
 
 
@@ -55,8 +74,9 @@ class YouTubeDownloaderWorkspace(QWidget):
         form.setContentsMargins(18, 16, 18, 16)
         form.setVerticalSpacing(10)
 
-        self.url = QLineEdit()
-        self.url.setPlaceholderText("Paste a YouTube video or playlist URL")
+        self.url = QTextEdit()
+        self.url.setMaximumHeight(82)
+        self.url.setPlaceholderText("One authorized YouTube video or playlist URL per line")
         form.addRow("YouTube URL", self.url)
 
         self.mode = QComboBox()
@@ -97,6 +117,20 @@ class YouTubeDownloaderWorkspace(QWidget):
             options_row.addWidget(control)
         form.addRow("Extra options", options_row)
 
+        self.subtitle_languages = QLineEdit("en")
+        form.addRow("Subtitle languages", self.subtitle_languages)
+        self.format_selector = QLineEdit()
+        self.format_selector.setPlaceholderText("Optional format ID from preview")
+        form.addRow("Format ID", self.format_selector)
+        self.playlist_start = QSpinBox(); self.playlist_start.setRange(1,100000)
+        self.playlist_end = QSpinBox(); self.playlist_end.setRange(0,100000)
+        self.playlist_end.setSpecialValueText("All")
+        bounds = QHBoxLayout(); bounds.addWidget(self.playlist_start); bounds.addWidget(self.playlist_end)
+        form.addRow("Playlist range", bounds)
+        self.retries = QSpinBox(); self.retries.setRange(0, 20); self.retries.setValue(10)
+        form.addRow("Retries", self.retries)
+        self.archive = QCheckBox("Skip previously downloaded IDs")
+        form.addRow("",self.archive)
         self.fragments = QSpinBox()
         self.fragments.setRange(1, 16)
         self.fragments.setValue(4)
@@ -118,6 +152,9 @@ class YouTubeDownloaderWorkspace(QWidget):
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self._cancel)
         actions = QHBoxLayout()
+        self.preview_button = QPushButton("Preview metadata")
+        self.preview_button.clicked.connect(lambda: self._start(metadata_only=True))
+        actions.addWidget(self.preview_button)
         actions.addWidget(self.start_button)
         actions.addWidget(self.cancel_button)
         actions.addStretch(1)
@@ -148,7 +185,9 @@ class YouTubeDownloaderWorkspace(QWidget):
         root = self.project_context.root
         self.output_dir = Path(root).expanduser().resolve() if root else None
         self.output_label.setText(str(self.output_dir) if self.output_dir else "Open a project to set the output folder")
-        self.start_button.setEnabled(bool(self.output_dir))
+        busy=bool(self.worker and self.worker.isRunning())
+        self.start_button.setEnabled(bool(self.output_dir) and not busy)
+        self.preview_button.setEnabled(bool(self.output_dir) and not busy)
 
     def _sync_mode(self):
         audio = self.mode.currentData() == "audio"
@@ -184,8 +223,13 @@ class YouTubeDownloaderWorkspace(QWidget):
             audio_quality=audio_quality_map[self.audio_quality.currentText()],
             playlist=self.playlist.isChecked(),
             subtitles=self.subtitles.isChecked(),
-            auto_subtitles=self.auto_subtitles.isChecked(),
-            embed_subtitles=self.embed_subtitles.isChecked(),
+            auto_subtitles=self.auto_subtitles.isChecked() and self.subtitles.isChecked(),
+            embed_subtitles=self.embed_subtitles.isChecked() and self.subtitles.isChecked() and self.mode.currentData()=="video",
+            subtitle_languages=tuple(x.strip() for x in self.subtitle_languages.text().split(",") if x.strip()),
+            format_selector=self.format_selector.text().strip(),
+            playlist_start=self.playlist_start.value(), playlist_end=self.playlist_end.value(),
+            retries=self.retries.value(), fragment_retries=self.retries.value(),
+            download_archive=str(self.output_dir / ".youtube-download-archive.txt") if self.archive.isChecked() else "",
             embed_thumbnail=self.thumbnail.isChecked(),
             write_thumbnail=self.thumbnail.isChecked(),
             embed_metadata=self.metadata.isChecked(),
@@ -195,13 +239,13 @@ class YouTubeDownloaderWorkspace(QWidget):
             rate_limit=self.rate_limit.text().strip(),
         )
 
-    def _start(self):
+    def _start(self, checked=False, metadata_only=False):
         if self.worker and self.worker.isRunning():
             return
         if not self.output_dir:
             QMessageBox.information(self, "YouTube Downloader", "Open a project first.")
             return
-        url = self.url.text().strip()
+        url = self.url.toPlainText().strip()
         if not url:
             QMessageBox.information(self, "YouTube Downloader", "Paste a YouTube URL first.")
             return
@@ -209,16 +253,23 @@ class YouTubeDownloaderWorkspace(QWidget):
             options = self._options()
             from hyperfame.modules.youtube_downloader import validate_options, normalize_youtube_url
             validate_options(options)
-            normalize_youtube_url(url, allow_playlist=options.playlist)
+            urls=url.splitlines()
+            if metadata_only and len(urls)!=1:
+                raise ValueError("Preview one URL at a time.")
+            for item in urls:
+                if item.strip():normalize_youtube_url(item.strip(), allow_playlist=options.playlist)
         except (TypeError, ValueError) as exc:
             QMessageBox.warning(self, "Invalid download settings", str(exc))
+            return
+        if not metadata_only and QMessageBox.question(self, "Authorized media", "Download only media you own or have permission to save. Continue?") != QMessageBox.StandardButton.Yes:
             return
         self.progress.setValue(0)
         self.log.clear()
         self.status.setText("Starting download…")
         self.start_button.setEnabled(False)
+        self.preview_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
-        self.worker = _DownloadWorker(url, options, self)
+        self.worker = _DownloadWorker(url, options, self, metadata_only)
         self.worker.progress.connect(self._on_progress)
         self.worker.completed.connect(self._on_completed)
         self.worker.failed.connect(self._on_failed)
@@ -231,7 +282,8 @@ class YouTubeDownloaderWorkspace(QWidget):
             total = event.get("total_bytes") or event.get("total_bytes_estimate")
             downloaded = event.get("downloaded_bytes")
             if total and downloaded:
-                self.progress.setValue(max(0, min(99, int(downloaded * 100 / total))))
+                fraction=min(0.99,downloaded/total)
+                self.progress.setValue(int(100*(event.get("queue_index",1)-1+fraction)/event.get("queue_total",1)))
             speed = event.get("speed")
             eta = event.get("eta")
             detail = f"Downloading · {Path(event.get('filename', 'media')).name}"
@@ -247,8 +299,13 @@ class YouTubeDownloaderWorkspace(QWidget):
 
     def _on_completed(self, result):
         state = result.get("status", "completed")
+        if state == "metadata":
+            import json
+            self.log.setPlainText(json.dumps(result["metadata"], indent=2, ensure_ascii=False))
+            self.status.setText("Metadata ready")
+            return
         self.progress.setValue(100 if state == "completed" else 0)
-        self.status.setText("Download complete." if state == "completed" else "Download cancelled.")
+        self.status.setText(f"{state.title()} · {result.get('completed',0)}/{result.get('total',0)} sources")
         self.log.append(str(result))
     
     def _on_failed(self, message):
@@ -256,8 +313,10 @@ class YouTubeDownloaderWorkspace(QWidget):
         self.log.append(message)
 
     def _worker_finished(self):
-        self.start_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
+        if self.worker:self.worker.deleteLater()
+        self.worker=None
+        self._project_changed()
 
     def _cancel(self):
         if self.worker and self.worker.isRunning():
@@ -267,5 +326,7 @@ class YouTubeDownloaderWorkspace(QWidget):
     def closeEvent(self, event):
         if self.worker and self.worker.isRunning():
             self.worker.cancel()
-            self.worker.wait(3000)
+            event.ignore()
+            return
         super().closeEvent(event)
+

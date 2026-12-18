@@ -264,7 +264,7 @@ class EdgeTTSWorkspace(QWidget):
 
     def _refresh_controls(self):
         root = self._project_root()
-        busy = self._thread is not None and self._thread.isRunning()
+        busy = self._thread is not None
         active = root is not None
         self.generate_button.setEnabled(active and not busy and self.voice.currentData() is not None)
         self.transcribe_button.setEnabled(active and not busy and bool(root and (root / "Narration" / "narration_sections.json").is_file()))
@@ -485,12 +485,12 @@ class EdgeTTSWorkspace(QWidget):
         self.progress.setValue(100)
         if result.get("transcript_file"):
             summary = result.get("transcription_summary", {})
-            self.status.setText("Completed · section transcripts are ready.")
+            self.status.setText("Partial · retry failed transcripts." if summary.get("failed") else "Completed · section transcripts are ready.")
             self.output_label.setText(
                 f"Combined transcript: {result.get('transcript_file', '')}\n"
                 f"Sections completed: {summary.get('completed', 0)}/{summary.get('total_sections', 0)}"
             )
-            QMessageBox.information(self, "Groq transcription", "Section transcription / recovery finished.")
+            QMessageBox.information(self, "Groq transcription", f"{summary.get('completed', 0)}/{summary.get('total_sections', 0)} sections completed.")
         else:
             self.status.setText("Completed · sectioned narration is ready.")
             self.output_label.setText(
@@ -498,11 +498,10 @@ class EdgeTTSWorkspace(QWidget):
                 f"Manifest: {result.get('sections_manifest_file', '')}"
             )
             QMessageBox.information(self, "Edge TTS complete", "Sectioned narration was generated successfully.")
-        self._refresh_manifest_state()
         self._refresh_controls()
 
     def _operation_failed(self, error):
-        self.status.setText("Failed · " + str(error))
+        self.status.setText(("Cancelled · " if self._worker and self._worker.cancel_event.is_set() else "Failed · ") + str(error))
         QMessageBox.warning(self, "Edge TTS", str(error))
         self._refresh_controls()
 
@@ -515,3 +514,4 @@ class EdgeTTSWorkspace(QWidget):
             self._worker.cancel()
             self.status.setText("Cancellation requested…")
         self._refresh_controls()
+

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from PySide6.QtCore import QThread, QTimer, Signal
+from hyperfame.ui.preprocess_preview import review_video
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QMessageBox, QProgressBar, QPushButton, QSpinBox,
@@ -53,7 +54,13 @@ class _Worker(QThread):
                     path.write_text(json.dumps(batch), encoding="utf-8")
                     jobs = load_batch(path)
             elif self.local is not None:
-                jobs = [local_job(self.runner.job, *self.local)]
+                source, keyword, start, duration, extra = self.local
+                item=local_job(self.runner.job,source,keyword,start,duration)
+                for index,(start,end) in enumerate(extra,2):
+                    if not 0<=start<end<=item["scan"]["duration_ms"]:
+                        raise ValueError("Additional range outside source duration.")
+                    item["scan"]["ranges"].append({"start_ms":start,"end_ms":end,"name":f"{keyword} {index}","origin":"manual"})
+                jobs=[item]
             self.done.emit(self.runner.run(jobs, self.output, failures=failures, **self.options))
         except InterruptedError:
             self.failed.emit("Cancelled.")
@@ -142,6 +149,17 @@ class BRollExtractorWorkspace(QWidget):
         row.addWidget(QLabel("Duration"))
         row.addWidget(self.duration)
         form.addRow("Start time", row)
+        self.extra_ranges=QTextEdit()
+        self.extra_ranges.setMaximumHeight(65)
+        self.extra_ranges.setPlaceholderText("Optional extra start,end ranges in milliseconds; one per line")
+        form.addRow("Additional ranges",self.extra_ranges)
+        review=QHBoxLayout()
+        preview=QPushButton("Preview selected video")
+        preview.clicked.connect(self._review_video)
+        next_video=QPushButton("Next video")
+        next_video.clicked.connect(lambda: self.files.setCurrentRow((self.files.currentRow()+1)%self.files.count()) if self.files.count() else None)
+        review.addWidget(preview);review.addWidget(next_video)
+        form.addRow("",review)
         self.keep = QPushButton("Keep selected file")
         self.keep.clicked.connect(self._keep)
         self.recycle = QPushButton("Move selected to Recycle Bin")
@@ -267,6 +285,7 @@ class BRollExtractorWorkspace(QWidget):
     def _batch_ready(self, batch):
         self.batch = batch
         self.save_json.setEnabled(True)
+        self.log.append("Batch ranges generated; save JSON to review or edit before re-importing.")
         self.batch_label.setText(f"{len(batch['videos'])} sources • {sum(len(v['segments']) for v in batch['videos'])} clips")
 
     def _save_json(self):
@@ -310,6 +329,13 @@ class BRollExtractorWorkspace(QWidget):
         except OSError as exc:
             self.status.setText(str(exc))
 
+    def _review_video(self):
+        path=self._selected()
+        if path:
+            result=review_video(self,path)
+            if result:
+                self.start.setValue(result[0]);self.duration.setValue(result[1]-result[0])
+
     def _selected(self):
         item = self.files.currentItem()
         return Path(item.text()) if item else None
@@ -332,7 +358,11 @@ class BRollExtractorWorkspace(QWidget):
                 source = self._selected()
                 if not source:
                     raise ValueError("Select a local video first.")
-                args = dict(local=(source, self.keyword.text(), self.start.value(), self.duration.value()))
+                extra=[]
+                for line in self.extra_ranges.toPlainText().splitlines():
+                    if line.strip():
+                        a,b=map(int,line.split(","));extra.append((a,b))
+                args = dict(local=(source, self.keyword.text(), self.start.value(), self.duration.value(),extra))
         except Exception as exc:
             self.status.setText(str(exc))
             return
@@ -404,3 +434,4 @@ class BRollExtractorWorkspace(QWidget):
                 self._scan()
             except Exception as exc:
                 self.status.setText(str(exc))
+

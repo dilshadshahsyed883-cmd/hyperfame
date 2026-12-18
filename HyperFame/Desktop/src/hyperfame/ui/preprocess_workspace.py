@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread
 from pathlib import Path
 import sys
 
@@ -57,6 +57,10 @@ class PreProcessWorkspace(QWidget):
             self.pages.addTab(page, f"{index + 1}. {label}")
 
         root.addWidget(self.pages)
+        self.project_context.switch_guard = self.has_active_jobs
+
+    def has_active_jobs(self) -> bool:
+        return any(thread.isRunning() for thread in self.findChildren(QThread))
 
     def _image_downloader_page(self) -> QWidget:
         page = QWidget()
@@ -150,3 +154,4 @@ class PreProcessWorkspace(QWidget):
         panel_layout.addStretch(1)
         layout.addWidget(panel, 1)
         return page
+

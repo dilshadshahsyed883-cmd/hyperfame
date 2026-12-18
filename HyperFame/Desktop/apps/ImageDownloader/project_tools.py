@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 import shutil
+import filecmp
 from PIL import Image, ImageOps
 from image_tools import make_crop
 
@@ -34,7 +35,7 @@ def project_images(project):
                   and clips not in p.resolve().parents)
 
 
-def finish_image(source, project, mode='finish'):
+def finish_image(source, project, mode='finish', crop=(50, 0, 100)):
     """Copy to project/Clips, never overwrite or remove raw images."""
     source, project = Path(source), Path(project).resolve()
     destination = project / 'Clips'
@@ -64,7 +65,7 @@ def finish_image(source, project, mode='finish'):
                 with Image.open(source) as raw:
                     image = ImageOps.exif_transpose(raw)
                     if mode == 'finish':
-                        image = make_crop(image, 50, 0, 100)
+                        image = make_crop(image, *crop)
                     if extension in {'.jpg', '.jpeg'}:
                         rgba = image.convert('RGBA')
                         image = Image.new('RGB', rgba.size, 'white')
@@ -74,7 +75,14 @@ def finish_image(source, project, mode='finish'):
                         image.save(handle, format=Image.registered_extensions()[extension])
         with Image.open(target) as check:
             check.verify()
+        for existing in destination.iterdir():
+            if existing == target or existing.is_symlink() or not existing.is_file():
+                continue
+            if existing.suffix.lower() == extension and (existing.stem == source.stem or existing.stem.startswith(source.stem + "_")) and filecmp.cmp(existing, target, shallow=False):
+                target.unlink()
+                return existing
         return target
     except Exception:
         target.unlink(missing_ok=True)
         raise
+

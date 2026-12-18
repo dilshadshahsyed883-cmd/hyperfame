@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Iterator
 
 
-VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".wmv"}
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".wmv", ".ts", ".m2ts", ".mpeg", ".mpg"}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".gif"}
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma"}
 IGNORED_DIRECTORIES = {
@@ -35,6 +35,7 @@ class MediaAsset:
     frame_rate: float | None = None
     has_audio: bool = False
     has_video: bool = False
+    probe_status: str = "not scanned"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -93,7 +94,7 @@ def _rate(value: str | None) -> float | None:
         return None
 
 
-def scan_media_folder(folder: str | Path, *, probe_metadata: bool = True) -> list[MediaAsset]:
+def scan_media_folder(folder: str | Path, *, probe_metadata: bool = True, cancel_event=None, progress=None) -> list[MediaAsset]:
     """Inventory supported media without moving, renaming or editing source files."""
     root = Path(folder).expanduser().resolve()
     if not root.is_dir():
@@ -101,6 +102,8 @@ def scan_media_folder(folder: str | Path, *, probe_metadata: bool = True) -> lis
     ffprobe = shutil.which("ffprobe") if probe_metadata else None
     assets: list[MediaAsset] = []
     for path in _walk_files(root):
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Media scan cancelled.")
         kind = _media_type(path)
         if kind is None:
             continue
@@ -110,6 +113,20 @@ def scan_media_folder(folder: str | Path, *, probe_metadata: bool = True) -> lis
         except OSError:
             continue
         metadata = _probe(path, ffprobe) if ffprobe and kind != "image" else {}
+        probe_status = "not scanned"
+        if probe_metadata:
+            if kind == "image":
+                try:
+                    from PIL import Image
+                    with Image.open(path) as image:
+                        width, height = image.size
+                        image.verify()
+                    metadata = {"streams": [{"codec_type": "video", "width": width, "height": height}]}
+                    probe_status = "ok"
+                except Exception:
+                    probe_status = "unreadable"
+            else:
+                probe_status = "ok" if metadata.get("streams") else ("unreadable" if ffprobe else "ffprobe unavailable")
         streams = metadata.get("streams", []) if isinstance(metadata, dict) else []
         video = next((s for s in streams if s.get("codec_type") == "video"), {})
         audio = any(s.get("codec_type") == "audio" for s in streams)
@@ -133,6 +150,10 @@ def scan_media_folder(folder: str | Path, *, probe_metadata: bool = True) -> lis
                 frame_rate=_rate(video.get("avg_frame_rate")),
                 has_audio=audio,
                 has_video=bool(video),
+                probe_status=probe_status,
             )
         )
+        if progress:
+            progress(len(assets))
     return assets
+

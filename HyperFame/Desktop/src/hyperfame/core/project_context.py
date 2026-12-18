@@ -44,6 +44,7 @@ class ProjectContext(QObject):
         self.settings = settings
         self.root: Path | None = None
         self.document: dict[str, Any] | None = None
+        self.switch_guard = None
         self.undo_stack = QUndoStack(self)
         self.undo_stack.setUndoLimit(100)
 
@@ -65,7 +66,12 @@ class ProjectContext(QObject):
     def redo(self) -> None:
         self.undo_stack.redo()
 
+    def _check_switch(self) -> None:
+        if self.switch_guard is not None and self.switch_guard():
+            raise ValueError("Wait for or cancel active Pre-Process jobs before changing projects.")
+
     def open(self, folder_or_file: str | Path) -> tuple[Path, dict[str, Any]]:
+        self._check_switch()
         root, document = load_project(folder_or_file)
         self.undo_stack.clear()
         self.root = root
@@ -83,6 +89,7 @@ class ProjectContext(QObject):
         height: int = 1080,
         fps: float = 30.0,
     ) -> tuple[Path, dict[str, Any]]:
+        self._check_switch()
         document = create_project(folder, title, width=width, height=height, fps=fps)
         return self.open(folder)
 
@@ -131,6 +138,7 @@ class ProjectContext(QObject):
         return self.open(self.root)
 
     def close_project(self) -> None:
+        self._check_switch()
         self.undo_stack.clear()
         self.root = None
         self.document = None
@@ -148,3 +156,4 @@ class ProjectContext(QObject):
         recent.insert(0, value)
         self.settings.set("projects.last_project", value)
         self.settings.set("projects.recent", recent[:12])
+

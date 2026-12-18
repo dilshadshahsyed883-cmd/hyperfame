@@ -37,10 +37,12 @@ FORMAT_EXTENSIONS = {
 
 
 class ImageQuality:
-    def __init__(self, folder):
+    def __init__(self, folder, min_short=450, min_long=800, aspect="any"):
         self.lock = threading.Lock()
         self.hashes = set()
         self.saved_paths = []
+        self.sources = []
+        self.min_short, self.min_long, self.aspect = min_short, min_long, aspect
         # Hash existing files in chunks instead of reading every image into
         # memory at once. This also keeps startup predictable for large folders.
         for entry in os.scandir(folder):
@@ -67,8 +69,10 @@ class ImageQuality:
 
                 if image_format not in FORMAT_EXTENSIONS:
                     return None, None, f"unsupported image format: {image_format or 'unknown'}"
-                if min(width, height) < 450 or max(width, height) < 800:
+                if min(width, height) < self.min_short or max(width, height) < self.min_long:
                     return None, None, f"resolution {width}x{height} below minimum"
+                if (self.aspect == "landscape" and width <= height or self.aspect == "portrait" and width >= height or self.aspect == "16:9" and abs(width / height - 16 / 9) > .05):
+                    return None, None, "aspect ratio mismatch"
                 if width * height > MAX_IMAGE_PIXELS:
                     return None, None, f"image exceeds {MAX_IMAGE_PIXELS:,}-pixel safety limit"
 
@@ -204,6 +208,7 @@ def download_image(image_url, dst_dir, file_name, timeout=20,
 
             with quality.lock:
                 quality.saved_paths.append(path)
+                quality.sources.append({"file": os.path.basename(path), "image_url": str(image_url), "source_url": getattr(image_url,"source_url",""), "license": "unverified"})
 
             log(f"## OK:  {os.path.basename(path)}  {image_url}")
             return True
@@ -273,4 +278,5 @@ def download_images(image_urls, dst_dir, file_prefix="img", concurrency=DEFAULT_
     if saved_paths is not None:
         saved_paths.extend(quality.saved_paths[start_paths:])
     return successes
+
 
