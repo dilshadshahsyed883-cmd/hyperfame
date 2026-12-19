@@ -62,6 +62,16 @@ function Install-CompatibleNode {
     return (Join-Path $destination 'node.exe')
 }
 
+function Checkout-HyperFramesReference {
+    param([string]$SourceStage)
+    # The published npm CLI is the runtime. This checkout is reference source,
+    # so LFS example/media pointer files are sufficient. Explicit per-command
+    # overrides also work when Git LFS is configured globally but not installed.
+    Invoke-Checked 'git.exe' @('-C',$SourceStage,'-c','filter.lfs.process=',
+        '-c','filter.lfs.smudge=','-c','filter.lfs.clean=','-c','filter.lfs.required=false',
+        'checkout','--detach','FETCH_HEAD')
+}
+
 function Install-HyperFameAdvancedDependencies {
     param([string]$Root,[string]$Repo,[string]$Stage,[string]$Python)
     # Avoid optional telemetry or sign-in; all operations are local prerequisites.
@@ -88,7 +98,7 @@ function Install-HyperFameAdvancedDependencies {
         Invoke-Checked 'git.exe' @('init',$sourceStage)
         Invoke-Checked 'git.exe' @('-C',$sourceStage,'remote','add','origin','https://github.com/heygen-com/hyperframes.git')
         Invoke-Checked 'git.exe' @('-C',$sourceStage,'fetch','--depth=1','origin',$pin)
-        Invoke-Checked 'git.exe' @('-C',$sourceStage,'checkout','--detach','FETCH_HEAD')
+        Checkout-HyperFramesReference -SourceStage $sourceStage
         Move-Item -LiteralPath $sourceStage -Destination $source
     }
     $actual = & git.exe -C $source rev-parse HEAD

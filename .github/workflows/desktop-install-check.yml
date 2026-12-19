@@ -41,6 +41,25 @@ jobs:
             if ($errors) { throw ($errors | Out-String) }
             Write-Host "$($_.Name): PASS"
           }
+      - name: Verify checkout without Git LFS
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-Checked { param([string]$Exe,[string[]]$Arguments); & $Exe @Arguments; if ($LASTEXITCODE -ne 0) { throw "$Exe failed" } }
+          . ./HyperFame/Desktop/scripts/setup-advanced.ps1
+          $origin = Join-Path $env:RUNNER_TEMP 'lfs-origin'
+          $dest = Join-Path $env:RUNNER_TEMP 'lfs-dest'
+          Invoke-Checked 'git.exe' @('init',$origin)
+          Set-Content -LiteralPath (Join-Path $origin '.gitattributes') -Value '*.mp4 filter=lfs diff=lfs merge=lfs -text' -Encoding ASCII
+          Set-Content -LiteralPath (Join-Path $origin 'example.mp4') -Value @('version https://git-lfs.github.com/spec/v1','oid sha256:0000000000000000000000000000000000000000000000000000000000000000','size 10') -Encoding ASCII
+          Invoke-Checked 'git.exe' @('-C',$origin,'-c','filter.lfs.process=','-c','filter.lfs.clean=','-c','filter.lfs.required=false','add','--all')
+          Invoke-Checked 'git.exe' @('-C',$origin,'-c','user.name=Test','-c','user.email=test@example.com','commit','-m','LFS fixture')
+          Invoke-Checked 'git.exe' @('init',$dest)
+          Invoke-Checked 'git.exe' @('-C',$dest,'config','filter.lfs.process','nonexistent-lfs-filter-process')
+          Invoke-Checked 'git.exe' @('-C',$dest,'config','filter.lfs.required','true')
+          Invoke-Checked 'git.exe' @('-C',$dest,'fetch',$origin,'HEAD')
+          Checkout-HyperFramesReference -SourceStage $dest
+          if (-not (Select-String -LiteralPath (Join-Path $dest 'example.mp4') -Pattern 'git-lfs.github.com/spec/v1')) { throw 'LFS pointer missing' }
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
