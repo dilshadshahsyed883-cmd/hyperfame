@@ -1,15 +1,22 @@
 # Dot-sourced setup diagnostics. Core rendering must work; optional features
 # are reported independently so missing GPU hardware/OCR never blocks Studio.
 function Find-Tesseract {
-    $command = Get-Command tesseract.exe -ErrorAction SilentlyContinue
+    $command = Get-Command tesseract.exe -CommandType Application -ErrorAction SilentlyContinue
     if ($command) { return $command.Source }
     $directories = @((Join-Path $env:LOCALAPPDATA 'Programs\Tesseract-OCR'))
-    if ($env:ProgramFiles) { $directories += (Join-Path $env:ProgramFiles 'Tesseract-OCR') }
+    foreach ($programRoot in @($env:ProgramFiles, $env:ProgramW6432, ${env:ProgramFiles(x86)})) {
+        if ($programRoot) { $directories += (Join-Path $programRoot 'Tesseract-OCR') }
+    }
     foreach ($directory in $directories) {
         $exe = Join-Path $directory 'tesseract.exe'
         if (Test-Path -LiteralPath $exe) { return $exe }
     }
     return $null
+}
+
+function Get-TesseractInstallArguments {
+    return @('install','--id','UB-Mannheim.TesseractOCR','--exact','--source','winget',
+        '--silent','--accept-package-agreements','--accept-source-agreements','--disable-interactivity')
 }
 
 function Test-HyperFameReadiness {
@@ -25,7 +32,7 @@ function Test-HyperFameReadiness {
     $readiness = [ordered]@{
         profile=$Profile; checked_utc=[DateTime]::UtcNow.ToString('o');
         ffmpeg_cpu=$true; nvenc=$nvenc; hyperframes=$false;
-        image_browser=$false; chrome_path=$null; chromedriver_path=$null; ocr=$false; mcp=$false; warnings=@()
+        image_browser=$false; chrome_path=$null; chromedriver_path=$null; ocr=$false; ocr_path=$null; mcp=$false; warnings=@()
     }
     if ($Profile -eq 'advanced') {
         $readiness.hyperframes = Test-Path -LiteralPath (Join-Path $Stage 'hyperframes-active.txt')
@@ -72,15 +79,22 @@ print(json.dumps({"browser_path": browser, "driver_path": driver_path}))
         try {
             $ocr = Find-Tesseract
             if (-not $ocr -and (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
-                # No requested elevation; OCR is optional if the package does
-                # not support a per-user install on this Windows machine.
-                Invoke-Checked 'winget.exe' @('install','--id','UB-Mannheim.TesseractOCR','--exact','--source','winget',
-                    '--scope','user','--accept-package-agreements','--accept-source-agreements','--disable-interactivity') | Out-Host
+                # Let WinGet select the package's supported scope. Forcing user
+                # scope rejects installers that don't declare user support.
+                # Windows may request normal administrator approval; do not
+                # bypass that prompt or security policy.
+                Write-Host 'Installing Tesseract OCR (Windows may request administrator approval)...'
+                Invoke-Checked 'winget.exe' (Get-TesseractInstallArguments) | Out-Host
                 Refresh-Path
                 $ocr = Find-Tesseract
             }
-            if (-not $ocr) { throw 'Install Tesseract OCR separately if required.' }
+            if (-not $ocr) { throw 'Tesseract OCR is unavailable; install it with WinGet and retry.' }
             Invoke-Checked $ocr @('--version') | Out-Host
+            $languages = @(Invoke-Checked $ocr @('--list-langs'))
+            if (-not ($languages | Where-Object { $_.Trim() -eq 'eng' })) {
+                throw 'Tesseract English language data is missing; repair the OCR installation.'
+            }
+            $readiness.ocr_path = $ocr
             $readiness.ocr = $true
         } catch { $readiness.warnings += "OCR readiness: $($_.Exception.Message)" }
     }

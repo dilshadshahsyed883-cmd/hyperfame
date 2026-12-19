@@ -50,8 +50,11 @@ def main():
                 if (managed_node / "node.exe").is_file():
                     paths.insert(0, str(managed_node))
                 # OCR may be installed by WinGet without updating Explorer's PATH.
-                for folder in (Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Tesseract-OCR",
-                               Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tesseract-OCR"):
+                ocr_folders = [Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Tesseract-OCR"]
+                for key in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+                    if os.environ.get(key):
+                        ocr_folders.append(Path(os.environ[key]) / "Tesseract-OCR")
+                for folder in ocr_folders:
                     if (folder / "tesseract.exe").is_file():
                         paths.append(str(folder))
                 os.environ["PATH"] = os.pathsep.join(paths)

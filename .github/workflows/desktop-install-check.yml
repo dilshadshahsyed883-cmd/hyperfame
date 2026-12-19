@@ -61,6 +61,12 @@ jobs:
           Checkout-HyperFramesReference -SourceStage $dest
           if ((& git.exe -C $dest config --local --get core.longpaths) -ne 'true') { throw 'Managed checkout must enable long paths' }
           if (-not (Select-String -LiteralPath (Join-Path $dest 'example.mp4') -Pattern 'git-lfs.github.com/spec/v1')) { throw 'LFS pointer missing' }
+      - name: Verify Tesseract install argument scope
+        shell: powershell
+        run: |
+          . ./HyperFame/Desktop/scripts/setup-readiness.ps1
+          $arguments = @(Get-TesseractInstallArguments)
+          if ('--scope' -in $arguments -or 'UB-Mannheim.TesseractOCR' -notin $arguments -or '--silent' -notin $arguments) { throw 'Incorrect OCR install arguments' }
       - name: Verify official-release checksum parsing on Windows PowerShell
         shell: powershell
         run: |
