@@ -7,7 +7,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from PySide6.QtCore import Qt, QSize, QObject, QThread, Signal, QUrl, QProcess, QProcessEnvironment, QTimer
+from PySide6.QtCore import Qt, QSize, QObject, QThread, Signal, Slot, QUrl, QProcess, QProcessEnvironment, QTimer
 from PySide6.QtGui import QFont, QAction
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton,
@@ -81,6 +81,7 @@ class RenderWorker(QObject):
     def cancel(self):
         self.cancel_event.set()
 
+    @Slot()
     def run(self):
         try:
             project_root = Path(self.project_folder).expanduser().resolve()
@@ -101,8 +102,24 @@ class RenderWorker(QObject):
                     burn_subtitles=self.burn_subtitles,
                     progress=lambda event: self.progress.emit(event),
                 )
+            # Resolve and validate the output on the worker thread. The GUI
+            # receives only verified metadata, never a file-system task.
+            output_value = result.get("output_file") or self.output_file
+            if not output_value:
+                raise RuntimeError("FFmpeg did not return an output file.")
+            output = Path(output_value).expanduser().resolve()
+            if not output.is_file() or output.stat().st_size <= 0:
+                raise RuntimeError("FFmpeg reported success, but the exported MP4 is missing or empty.")
+            result = dict(result, output_file=str(output), size_bytes=output.stat().st_size)
             self.finished.emit(result)
         except Exception as exc:
+            # The controller always allocates a unique output file. Cleanup
+            # belongs here, not in a GUI completion/error callback.
+            if self.output_file:
+                try:
+                    Path(self.output_file).unlink(missing_ok=True)
+                except OSError:
+                    pass
             self.failed.emit(str(exc))
 
 
@@ -178,6 +195,13 @@ class TranscriptRecoveryWorker(QObject):
 
 
 class MainWindow(QMainWindow):
+    # Emitted only by GUI-thread slots. The host subscribes before the worker
+    # starts, so a fast render cannot miss registration or a terminal event.
+    renderJobStarted = Signal(str, str, bool)
+    renderJobProgress = Signal(dict)
+    renderJobSucceeded = Signal(dict)
+    renderJobFailed = Signal(str)
+
     def __init__(self):
         super().__init__()
         self.settings_data = load_settings()
@@ -1010,9 +1034,9 @@ class MainWindow(QMainWindow):
         self.render_worker = RenderWorker(str(project_root), False, str(final_file))
         self.render_worker.moveToThread(self.render_thread)
         self.render_thread.started.connect(self.render_worker.run)
-        self.render_worker.progress.connect(self.on_render_progress)
-        self.render_worker.finished.connect(self.on_render_finished)
-        self.render_worker.failed.connect(self.on_render_failed)
+        self.render_worker.progress.connect(self.on_render_progress, Qt.ConnectionType.QueuedConnection)
+        self.render_worker.finished.connect(self.on_render_finished, Qt.ConnectionType.QueuedConnection)
+        self.render_worker.failed.connect(self.on_render_failed, Qt.ConnectionType.QueuedConnection)
         self.render_worker.finished.connect(self.render_thread.quit)
         self.render_worker.failed.connect(self.render_thread.quit)
         # Delete the worker in its own thread; clear the GUI references only
@@ -1021,11 +1045,14 @@ class MainWindow(QMainWindow):
         self.render_worker.failed.connect(self.render_worker.deleteLater)
         self.render_thread.finished.connect(self._clear_render_thread_refs)
         self.render_thread.finished.connect(self.render_thread.deleteLater)
+        self.renderJobStarted.emit(str(project_root), str(final_file), self.render_worker.is_native)
         self.render_thread.start()
 
+    @Slot()
     def _clear_render_thread_refs(self):
         self.render_worker = None
         self.render_thread = None
+        self.render_button.setEnabled(True)
 
     def _show_nonblocking_notice(self, title, message, icon=QMessageBox.Information):
         # The controller is embedded and hidden inside AIStudioHost. Parent the
@@ -1054,12 +1081,14 @@ class MainWindow(QMainWindow):
         dialogs = getattr(self, "_nonblocking_notice_dialogs", [])
         self._nonblocking_notice_dialogs = [item for item in dialogs if item is not dialog]
 
+    @Slot(dict)
     def on_render_progress(self, event):
+        self.renderJobProgress.emit(event)
         stage = str(event.get("stage", "Rendering"))
         self.render_status.setText(stage)
         done, total = event.get("done"), event.get("total")
         if isinstance(done, (int, float)) and isinstance(total, (int, float)) and total > 0:
-            percent = max(0.0, min(100.0, float(done) * 100.0 / float(total)))
+            percent = max(0.0, min(99.0, float(done) * 100.0 / float(total)))
             self.render_progress.setRange(0, 1000)
             self.render_progress.setValue(max(0, min(1000, int(round(percent * 10)))))
             self.render_progress.setFormat(f"{percent:.1f}%")
@@ -1082,37 +1111,29 @@ class MainWindow(QMainWindow):
             f"Remaining {clock(remaining) if remaining is not None else 'Estimating…'}{frame_text}"
         )
 
+    @Slot(dict)
     def on_render_finished(self, result):
-        self.render_button.setEnabled(True)
+        # No project reload, media scan, filesystem I/O or modal dialog here.
+        # RenderWorker has already verified the MP4 and returned its metadata.
+        self.renderJobSucceeded.emit(result)
         self.render_progress.setRange(0, 100)
         self.render_progress.setValue(100)
-        output_value = result.get("output_file") or getattr(self, "render_output_path", "")
-        exported_file = Path(output_value).expanduser().resolve() if output_value else None
-        try:
-            output_is_valid = bool(
-                exported_file and exported_file.is_file() and exported_file.stat().st_size > 0
-            )
-        except OSError:
-            output_is_valid = False
-        if not output_is_valid:
-            self.on_render_failed("FFmpeg reported success, but the exported MP4 is missing or empty.")
-            return
-
-        self.render_output_path = str(exported_file)
-        self.render_output_label.setText("Output: " + str(exported_file))
+        self.render_progress.setFormat("%p%")
+        self.render_output_path = result["output_file"]
+        self.render_output_label.setText("Output: " + self.render_output_path)
         self.render_status.setText("Export completed")
-        duration = float(result.get("duration_seconds") or 0)
-        resolution = str(result.get("resolution") or "Unknown")
-        size_bytes = int(result.get("size_bytes") or exported_file.stat().st_size)
-        size_mb = size_bytes / (1024 * 1024)
-        self._show_nonblocking_notice(
-            "Video exported",
-            f"Final MP4 saved:\n{exported_file}\n\n"
-            f"Duration: {duration:.1f} seconds\n"
-            f"Resolution: {resolution}\n"
-            f"File size: {size_mb:.1f} MB",
-            QMessageBox.Icon.Information,
-        )
+        if not getattr(self, "_render_queue_managed", False):
+            duration = float(result.get("duration_seconds") or 0)
+            resolution = str(result.get("resolution") or "Unknown")
+            size_mb = int(result.get("size_bytes") or 0) / (1024 * 1024)
+            self._show_nonblocking_notice(
+                "Video exported",
+                f"Final MP4 saved:\n{self.render_output_path}\n\n"
+                f"Duration: {duration:.1f} seconds\n"
+                f"Resolution: {resolution}\n"
+                f"File size: {size_mb:.1f} MB",
+                QMessageBox.Icon.Information,
+            )
 
     def open_export_preview(self, result, preview_file, final_file, completion=None):
         preview_file = Path(preview_file)
@@ -1179,15 +1200,10 @@ class MainWindow(QMainWindow):
         self.render_status.setText("Preview ready · waiting for export confirmation") if hasattr(self, "render_status") else None
         dialog.exec()
 
+    @Slot(str)
     def on_render_failed(self, error):
+        self.renderJobFailed.emit(str(error))
         diagnostic_event("ffmpeg", "%s", error, level=40)
-        self.render_button.setEnabled(True)
-        output_path = getattr(self, "render_output_path", None)
-        if output_path:
-            try:
-                Path(output_path).unlink(missing_ok=True)
-            except OSError:
-                pass
         self.render_progress.setRange(0, 100)
         self.render_progress.setValue(0)
         self.render_progress.setFormat("%p%")
@@ -1196,9 +1212,10 @@ class MainWindow(QMainWindow):
             self.render_metrics.setText("FPS —  ·  Speed —  ·  Elapsed —  ·  Remaining —")
             return
         self.render_status.setText("Export failed")
-        self._show_nonblocking_notice(
-            "Render failed", error, QMessageBox.Icon.Critical
-        )
+        if not getattr(self, "_render_queue_managed", False):
+            self._show_nonblocking_notice(
+                "Render failed", error, QMessageBox.Icon.Critical
+            )
 
     def cancel_render(self):
         worker = getattr(self, "render_worker", None)

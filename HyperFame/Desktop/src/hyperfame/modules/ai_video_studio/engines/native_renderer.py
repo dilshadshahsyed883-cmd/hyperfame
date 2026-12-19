@@ -748,7 +748,8 @@ def render_native_project(
                     )
                     if progress:
                         progress({
-                            "stage": "Native FFmpeg · Encoding",
+                            "stage": ("Native FFmpeg · Finalizing MP4" if value.strip() == "end"
+                                      else "Native FFmpeg · Encoding"),
                             "done": done,
                             "total": duration,
                             "fps": fps_value,
@@ -777,6 +778,10 @@ def render_native_project(
             )
         if not output.is_file() or output.stat().st_size <= 0:
             raise RuntimeError("FFmpeg reported success but did not create a valid output file.")
+
+        if progress:
+            progress({"stage": "Native FFmpeg · Verifying output", "done": duration,
+                      "total": duration, "remaining_seconds": None})
 
         probe = subprocess.run(
             [ffprobe, "-v", "error", "-show_entries", "format=duration,size",

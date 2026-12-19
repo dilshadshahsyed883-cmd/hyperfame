@@ -119,15 +119,21 @@ class RenderJobsPanel(QWidget):
         }
         for row, job in enumerate(jobs):
             counts[job.status] = counts.get(job.status, 0) + 1
+            finalizing = (
+                job.status == "running" and job.engine == "ffmpeg" and
+                any(stage in job.message.casefold() for stage in
+                    ("finalizing mp4", "verifying output", "native ffmpeg · complete"))
+            )
             values = [
                 job.engine,
                 job.operation,
-                job.status.title(),
+                "Finalizing" if finalizing else job.status.title(),
                 "",
                 f"{job.fps:.1f}" if isinstance(job.fps, (int, float)) and job.fps > 0 else "—",
                 job.speed or "—",
                 _clock(job.elapsed_seconds),
                 (
+                    "Verifying…" if finalizing else
                     _clock(job.remaining_seconds)
                     if job.remaining_seconds is not None and job.status != "unknown"
                     else "Estimating…" if job.status == "running" else "—"
@@ -140,7 +146,7 @@ class RenderJobsPanel(QWidget):
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, job.job_id)
                 if column in {2, 8, 9}:
-                    item.setToolTip(job.message if column == 2 and job.status == "unknown" else str(value))
+                    item.setToolTip(job.message if column == 2 else str(value))
                 self.table.setItem(row, column, item)
 
             bar = QProgressBar()

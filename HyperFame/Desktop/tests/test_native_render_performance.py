@@ -42,6 +42,8 @@ def test_static_render_keeps_duration_and_does_not_report_output_fps_as_throughp
     assert result["encoder_preset"] == "veryfast"
     assert result["duration_seconds"] == pytest.approx(1, abs=0.1)
     assert (tmp_path / "result.mp4").stat().st_size > 0
+    assert any("Finalizing MP4" in event["stage"] for event in events)
+    assert any("Verifying output" in event["stage"] for event in events)
     assert events[-1]["output_fps"] == 24
     assert "fps" not in events[-1]
     pixels = subprocess.check_output([

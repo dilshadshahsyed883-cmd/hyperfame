@@ -8,7 +8,7 @@ import sys
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QTimer
+from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QTimer, Slot
 from PySide6.QtWidgets import (
     QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
     QPushButton, QSizePolicy, QTabWidget, QVBoxLayout, QWidget,
@@ -547,7 +547,11 @@ class AIStudioHost(QWidget):
         controller.project_context = self.project_context
         controller.navigate = self.navigate
 
-        for callback_name in ("on_render_finished", "on_pipeline_finished"):
+        # A local MP4 export never edits the native timeline. Broadcasting a
+        # replacement document on completion rebuilt every workspace (including
+        # preview, media scans and FFmpeg capability checks) on the GUI thread.
+        # Keep the original project refresh only for the production pipeline.
+        for callback_name in ("on_pipeline_finished",):
             original_callback = getattr(controller, callback_name, None)
             if original_callback is None:
                 continue
@@ -574,31 +578,16 @@ class AIStudioHost(QWidget):
             root = str(worker_root or self.project_context.root or "")
             job_id = self.render_jobs.create("ffmpeg", operation, root, status="running", message="Starting")
             self._active_render_jobs[kind] = job_id
-            if kind == "render" and getattr(worker, "output_file", None):
-                self.render_jobs.update(job_id, output_path=str(worker.output_file))
             worker.progress.connect(lambda event, ident=job_id: self._record_worker_progress(ident, event))
             worker.failed.connect(lambda error, ident=job_id: self._record_worker_failure(ident, error))
-            if kind == "render":
-                worker.finished.connect(
-                    lambda result, ident=job_id: self._record_render_success(ident, result)
-                )
 
-        original_render = controller.start_render
-        def start_render(*_args, **kwargs):
-            previous = getattr(controller, "render_thread", None)
-            result = original_render(**kwargs)
-            worker_root = getattr(getattr(controller, "render_worker", None), "project_folder", None)
-            root = Path(worker_root or self.project_context.root or "")
-            operation = "native render" if (root / "hyperfame.project.json").is_file() else "render"
-            connect_worker("render", operation, previous)
-            return result
-        controller.start_render = start_render
-        if hasattr(controller, "render_button"):
-            try:
-                controller.render_button.clicked.disconnect()
-            except RuntimeError:
-                pass
-            controller.render_button.clicked.connect(start_render)
+        # These signals originate in the controller's GUI-thread slots, not
+        # contextless callbacks connected directly to a background worker.
+        controller._render_queue_managed = True
+        controller.renderJobStarted.connect(self._local_render_started)
+        controller.renderJobProgress.connect(self._local_render_progress)
+        controller.renderJobSucceeded.connect(self._local_render_succeeded)
+        controller.renderJobFailed.connect(self._local_render_failed)
 
         original_pipeline = controller.start_pipeline
         def start_pipeline(*_args, **kwargs):
@@ -697,6 +686,30 @@ class AIStudioHost(QWidget):
             return original_preview(result, preview_file, final_file, completed)
         controller.open_export_preview = open_export_preview
 
+    @Slot(str, str, bool)
+    def _local_render_started(self, root: str, output: str, native: bool) -> None:
+        job_id = self.render_jobs.create(
+            "ffmpeg", "native render" if native else "render", root,
+            status="running", message="Starting",
+        )
+        self._active_render_jobs["render"] = job_id
+        self.render_jobs.update(job_id, output_path=output)
+
+    @Slot(dict)
+    def _local_render_progress(self, event) -> None:
+        if job_id := self._active_render_jobs.get("render"):
+            self._record_worker_progress(job_id, event)
+
+    @Slot(dict)
+    def _local_render_succeeded(self, result) -> None:
+        if job_id := self._active_render_jobs.get("render"):
+            self._record_render_success(job_id, result)
+
+    @Slot(str)
+    def _local_render_failed(self, error: str) -> None:
+        if job_id := self._active_render_jobs.get("render"):
+            self._record_worker_failure(job_id, error)
+
     def _record_worker_progress(self, job_id: str, event) -> None:
         if not isinstance(event, dict):
             return
@@ -742,6 +755,8 @@ class AIStudioHost(QWidget):
             status="completed",
             progress=100,
             message="Export completed",
+            remaining_seconds=0,
+            error="",
             output_path=output_path,
         )
         if self._active_render_jobs.get("render") == job_id:
