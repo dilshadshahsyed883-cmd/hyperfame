@@ -92,8 +92,9 @@ class RenderJobStore(QObject):
                 continue
             if job.status in {"queued", "running", "cancelling"}:
                 job.status = "unknown"
-                job.message = "Previous session ended; refresh this engine to check the job state."
                 job.updated_at = _timestamp()
+            if job.status == "unknown":
+                job.message = "Previous session ended; output unverified."
             self._jobs[job.job_id] = job
 
     def _persist_history(self) -> None:
@@ -172,7 +173,8 @@ class RenderJobStore(QObject):
         return sorted(self._jobs.values(), key=lambda item: item.created_at, reverse=True)
 
     def clear_finished(self) -> int:
-        finished = {"completed", "failed", "cancelled"}
+        # Clear historical records only, never output files or live jobs.
+        finished = {"completed", "failed", "cancelled", "unknown"}
         removed = [key for key, job in self._jobs.items() if job.status in finished]
         for key in removed:
             self._jobs.pop(key, None)

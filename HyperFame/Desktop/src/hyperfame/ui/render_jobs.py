@@ -50,12 +50,14 @@ class RenderJobsPanel(QWidget):
         self.cancel_all_button.setEnabled(False)
         header.addWidget(self.cancel_all_button)
 
-        self.retry_button = QPushButton("Retry Failed")
+        self.retry_button = QPushButton("Retry Selected")
+        self.retry_button.setToolTip("Retry a failed render, or re-run an unverified native render")
         self.retry_button.clicked.connect(self._retry_selected)
         self.retry_button.setEnabled(False)
         header.addWidget(self.retry_button)
 
-        self.clear_button = QPushButton("Clear Finished")
+        self.clear_button = QPushButton("Clear History")
+        self.clear_button.setToolTip("Remove finished and unverified history records; output files are kept")
         self.clear_button.clicked.connect(self.clearFinishedRequested.emit)
         self.clear_button.setEnabled(False)
         header.addWidget(self.clear_button)
@@ -97,10 +99,10 @@ class RenderJobsPanel(QWidget):
     def _can_retry(job) -> bool:
         return bool(
             job
-            and job.status == "failed"
+            and bool(job.project_root)
             and (
-                (job.engine == "ffmpeg" and job.operation == "native render")
-                or (job.engine == "hyperframes" and job.operation.startswith("Segment: ") and bool(job.project_root))
+                (job.status in {"failed", "unknown"} and job.engine == "ffmpeg" and job.operation == "native render")
+                or (job.status == "failed" and job.engine == "hyperframes" and job.operation.startswith("Segment: "))
             )
         )
 
@@ -124,7 +126,7 @@ class RenderJobsPanel(QWidget):
                 _clock(job.elapsed_seconds),
                 (
                     _clock(job.remaining_seconds)
-                    if job.remaining_seconds is not None
+                    if job.remaining_seconds is not None and job.status != "unknown"
                     else "Estimating…" if job.status == "running" else "—"
                 ),
                 job.output_path or job.message,
@@ -135,7 +137,7 @@ class RenderJobsPanel(QWidget):
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, job.job_id)
                 if column in {2, 8, 9}:
-                    item.setToolTip(str(value))
+                    item.setToolTip(job.message if column == 2 and job.status == "unknown" else str(value))
                 self.table.setItem(row, column, item)
 
             bar = QProgressBar()
@@ -159,6 +161,7 @@ class RenderJobsPanel(QWidget):
             f"{len(jobs)} jobs  ·  {counts['running']} running  ·  "
             f"{counts['queued']} queued  ·  {counts['completed']} completed  ·  "
             f"{counts['failed']} failed  ·  {counts['cancelled']} cancelled"
+            + (f"  ·  {counts['unknown']} unverified" if counts["unknown"] else "")
         )
         self._update_controls()
 
@@ -172,18 +175,22 @@ class RenderJobsPanel(QWidget):
         job_id = self._selected_job_id()
         job = self.job_store.get(job_id) if job_id else None
         self.cancel_button.setEnabled(self._can_cancel(job))
-        self.retry_button.setEnabled(self._can_retry(job))
+        retry_busy = bool(job and job.engine == "ffmpeg" and any(
+            item.engine == "ffmpeg" and item.operation == "native render"
+            and item.status in {"queued", "running", "cancelling"} for item in self.job_store.all()
+        ))
+        self.retry_button.setEnabled(self._can_retry(job) and not retry_busy)
         self.cancel_all_button.setEnabled(any(self._can_cancel(item) for item in self.job_store.all()))
         self.clear_button.setEnabled(any(
-            item.status in {"completed", "failed", "cancelled"} for item in self.job_store.all()
+            item.status in {"completed", "failed", "cancelled", "unknown"} for item in self.job_store.all()
         ))
 
     def _cancel_selected(self) -> None:
         job_id = self._selected_job_id()
-        if job_id:
+        if job_id and self._can_cancel(self.job_store.get(job_id)):
             self.cancelRequested.emit(job_id)
 
     def _retry_selected(self) -> None:
         job_id = self._selected_job_id()
-        if job_id and self._can_retry(self.job_store.get(job_id)):
+        if job_id and self.retry_button.isEnabled() and self._can_retry(self.job_store.get(job_id)):
             self.retryRequested.emit(job_id)

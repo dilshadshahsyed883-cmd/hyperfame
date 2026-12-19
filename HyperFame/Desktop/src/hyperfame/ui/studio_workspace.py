@@ -195,7 +195,7 @@ class StudioWorkspace(QWidget):
 
     def _cancel_render_job(self, job_id: str) -> None:
         job = self.render_jobs.get(job_id)
-        if job is None:
+        if job is None or job.status not in {"queued", "running", "cancelling"}:
             return
         controller = self.ai_video_studio._controller
         if job.engine == "ffmpeg" and job.operation == "native render":
@@ -221,18 +221,30 @@ class StudioWorkspace(QWidget):
     def _retry_render_job(self, job_id: str) -> None:
         job = self.render_jobs.get(job_id)
         if (
-            job is None or job.status != "failed"
+            job is None or job.status not in {"failed", "unknown"}
             or job.engine != "ffmpeg" or job.operation != "native render"
         ):
             return
         from pathlib import Path
         root = Path(job.project_root).expanduser()
-        if not root.is_dir():
-            QMessageBox.warning(self, "Retry render", "The original project folder is no longer available.")
+        if not (root / "hyperfame.project.json").is_file():
+            QMessageBox.warning(self, "Retry render", "The original native project is no longer available.")
             return
         controller = self.ai_video_studio._controller
         if controller is None:
             return
+        thread = getattr(controller, "render_thread", None)
+        if thread is not None and thread.isRunning():
+            return
+        if job.status == "unknown":
+            choice = QMessageBox.question(
+                self, "Retry unverified render",
+                "The previous session ended without a verified result. Check that its render is no longer running before starting a new export. Retry now?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if choice != QMessageBox.StandardButton.Yes:
+                return
         controller.render_project_path.setText(str(root))
         controller.start_render()
 

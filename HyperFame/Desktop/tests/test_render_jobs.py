@@ -108,3 +108,25 @@ def test_hyperframes_error_preserves_actual_cli_failure():
     assert error.startswith("✗ Cannot render: font_family_without_font_face: Anton")
     assert "exited with code 1" in error
     assert "\x1b" not in error
+
+
+def test_unverified_native_render_is_retryable_and_clearable(tmp_path):
+    from hyperfame.ui.render_jobs import RenderJobsPanel
+
+    app = QCoreApplication.instance() or QCoreApplication([])
+    settings = SettingsStore(tmp_path / "settings.json")
+    store = RenderJobStore(settings=settings)
+    job_id = store.create("ffmpeg", "native render", str(tmp_path), status="running")
+    output = tmp_path / "output.mp4"
+    output.write_bytes(b"kept")
+    store.update(job_id, progress=100, output_path=str(output))
+    restored = RenderJobStore(settings=settings)
+    job = restored.get(job_id)
+    assert job.status == "unknown"
+    assert RenderJobsPanel._can_retry(job)
+    assert not RenderJobsPanel._can_cancel(job)
+    live = restored.create("ffmpeg", "native render", str(tmp_path), status="running")
+    assert restored.clear_finished() == 1
+    assert restored.get(job_id) is None
+    assert restored.get(live).status == "running"
+    assert output.read_bytes() == b"kept"

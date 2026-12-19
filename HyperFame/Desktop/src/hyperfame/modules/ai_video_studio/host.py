@@ -570,6 +570,8 @@ class AIStudioHost(QWidget):
             root = str(worker_root or self.project_context.root or "")
             job_id = self.render_jobs.create("ffmpeg", operation, root, status="running", message="Starting")
             self._active_render_jobs[kind] = job_id
+            if kind == "render" and getattr(worker, "output_file", None):
+                self.render_jobs.update(job_id, output_path=str(worker.output_file))
             worker.progress.connect(lambda event, ident=job_id: self._record_worker_progress(ident, event))
             worker.failed.connect(lambda error, ident=job_id: self._record_worker_failure(ident, error))
             if kind == "render":
