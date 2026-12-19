@@ -1,50 +1,25 @@
-"""Project-folder media inventory and export report."""
-
+"""Project media catalogue designed for Timeline JSON authoring."""
 from __future__ import annotations
 
-from hyperfame.core.diagnostic_logs import event as diagnostic_event
-import csv
-import hashlib
-import json
 import copy
+import csv
+import json
+import os
 import threading
-from collections import defaultdict
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal, Qt
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QComboBox,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from hyperfame.core.preprocess_inventory import inventory_report
-from hyperfame.ui.components import Panel, SectionHeading, muted
+from hyperfame.core.diagnostic_logs import event as diagnostic_event
+from hyperfame.core.timeline_inventory import CATEGORIES, build_timeline_inventory, register_timeline_inventory
+from hyperfame.ui.components import Panel, SectionHeading
 
-
-def _sha256(path: str, cancel_event=None) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            if cancel_event and cancel_event.is_set():
-                raise InterruptedError("Media scan cancelled.")
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _format_size(value: int) -> str:
-    size = float(value)
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if size < 1024 or unit == "TB":
-            return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} B"
-        size /= 1024
-    return f"{size:.1f} TB"
-
-
-def _format_duration(value: float | None) -> str:
-    if value is None:
-        return "—"
-    seconds = max(0, int(value))
-    return f"{seconds // 3600:02}:{(seconds % 3600) // 60:02}:{seconds % 60:02}"
+LABELS = {key: key.replace("_", " ").title() for key in CATEGORIES}
+LABELS.update(clips="B-roll Clips", narration_segments="Narration Segments")
 
 
 class _InventoryWorker(QThread):
@@ -52,22 +27,19 @@ class _InventoryWorker(QThread):
     failed = Signal(str)
     progress = Signal(str)
 
-    def __init__(self, folder: str, project_document: dict | None, hash_cache, parent=None) -> None:
+    def __init__(self, folder, document, parent=None):
         super().__init__(parent)
-        self.folder = folder
-        self.project_document = copy.deepcopy(project_document or {})
-        self.hash_cache = hash_cache
+        self.folder, self.document = folder, copy.deepcopy(document)
         self.cancel_event = threading.Event()
 
     def cancel(self):
         self.cancel_event.set()
 
-    def run(self) -> None:
+    def run(self):
         try:
-            self.completed.emit(inventory_report(
-                self.folder, self.project_document, cache=self.hash_cache, cancel_event=self.cancel_event,
-                progress=lambda e: self.progress.emit(f"{e['stage'].title()} {e['done']}" + (f"/{e['total']}" if e.get("total") else ""))))
-
+            self.completed.emit(build_timeline_inventory(
+                self.folder, self.document, cancel_event=self.cancel_event,
+                progress=lambda e: self.progress.emit(f"Scanning media · {e['done']} files")))
         except InterruptedError:
             self.failed.emit("Scan cancelled.")
         except Exception as exc:
@@ -76,66 +48,68 @@ class _InventoryWorker(QThread):
 
 class _NumericItem(QTableWidgetItem):
     def __lt__(self, other):
-        a,b=self.data(Qt.ItemDataRole.UserRole),other.data(Qt.ItemDataRole.UserRole)
-        return a<b if isinstance(a,(int,float)) and isinstance(b,(int,float)) else super().__lt__(other)
+        a, b = self.data(Qt.ItemDataRole.UserRole), other.data(Qt.ItemDataRole.UserRole)
+        return a < b if isinstance(a, (int, float)) and isinstance(b, (int, float)) else super().__lt__(other)
 
 
 class MediaInventoryWorkspace(QWidget):
-    """Scans the active project folder and presents a filterable media report."""
+    HEADERS = ["File", "Category", "Duration (s)", "Resolution", "FPS", "Audio", "Timeline uses"]
 
-    HEADERS = ["File", "Type", "Format", "Size", "Duration", "Resolution", "FPS", "Usage", "Duplicate", "Similar images", "Health"]
-
-    def __init__(self, project_context, parent=None) -> None:
+    def __init__(self, project_context, parent=None):
         super().__init__(parent)
         self.project_context = project_context
-        self._report: dict | None = None
-        self._worker: _InventoryWorker | None = None
-        self._hash_cache = {}
+        self._report = None
+        self._registrations = []
+        self._worker = None
         self._scan_document = None
-
+        self._scan_root = None
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 14, 14, 14)
         root.setSpacing(10)
 
         panel = Panel()
-        panel.layout_box.addWidget(SectionHeading(
-            "Media Inventory Report",
-            "Scan every supported media file inside the selected project folder.",
-        ))
-        folder_row = QHBoxLayout()
+        panel.layout_box.addWidget(SectionHeading("Media Inventory", "Timeline JSON media catalogue"))
+        row = QHBoxLayout()
         self.folder_input = QLineEdit()
         self.folder_input.setPlaceholderText("Active project folder")
         self.folder_input.setReadOnly(True)
+        row.addWidget(self.folder_input, 1)
         self.scan_button = QPushButton("Scan Media")
         self.scan_button.setObjectName("PrimaryButton")
         self.scan_button.clicked.connect(self.scan)
-        folder_row.addWidget(self.folder_input, 1)
-        folder_row.addWidget(self.scan_button)
+        row.addWidget(self.scan_button)
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(lambda: self._worker.cancel() if self._worker else None)
-        folder_row.addWidget(self.cancel_button)
-        panel.layout_box.addLayout(folder_row)
-
-        metrics = QHBoxLayout()
-        self.summary = QLabel("No report generated")
+        row.addWidget(self.cancel_button)
+        panel.layout_box.addLayout(row)
+        row = QHBoxLayout()
+        self.summary = QLabel("No inventory generated")
         self.summary.setWordWrap(True)
-        metrics.addWidget(self.summary, 1)
+        row.addWidget(self.summary, 1)
         self.export_csv_button = QPushButton("Export CSV")
-        self.export_json_button = QPushButton("Export JSON")
-        self.export_csv_button.clicked.connect(lambda: self._export("csv"))
-        self.export_json_button.clicked.connect(lambda: self._export("json"))
-        self.export_csv_button.setEnabled(False)
-        self.export_json_button.setEnabled(False)
-        metrics.addWidget(self.export_csv_button)
-        metrics.addWidget(self.export_json_button)
-        panel.layout_box.addLayout(metrics)
+        self.export_json_button = QPushButton("Register & Export JSON")
+        self.export_json_button.setToolTip("Register the scanned media in the active project, then export its actual asset IDs.")
+        self.export_csv_button.setToolTip("Export a spreadsheet of the editing catalogue.")
+        for button, kind in ((self.export_csv_button, "csv"), (self.export_json_button, "json")):
+            button.setEnabled(False)
+            button.clicked.connect(lambda _checked=False, k=kind: self._export(k))
+            row.addWidget(button)
+        panel.layout_box.addLayout(row)
         root.addWidget(panel)
 
+        row = QHBoxLayout()
+        self.category = QComboBox()
+        self.category.addItem("All media", "")
+        for key, label in LABELS.items():
+            self.category.addItem(label, key)
+        self.category.currentIndexChanged.connect(self._filter)
+        row.addWidget(self.category)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Filter by filename, type, usage or health…")
+        self.search.setPlaceholderText("Search filename or category…")
         self.search.textChanged.connect(self._filter)
-        root.addWidget(self.search)
+        row.addWidget(self.search, 1)
+        root.addLayout(row)
         self.table = QTableWidget(0, len(self.HEADERS))
         self.table.setHorizontalHeaderLabels(self.HEADERS)
         self.table.setAlternatingRowColors(True)
@@ -145,7 +119,6 @@ class MediaInventoryWorkspace(QWidget):
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setSortingEnabled(True)
         root.addWidget(self.table, 1)
-
         self.status = QLabel("Ready")
         self.status.setObjectName("Muted")
         root.addWidget(self.status)
@@ -154,30 +127,32 @@ class MediaInventoryWorkspace(QWidget):
         self.project_context.projectUpdated.connect(self._project_changed)
         self._project_changed()
 
-    def _project_changed(self, *_args) -> None:
-        root = self.project_context.root
-        self.folder_input.setText(str(root) if root else "")
+    def _project_changed(self, *_args):
+        folder = self.project_context.root
+        self.folder_input.setText(str(folder) if folder else "")
         if self._worker and self._worker.isRunning():
             self._worker.cancel()
         self._report = None
+        self._registrations = []
         self.table.setRowCount(0)
-        self.summary.setText("Select or open a project, then scan its folder.")
+        self.summary.setText("Open a project and scan its media.")
         self.export_csv_button.setEnabled(False)
         self.export_json_button.setEnabled(False)
 
-    def scan(self) -> None:
-        project_root = Path(self.project_context.root).expanduser().resolve() if self.project_context.root else None
-        folder = str(project_root) if project_root and project_root.is_dir() else ""
-        if not folder:
-            QMessageBox.information(self, "Media Inventory", "Open a project first.")
+    def scan(self):
+        root = self.project_context.root
+        if not root or not Path(root).is_dir():
+            self.status.setText("Open a project first.")
             return
-        if self._worker is not None and self._worker.isRunning():
+        if self._worker is not None:
             return
-        self.scan_button.setEnabled(False)
-        self.status.setText("Scanning media and calculating duplicate hashes…")
+        self._project_changed()
+        self._scan_root = Path(root).resolve()
         self._scan_document = copy.deepcopy(self.project_context.document)
-        self._worker = _InventoryWorker(folder, self._scan_document, self._hash_cache, self)
+        self.scan_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
+        self.status.setText("Scanning editing media…")
+        self._worker = _InventoryWorker(self._scan_root, self._scan_document, self)
         self._worker.progress.connect(self.status.setText)
         self._worker.completed.connect(self._show_report)
         self._worker.failed.connect(self._scan_failed)
@@ -191,87 +166,84 @@ class MediaInventoryWorkspace(QWidget):
             self._worker.deleteLater()
         self._worker = None
 
-    def _filter(self, value):
-        value = value.casefold()
-        for row in range(self.table.rowCount()):
-            self.table.setRowHidden(row, not any(value in self.table.item(row, col).text().casefold()
-                for col in range(self.table.columnCount()) if self.table.item(row, col)))
+    def _filter(self, *_args):
+        value = self.search.text().casefold()
+        category = self.category.currentData()
+        for index in range(self.table.rowCount()):
+            item = self.table.item(index, 1)
+            match = not category or (item and item.data(Qt.ItemDataRole.UserRole) == category)
+            match = match and any(value in self.table.item(index, col).text().casefold()
+                                  for col in range(self.table.columnCount()) if self.table.item(index, col))
+            self.table.setRowHidden(index, not match)
 
-    def _scan_failed(self, message: str) -> None:
-        diagnostic_event("preprocess.media-inventory", "%s", message, level=40)
-        self.status.setText("Scan failed")
+    def _scan_failed(self, message):
+        self.status.setText(message)
         if message != "Scan cancelled.":
-            QMessageBox.warning(self, "Media Inventory", message)
-        else:
-            self.status.setText(message)
+            diagnostic_event("preprocess.media-inventory", "%s", message, level=40)
 
-    def _show_report(self, report: dict) -> None:
-        diagnostic_event("preprocess.media-inventory", "Inventory report ready")
-        if (not self.project_context.root or str(Path(self.project_context.root).resolve()) != report["folder"] or
-                self._scan_document != self.project_context.document):
+    def _show_report(self, result):
+        if (not self.project_context.root or Path(self.project_context.root).resolve() != self._scan_root
+                or self._scan_document != self.project_context.document):
             self.status.setText("Project changed; scan again.")
             return
-        self._report = report
-        rows = report["rows"]
+        self._report, self._registrations = result
+        entries = self._report["categories"]
+        rows = [(category, row) for category, group in entries.items() for row in group]
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(rows))
-        for row_index, row in enumerate(rows):
-            resolution = (
-                f'{row["width"]} × {row["height"]}'
-                if row.get("width") and row.get("height") else "—"
-            )
-            values = [
-                row["relative_path"], row["media_type"].title(), row["extension"],
-                _format_size(int(row["size_bytes"])), _format_duration(row.get("duration")),
-                resolution, f'{row["frame_rate"]:.3g}' if row.get("frame_rate") else "—",
-                row["status"], "Yes" if row["duplicate"] else "No", str(len(row.get("near_duplicates", []))), row.get("probe_status", "unknown"),
-            ]
-            for column, value in enumerate(values):
-                numeric = {3:row["size_bytes"],4:row.get("duration") or -1,6:row.get("frame_rate") or -1}
-                item = _NumericItem(value) if column in numeric else QTableWidgetItem(value)
-                if column in numeric:item.setData(Qt.ItemDataRole.UserRole,numeric[column])
-                if column in (3, 6):
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                if column == 9: item.setToolTip("\n".join(row.get("near_duplicates", [])))
-                self.table.setItem(row_index, column, item)
+        for i, (category, row) in enumerate(rows):
+            duration = row.get("duration")
+            fps = row.get("fps")
+            resolution = f'{row["width"]} × {row["height"]}' if row.get("width") and row.get("height") else "—"
+            values = [row["relative_path"], LABELS[category], f"{duration:.3f}" if duration is not None else "—",
+                      resolution, f"{fps:.3f}" if fps else "—", "Yes" if row["has_audio"] else "No", str(row["usage_count"])]
+            numeric = {2: duration if duration is not None else -1, 4: fps or -1, 6: row["usage_count"]}
+            for col, value in enumerate(values):
+                item = _NumericItem(value) if col in numeric else QTableWidgetItem(value)
+                if col in numeric:
+                    item.setData(Qt.ItemDataRole.UserRole, numeric[col])
+                if col == 1:
+                    item.setData(Qt.ItemDataRole.UserRole, category)
+                self.table.setItem(i, col, item)
         self.table.setSortingEnabled(True)
-        self._filter(self.search.text())
-        videos = sum(row["media_type"] == "video" for row in rows)
-        images = sum(row["media_type"] == "image" for row in rows)
-        audio = sum(row["media_type"] == "audio" for row in rows)
-        duplicates = sum(row["duplicate"] for row in rows)
-        referenced = sum(row["status"] == "Referenced" for row in rows)
-        self.summary.setText(
-            f'{len(rows)} files  ·  {videos} videos  ·  {images} images  ·  {audio} audio'
-            f'  ·  {_format_size(report["total_bytes"])}  ·  {referenced} referenced'
-            f'  ·  {duplicates} duplicate entries  ·  {len(report.get("missing_paths", []))} missing references'
-        )
-        self.status.setText(f'Report ready · {report["folder"]}')
-        if report.get("missing_paths"):
-            self.summary.setToolTip("\n".join(report["missing_paths"]))
-        else:self.summary.setToolTip("")
-        self.export_csv_button.setEnabled(True)
-        self.export_json_button.setEnabled(True)
+        self._filter()
+        self.summary.setText("  ·  ".join([f"{len(rows)} assets"] + [
+            f"{len(group)} {LABELS[key]}" for key, group in entries.items() if group]))
+        self.status.setText("Inventory ready for JSON export.")
+        self.export_csv_button.setEnabled(bool(rows))
+        self.export_json_button.setEnabled(bool(rows))
 
-    def _export(self, kind: str) -> None:
-        if not self._report:
+    def _export(self, kind):
+        if not self._report or not self._scan_root:
             return
-        suffix = kind
-        filename = f"media-inventory.{suffix}"
-        path = str(Path(self._report["folder"]) / filename)
+        if (not self.project_context.root or Path(self.project_context.root).resolve() != self._scan_root
+                or self.project_context.document != self._scan_document):
+            self.status.setText("Project changed; scan again.")
+            return
+        report, registrations = self._report, self._registrations
+        path = self._scan_root / f"media-inventory.{kind}"
+        temporary = path.with_suffix(path.suffix + ".tmp")
         try:
+            if temporary.is_symlink() or path.is_symlink():
+                raise ValueError("Unsafe inventory export location.")
             if kind == "json":
-                payload = dict(self._report)
-                Path(path).write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+                updated = register_timeline_inventory(self._scan_root, self.project_context.document, registrations)
+                temporary.write_text(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
+                if updated != self.project_context.document:
+                    self.project_context.replace_document_undoable(updated, "Register Timeline Inventory Media")
+                self._scan_document = copy.deepcopy(self.project_context.document)
+                self._show_report((report, registrations))
             else:
-                with open(path, "w", newline="", encoding="utf-8-sig") as stream:
-                    writer = csv.DictWriter(stream, fieldnames=list(self._report["rows"][0].keys()) if self._report["rows"] else [
-                        "asset_id", "path", "relative_path", "filename", "media_type", "extension",
-                        "size_bytes", "duration", "width", "height", "frame_rate", "has_audio",
-                        "has_video", "status", "sha256", "duplicate",
-                    ])
+                fields = ["category", "asset_id", "filename", "relative_path", "media_type", "duration",
+                          "width", "height", "aspect_ratio", "fps", "has_audio", "keyword", "usage_count"]
+                with temporary.open("w", newline="", encoding="utf-8-sig") as stream:
+                    writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
                     writer.writeheader()
-                    writer.writerows(self._report["rows"])
-            self.status.setText(f"Exported report · {path}")
-        except OSError as exc:
-            QMessageBox.warning(self, "Export Report", str(exc))
+                    for category, entries in report["categories"].items():
+                        writer.writerows({"category": category, **entry} for entry in entries)
+            os.replace(temporary, path)
+            self.status.setText(f"Exported · {path.name}")
+        except (OSError, ValueError, RuntimeError) as exc:
+            if not temporary.is_symlink():
+                temporary.unlink(missing_ok=True)
+            self.status.setText(f"Export failed: {exc}")

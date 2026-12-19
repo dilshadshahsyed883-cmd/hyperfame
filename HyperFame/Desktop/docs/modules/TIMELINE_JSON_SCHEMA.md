@@ -164,3 +164,27 @@ All four must be approved for the Planner to report Ready. Approval fingerprints
 - Project media files are never changed by timeline import/export.
 - Export adapters remain responsible for checking their own feature compatibility. A valid timeline JSON does not imply that every renderer supports every effect or keyframe.
 - The optional HyperFrames and remote GPU Worker integrations remain optional; ordinary project editing does not depend on them.
+
+
+## Editing catalogue export
+
+In Pre-Process → Media Inventory, scan the active project and choose **Register & Export JSON**.
+The resulting project-local `media-inventory.json` uses schema
+`hyperfame.media_inventory`, version 1, with project settings, seconds as the time unit,
+and categorized asset arrays. Every exported `asset_id` is registered in the active
+project, so timeline scenes and native clips can reference it directly.
+
+- Images, B-roll, supporting clips (including S1C1-style names), narration sections,
+  music, intro/outro, sound effects, overlays and other audio are grouped separately.
+- Entries include portable relative paths, media type, source duration for timed media,
+  applicable visual dimensions, FPS, audio presence, keywords and timeline use counts.
+- Sectioned narration includes verified section timing, clip insertion identifiers and
+  existing section-local transcript cues when the manifest/transcript matches the audio.
+  The assembled narration is included only if individual sections are unavailable.
+- Temporary, proxy, preview, export and diagnostic files are not editing candidates.
+  A generated HyperFrames asset is included only when it is registered as project media.
+- The scan is read-only. Register & Export adds or refreshes scanned asset records
+  through the project's undoable document update; it does not change the timeline or
+  rewrite source media. It never reconnects a missing asset by filename alone.
+- CSV is a review aid; use the registered JSON export as the source of timeline asset IDs.
+  The separate headless diagnostic inventory remains unchanged.

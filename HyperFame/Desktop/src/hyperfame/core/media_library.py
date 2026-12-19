@@ -9,7 +9,7 @@ import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterator
-from hyperfame.core.media_tools import hidden_subprocess_options
+from hyperfame.core.media_tools import hidden_subprocess_options, find_media_tool
 
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".wmv", ".ts", ".m2ts", ".mpeg", ".mpg"}
@@ -96,18 +96,18 @@ def _rate(value: str | None) -> float | None:
         return None
 
 
-def scan_media_folder(folder: str | Path, *, probe_metadata: bool = True, cancel_event=None, progress=None) -> list[MediaAsset]:
+def scan_media_folder(folder: str | Path, *, probe_metadata: bool = True, cancel_event=None, progress=None, include=None) -> list[MediaAsset]:
     """Inventory supported media without moving, renaming or editing source files."""
     root = Path(folder).expanduser().resolve()
     if not root.is_dir():
         raise ValueError(f"Media folder does not exist: {root}")
-    ffprobe = shutil.which("ffprobe") if probe_metadata else None
+    ffprobe = find_media_tool("ffprobe") if probe_metadata else None
     assets: list[MediaAsset] = []
     for path in _walk_files(root):
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("Media scan cancelled.")
         kind = _media_type(path)
-        if kind is None:
+        if kind is None or (include is not None and not include(path, kind)):
             continue
         try:
             relative = path.relative_to(root).as_posix()
@@ -184,3 +184,4 @@ def referenced_media_paths(document: dict, root: Path) -> set[Path]:
                 visit(child)
     visit(document)
     return result
+
