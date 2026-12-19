@@ -41,7 +41,7 @@ jobs:
             if ($errors) { throw ($errors | Out-String) }
             Write-Host "$($_.Name): PASS"
           }
-      - name: Verify checkout without Git LFS
+      - name: Verify long-path checkout without Git LFS
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -59,6 +59,7 @@ jobs:
           Invoke-Checked 'git.exe' @('-C',$dest,'config','filter.lfs.required','true')
           Invoke-Checked 'git.exe' @('-C',$dest,'fetch',$origin,'HEAD')
           Checkout-HyperFramesReference -SourceStage $dest
+          if ((& git.exe -C $dest config --local --get core.longpaths) -ne 'true') { throw 'Managed checkout must enable long paths' }
           if (-not (Select-String -LiteralPath (Join-Path $dest 'example.mp4') -Pattern 'git-lfs.github.com/spec/v1')) { throw 'LFS pointer missing' }
       - uses: actions/setup-python@v5
         with:

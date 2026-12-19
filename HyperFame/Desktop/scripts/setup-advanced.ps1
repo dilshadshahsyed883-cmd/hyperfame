@@ -67,6 +67,9 @@ function Checkout-HyperFramesReference {
     # The published npm CLI is the runtime. This checkout is reference source,
     # so LFS example/media pointer files are sufficient. Explicit per-command
     # overrides also work when Git LFS is configured globally but not installed.
+    # Upstream test fixtures have deeply nested paths. Enable long paths only
+    # in this managed Git checkout, not globally on the user's PC.
+    Invoke-Checked 'git.exe' @('-C',$SourceStage,'config','--local','core.longpaths','true')
     Invoke-Checked 'git.exe' @('-C',$SourceStage,'-c','filter.lfs.process=',
         '-c','filter.lfs.smudge=','-c','filter.lfs.clean=','-c','filter.lfs.required=false',
         'checkout','--detach','FETCH_HEAD')

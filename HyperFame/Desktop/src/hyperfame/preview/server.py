@@ -617,7 +617,7 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
        if(['multiply','screen','overlay','darken','lighten','difference','exclusion','hard-light','soft-light','color-dodge','color-burn'].includes(p.blend))surface.style.mixBlendMode=p.blend;
        const blur=Math.max(0,Math.min(50,safeNumber(p.blur,0)));
        const filter=String(p.filter||'').trim();
-       const safeFilter=/^[a-zA-Z0-9.%(),\s-]+$/.test(filter)?filter:'';
+       const safeFilter=/^[a-zA-Z0-9.%(),\\s-]+$/.test(filter)?filter:'';
        el.style.filter=[blur>0?'blur('+(blur/canvasHeight*100)+'cqh)':'',safeFilter].filter(Boolean).join(' ');
        if(p.backgroundColor&&/^#[0-9a-fA-F]{6}$/.test(p.backgroundColor))el.style.backgroundColor=p.backgroundColor;
      }
