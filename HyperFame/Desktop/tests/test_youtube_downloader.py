@@ -56,5 +56,66 @@ class YouTubeDownloaderBackendTests(unittest.TestCase):
             opts = build_ydl_options(DownloadOptions(output_dir=folder, quality="720p"))
             self.assertIn("height<=720", opts["format"])
 
+
+
+class QueueBehaviorTests(unittest.TestCase):
+    def test_three_modes_separate_streams_and_filenames(self):
+        with tempfile.TemporaryDirectory() as folder:
+            full = build_ydl_options(DownloadOptions(output_dir=folder, mode="video", quality="1080p"))
+            silent = build_ydl_options(DownloadOptions(output_dir=folder, mode="video_only", quality="1080p"))
+            audio = build_ydl_options(DownloadOptions(output_dir=folder, mode="audio"))
+            self.assertIn("+bestaudio", full["format"])
+            self.assertNotIn("bestaudio", silent["format"])
+            self.assertNotIn("bestvideo*", silent["format"])
+            self.assertIn("height<=1080", silent["format"])
+            self.assertIn("[video-only]", silent["outtmpl"])
+            self.assertNotEqual(silent["outtmpl"], full["outtmpl"])
+            self.assertEqual(audio["format"], "bestaudio/best")
+
+    def test_mixed_queue_retry_cancel_and_remove_persist(self):
+        from pathlib import Path
+        from hyperfame.modules.youtube_downloader.queue import DownloadQueue
+        with tempfile.TemporaryDirectory() as folder:
+            queue = DownloadQueue(Path(folder))
+            first, = queue.append(["https://youtu.be/abcdefghijk"], DownloadOptions(folder, mode="video_only"))
+            self.assertEqual(queue.append(["https://www.youtube.com/watch?v=abcdefghijk"], DownloadOptions(folder, mode="video_only")), [])
+            second, = queue.append([first.url], DownloadOptions(folder, mode="video"))
+            third, = queue.append(["https://youtu.be/abcdefghij2"], DownloadOptions(folder, mode="audio"))
+            first.status = "cancelled"
+            self.assertEqual(queue.next().id, second.id)
+            second.status = "completed"
+            third.status, third.detail = "failed", "Network error"
+            queue.save()
+            restored = DownloadQueue(Path(folder))
+            restored.load()
+            self.assertEqual([i.options.mode for i in restored.items], ["video_only", "video", "audio"])
+            self.assertEqual(restored.retry({third.id}), 1)
+            self.assertEqual(restored.next().id, third.id)
+            self.assertEqual(restored.retry({first.id}), 1)
+            restored.clear_completed()
+            restored.save()
+            restored.load()
+            self.assertEqual([i.id for i in restored.items], [first.id, third.id])
+            self.assertEqual(restored.next().id, first.id)
+
+    def test_legacy_history_migrates_and_interrupted_jobs_recover(self):
+        import json
+        from dataclasses import asdict
+        from pathlib import Path
+        from hyperfame.modules.youtube_downloader.queue import DownloadQueue
+        with tempfile.TemporaryDirectory() as folder:
+            queue = DownloadQueue(Path(folder))
+            url = "https://www.youtube.com/watch?v=abcdefghijk"
+            queue.path.write_text(json.dumps({"pending":[url], "results":[{"url":url,"status":"failed"}],
+                "options":asdict(DownloadOptions(folder, mode="video"))}))
+            queue.load()
+            self.assertEqual(len(queue.items), 1)
+            self.assertEqual(queue.items[0].options.mode, "video")
+            queue.retry({queue.items[0].id})
+            queue.items[0].status = "running"
+            queue.save()
+            queue.load()
+            self.assertEqual(queue.next().status, "pending")
+
 if __name__ == "__main__":
     unittest.main()

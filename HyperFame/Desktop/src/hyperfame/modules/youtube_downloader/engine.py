@@ -32,7 +32,7 @@ class DownloadCancelled(InterruptedError):
 @dataclass
 class DownloadOptions:
     output_dir: str
-    mode: str = "video"                 # video | audio
+    mode: str = "video"                 # video (full) | video_only | audio
     quality: str = "best"               # best | 2160p ... 360p
     container: str = "mp4"              # mp4 | mkv | webm
     audio_format: str = "mp3"           # mp3 | m4a | wav | flac | opus
@@ -121,8 +121,8 @@ def parse_rate_limit(value: str) -> int | None:
 def validate_options(options: DownloadOptions) -> DownloadOptions:
     if not isinstance(options, DownloadOptions):
         raise TypeError("options must be a DownloadOptions instance.")
-    if options.mode not in ("video", "audio"):
-        raise ValueError("mode must be video or audio.")
+    if options.mode not in ("video", "video_only", "audio"):
+        raise ValueError("mode must be video, video_only or audio.")
     if options.quality not in QUALITY_HEIGHTS:
         raise ValueError("Unsupported video quality.")
     if options.container not in CONTAINERS or options.audio_format not in AUDIO_FORMATS:
@@ -175,6 +175,14 @@ def build_ydl_options(options: DownloadOptions, *, progress_hook=None, cancel_ev
     template = options.filename_template
     if options.mode == "audio":
         format_selector = "bestaudio/best"
+    elif options.mode == "video_only":
+        height = QUALITY_HEIGHTS[options.quality]
+        cap = "" if height is None else f"[height<={height}]"
+        # Strictly select a video-only stream; never silently include audio.
+        preferred = f"[ext={options.container}]" if options.container in ("mp4", "webm") else ""
+        format_selector = f"bestvideo{cap}{preferred}/bestvideo{cap}" if preferred else f"bestvideo{cap}"
+        # Keep silent assets separate from existing full video downloads.
+        template = template.replace(".%(ext)s", " [video-only].%(ext)s") if ".%(ext)s" in template else template + " [video-only].%(ext)s"
     elif options.format_selector.strip():
         format_selector = options.format_selector.strip()
     else:
@@ -233,6 +241,9 @@ def build_ydl_options(options: DownloadOptions, *, progress_hook=None, cancel_ev
         }]
         if options.keep_video:
             result["keepvideo"] = True
+    elif options.mode == "video_only":
+        # Convert when the selected stream is in a different container.
+        result["postprocessors"] = [{"key": "FFmpegVideoConvertor", "preferedformat": options.container}]
     else:
         result["merge_output_format"] = options.container
         if options.container == "mp4":
@@ -368,4 +379,3 @@ def download_youtube(url, options: DownloadOptions, *, progress=None):
     job = YouTubeDownloadJob(url=url, options=options)
     job.run(progress=progress)
     return job
-

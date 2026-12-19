@@ -3,12 +3,9 @@ from __future__ import annotations
 
 from pathlib import Path
 from hyperfame.core.diagnostic_logs import event as diagnostic_event
-import threading
-import tempfile
 import json
-from dataclasses import asdict
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, Signal, Qt
 from PySide6.QtWidgets import (
     QComboBox, QFormLayout, QFrame, QHBoxLayout,
     QLabel, QMessageBox, QProgressBar, QPushButton, QDialog, QDialogButtonBox,
@@ -16,86 +13,40 @@ from PySide6.QtWidgets import (
     QTextEdit, QVBoxLayout, QWidget,
 )
 
-from hyperfame.modules.youtube_downloader import DownloadOptions, YouTubeDownloadJob
+from hyperfame.modules.youtube_downloader import DownloadOptions, YouTubeDownloadJob, normalize_youtube_url, validate_options
+from hyperfame.modules.youtube_downloader.queue import DownloadQueue, MODE_LABELS
 
 
 class _DownloadWorker(QThread):
+    """Single-source worker; the UI owns queue scheduling and persistence."""
     progress = Signal(dict)
     completed = Signal(dict)
     failed = Signal(str)
-    item_started = Signal(int)
-    item_finished = Signal(int, dict)
-    queue_state = Signal(str)
 
-    def __init__(self, url: str, options: DownloadOptions, parent=None, metadata_only=False):
+    def __init__(self, url, options, parent=None, metadata_only=False, item_id=None):
         super().__init__(parent)
-        self.urls = [u.strip() for u in url.splitlines() if u.strip()]
-        self.options = options
-        self.job = YouTubeDownloadJob(self.urls[0], options)
-        self.cancelled = threading.Event()
-        self.paused = threading.Event()
+        self.job = YouTubeDownloadJob(url, options)
         self.metadata_only = metadata_only
-
-    def _save_queue(self, pending, results):
-        # Project-local recovery state; never launches a job automatically.
-        path=Path(self.options.output_dir)/".youtube-queue.json"
-        if path.is_symlink():
-            raise ValueError("Unsafe queue state path")
-        temp = None
-        try:
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                             prefix=".youtube-queue-", suffix=".tmp", delete=False) as handle:
-                temp = Path(handle.name)
-                json.dump({"pending": pending, "results": results, "options": asdict(self.options)}, handle, indent=2)
-            temp.replace(path)
-        finally:
-            if temp is not None:
-                temp.unlink(missing_ok=True)
+        self.item_id = item_id
+        self.stop_queue = False
 
     def run(self):
         try:
             if self.metadata_only:
-                self.completed.emit({"status":"metadata", "metadata":self.job.metadata()})
-                return
-            results = []
-            pending=list(self.urls)
-            self._save_queue(pending,results)
-            for index, url in enumerate(self.urls, 1):
-                if self.paused.is_set() and not self.cancelled.is_set():
-                    self.queue_state.emit("Paused · resume to continue pending sources")
-                    while self.paused.is_set() and not self.cancelled.wait(0.15):
-                        pass
-                if self.cancelled.is_set():
-                    break
-                self.job = YouTubeDownloadJob(url, self.options)
-                if self.cancelled.is_set():
-                    self.job.cancel()
-                    break
-                self.item_started.emit(index - 1)
-                try:
-                    result = self.job.run(progress=lambda event: self.progress.emit(dict(event, queue_index=index, queue_total=len(self.urls))))
-                    results.append(dict(result or {"status":"cancelled"},url=url))
-                    if results[-1]["status"]=="completed":pending.remove(url)
-                except Exception as exc:
-                    results.append({"status":"failed","url":url,"error":str(exc)})
-                self.item_finished.emit(index - 1, results[-1])
-                self._save_queue(pending,results)
-            completed=sum(r["status"]=="completed" for r in results)
-            state="cancelled" if self.cancelled.is_set() else "completed" if completed==len(self.urls) else "partial" if completed else "failed"
-            self.completed.emit({"status":state,"completed":completed,"total":len(self.urls),"results":results})
+                self.completed.emit({"status": "metadata", "metadata": self.job.metadata()})
+            else:
+                result = self.job.run(progress=self.progress.emit)
+                self.completed.emit(result or {"status": "cancelled"})
         except Exception as exc:
             self.failed.emit(str(exc))
 
-    def pause(self, checked):
-        if checked:
-            self.paused.set()
-        else:
-            self.paused.clear()
+    def cancel_current(self):
+        self.job.cancel()
 
     def cancel(self):
-        self.cancelled.set()
-        self.paused.clear()
-        self.job.cancel()
+        # Global Pre-Process cancel-all / close must stop the entire queue.
+        self.stop_queue = True
+        self.cancel_current()
 
 
 class YouTubeDownloaderWorkspace(QWidget):
@@ -108,6 +59,10 @@ class YouTubeDownloaderWorkspace(QWidget):
         self.output_dir = Path(project_context.root).resolve() if project_context.root else None
         self._queue_project = None
         self._details = []
+        self.model = None
+        self._paused = False
+        self._run_queue = False
+        self._queue_error = False
         self._build()
 
     def _build(self):
@@ -129,11 +84,13 @@ class YouTubeDownloaderWorkspace(QWidget):
         form.addRow(self.url)
 
         self.mode = QComboBox()
-        self.mode.addItem("Video", "video")
-        self.mode.addItem("Audio only", "audio")
+        self.mode.addItem("Video Only", "video_only")
+        self.mode.addItem("Full Video", "video")
+        self.mode.addItem("Audio Only", "audio")
 
         self.quality = QComboBox()
         self.quality.addItems(["Best available", "4K · 2160p", "1440p", "1080p", "720p", "480p", "360p"])
+        self.quality.setCurrentText("1080p")
 
         self.container = QComboBox()
         self.container.addItems(["MP4", "MKV", "WebM"])
@@ -166,14 +123,20 @@ class YouTubeDownloaderWorkspace(QWidget):
         self.output_label.setWordWrap(True)
         form.addRow("Save to project folder", self.output_label)
 
-        self.start_button = QPushButton("Download")
+        self.start_button = QPushButton("Add to Queue & Start")
         self.start_button.setObjectName("PrimaryButton")
         self.start_button.clicked.connect(self._start)
+        self.cancel_button = QPushButton("Cancel Current")
+        self.cancel_button.clicked.connect(self._cancel_current)
+        self.retry_failed_button = QPushButton("Retry Failed")
+        self.retry_failed_button.clicked.connect(self._retry_failed)
         actions = QHBoxLayout()
         self.preview_button = QPushButton("Preview metadata")
         self.preview_button.clicked.connect(lambda: self._start(metadata_only=True))
         actions.addWidget(self.preview_button)
         actions.addWidget(self.start_button)
+        actions.addWidget(self.cancel_button)
+        actions.addWidget(self.retry_failed_button)
         actions.addStretch(1)
         form.addRow("", actions)
 
@@ -191,6 +154,8 @@ class YouTubeDownloaderWorkspace(QWidget):
         self.queue_summary.setObjectName("Muted")
         toolbar.addWidget(self.queue_summary)
         toolbar.addStretch(1)
+        queue_layout.addLayout(toolbar)
+        queue_actions = QHBoxLayout()
 
         self.pause_button = QPushButton("Pause after current")
         self.pause_button.setCheckable(True)
@@ -198,30 +163,32 @@ class YouTubeDownloaderWorkspace(QWidget):
         self.pause_button.setEnabled(False)
         self.resume_button = QPushButton("Resume pending")
         self.resume_button.clicked.connect(self._resume)
-        self.cancel_button = QPushButton("Cancel queue")
-        self.cancel_button.setEnabled(False)
-        self.cancel_button.clicked.connect(self._cancel)
-        self.clear_finished_button = QPushButton("Clear completed")
+        self.retry_selected_button = QPushButton("Retry Selected")
+        self.retry_selected_button.clicked.connect(self._retry_selected)
+        self.clear_finished_button = QPushButton("Remove Completed")
         self.clear_finished_button.clicked.connect(self._clear_completed)
         self.details_button = QPushButton("Details")
         self.details_button.clicked.connect(self._show_details)
-        for button in (self.pause_button, self.resume_button, self.cancel_button,
+        for button in (self.pause_button, self.resume_button, self.retry_selected_button,
                        self.clear_finished_button, self.details_button):
-            toolbar.addWidget(button)
-        queue_layout.addLayout(toolbar)
+            queue_actions.addWidget(button)
+        queue_actions.addStretch(1)
 
-        self.queue = QTableWidget(0, 6)
-        self.queue.setHorizontalHeaderLabels(["Source", "Status", "Progress", "Speed", "ETA", "File / Error"])
+        self.queue = QTableWidget(0, 7)
+        self.queue.setHorizontalHeaderLabels(["Source", "Mode", "Status", "Progress", "Speed", "ETA", "File / Error"])
         self.queue.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.queue.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.queue.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.queue.setAlternatingRowColors(True)
         self.queue.verticalHeader().setVisible(False)
         header = self.queue.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for column in range(1, 5):
+        for column in range(1, 6):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
+        self.queue.itemSelectionChanged.connect(self._refresh_controls)
         queue_layout.addWidget(self.queue, 1)
+        queue_layout.addLayout(queue_actions)
 
         progress_row = QHBoxLayout()
         self.status = QLabel("Ready")
@@ -243,92 +210,116 @@ class YouTubeDownloaderWorkspace(QWidget):
 
     def _project_changed(self, *_args):
         root = self.project_context.root
-        self.output_dir = Path(root).expanduser().resolve() if root else None
-        self.output_label.setText(str(self.output_dir) if self.output_dir else "Open a project to set the output folder")
-        if self.output_dir != self._queue_project:
-            self._queue_project = self.output_dir
-            self._restore_queue()
+        output = Path(root).expanduser().resolve() if root else None
+        if output != self._queue_project:
+            self._queue_project = self.output_dir = output
+            self._paused = False
+            self._run_queue = False
+            self._queue_error = False
+            self._details.clear()
+            self.model = DownloadQueue(output) if output else None
+            if self.model:
+                try:
+                    self.model.load()
+                except (OSError, ValueError, TypeError, KeyError) as exc:
+                    self._queue_error = True
+                    self.status.setText(f"Queue recovery failed: {exc}")
+            self._render_rows()
+            self.progress.setValue(0)
+            if not self._queue_error:
+                self.status.setText("Ready")
+        self.output_label.setText(str(output) if output else "Open a project to set the output folder")
         self._refresh_controls()
 
-    def _saved_queue(self):
-        if not self.output_dir:
-            return {}
-        path = self.output_dir / ".youtube-queue.json"
-        if path.is_symlink() or not path.is_file():
-            return {}
+    def _persist(self):
+        if not self.model:
+            return False
         try:
-            state = json.loads(path.read_text(encoding="utf-8"))
-            return state if isinstance(state, dict) else {}
-        except (OSError, ValueError):
-            return {}
+            self.model.save()
+            return True
+        except (OSError, ValueError, TypeError) as exc:
+            self._queue_error = True
+            self._paused = True
+            diagnostic_event("preprocess.youtube-downloader", "Queue save failed: %s", exc, level=40)
+            self.status.setText(f"Queue save failed: {exc}")
+            self._refresh_controls()
+            return False
 
-    def _refresh_controls(self):
+    def _selected_ids(self):
+        return {self.queue.item(index.row(), 0).data(Qt.ItemDataRole.UserRole)
+                for index in self.queue.selectionModel().selectedRows() if self.queue.item(index.row(), 0)}
+
+    def _refresh_controls(self, *_args):
         busy = self.worker is not None
-        self.start_button.setEnabled(bool(self.output_dir) and not busy)
-        self.preview_button.setEnabled(bool(self.output_dir) and not busy)
-        self.resume_button.setEnabled(bool(self._saved_queue().get("pending")) and not busy)
-        self.pause_button.setEnabled(busy and not self.worker.metadata_only and not self.worker.cancelled.is_set())
-        self.cancel_button.setEnabled(busy and not self.worker.cancelled.is_set())
-        self.clear_finished_button.setEnabled(not busy and any(
-            self._cell(row, 1) == "Completed" for row in range(self.queue.rowCount())))
-        self.details_button.setEnabled(bool(self._details))
+        available = bool(self.model) and not self._queue_error
+        items = self.model.items if self.model else []
+        selected = self._selected_ids()
+        self.start_button.setEnabled(available)
+        self.preview_button.setEnabled(available and not busy)
+        self.resume_button.setEnabled(available and not busy and any(i.status == "pending" for i in items))
+        self.pause_button.setEnabled(available and busy and not self.worker.metadata_only)
+        self.cancel_button.setEnabled(busy and not self.worker.metadata_only and not self.worker.job.cancel_event.is_set())
+        self.clear_finished_button.setEnabled(available and any(i.status == "completed" for i in items))
+        self.retry_failed_button.setEnabled(available and any(i.status == "failed" for i in items))
+        self.retry_selected_button.setEnabled(available and any(i.id in selected and i.status in {"failed", "cancelled"} for i in items))
+        self.details_button.setEnabled(bool(self._details) or any(i.detail for i in items))
 
     def _cell(self, row, column):
         item = self.queue.item(row, column)
         return item.text() if item else ""
 
+    def _row(self, identifier):
+        for row in range(self.queue.rowCount()):
+            if self.queue.item(row, 0) and self.queue.item(row, 0).data(Qt.ItemDataRole.UserRole) == identifier:
+                return row
+        return -1
+
     def _set_row(self, row, **values):
         if not 0 <= row < self.queue.rowCount():
             return
-        columns = {"source": 0, "status": 1, "progress": 2, "speed": 3, "eta": 4, "detail": 5}
+        columns = {"source": 0, "mode": 1, "status": 2, "progress": 3, "speed": 4, "eta": 5, "detail": 6}
         for key, value in values.items():
             item = QTableWidgetItem(str(value))
             item.setToolTip(str(value))
             self.queue.setItem(row, columns[key], item)
 
-    def _add_row(self, source, status="Pending", progress="0%", detail=""):
+    def _append_row(self, item):
         row = self.queue.rowCount()
         self.queue.insertRow(row)
-        self._set_row(row, source=source, status=status, progress=progress,
-                      speed="—", eta="—", detail=detail)
+        self._set_row(row, source=item.url, mode=MODE_LABELS[item.options.mode],
+                      status="Downloading" if item.status == "running" else item.status.title(),
+                      progress="100%" if item.status == "completed" else "0%",
+                      speed="—", eta="—", detail=item.detail)
+        self.queue.item(row, 0).setData(Qt.ItemDataRole.UserRole, item.id)
+
+    def _render_rows(self):
+        self.queue.blockSignals(True)
+        self.queue.setRowCount(0)
+        if self.model:
+            for item in self.model.items:
+                self._append_row(item)
+        self.queue.blockSignals(False)
+        self._update_summary()
+        self._refresh_controls()
 
     def _update_summary(self):
         from collections import Counter
-        counts = Counter(self._cell(row, 1) for row in range(self.queue.rowCount()))
+        counts = Counter(i.status for i in self.model.items) if self.model else {}
         self.queue_summary.setText(f"{self.queue.rowCount()} sources" +
-            "".join(f" · {counts[state]} {state.lower()}" for state in
-                    ("Pending", "Downloading", "Processing", "Completed", "Failed", "Cancelled")
-                    if counts[state]))
-
-    def _restore_queue(self):
-        self.queue.setRowCount(0)
-        self._details.clear()
-        self.progress.setValue(0)
-        self.status.setText("Ready")
-        state = self._saved_queue()
-        pending = list(state.get("pending", [])) if isinstance(state.get("pending"), list) else []
-        for result in state.get("results", []) if isinstance(state.get("results"), list) else []:
-            if not isinstance(result, dict):
-                continue
-            source = str(result.get("url", ""))
-            status = str(result.get("status", "failed")).title()
-            self._add_row(source, status, "100%" if status == "Completed" else "0%",
-                          str(result.get("error", "")))
-            self._details.append(json.dumps(result, ensure_ascii=False, indent=2))
-            if status != "Completed" and source in pending:
-                pending.remove(source)
-        for url in pending:
-            self._add_row(str(url))
-        self._update_summary()
+            "".join(f" · {counts[state]} {state}" for state in
+                    ("pending", "running", "completed", "failed", "cancelled") if counts.get(state)))
 
     def _clear_completed(self):
-        if self.worker:
+        if not self.model:
             return
-        for row in reversed(range(self.queue.rowCount())):
-            if self._cell(row, 1) == "Completed":
-                self.queue.removeRow(row)
-        self._update_summary()
-        self._refresh_controls()
+        self.model.clear_completed()
+        if self._persist():
+            # Remove terminal rows only; preserve live progress and stable IDs.
+            for row in reversed(range(self.queue.rowCount())):
+                if self._cell(row, 2) == "Completed":
+                    self.queue.removeRow(row)
+            self._update_summary()
+            self._refresh_controls()
 
     def _show_details(self):
         dialog = QDialog(self)
@@ -337,7 +328,7 @@ class YouTubeDownloaderWorkspace(QWidget):
         layout = QVBoxLayout(dialog)
         details = QTextEdit()
         details.setReadOnly(True)
-        details.setPlainText("\n\n".join(self._details))
+        details.setPlainText("\n\n".join(self._details + [f"{item.url} · {MODE_LABELS[item.options.mode]} · {item.detail}" for item in self.model.items if item.detail]))
         layout.addWidget(details)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(dialog.reject)
@@ -345,10 +336,11 @@ class YouTubeDownloaderWorkspace(QWidget):
         dialog.exec()
 
     def _pause(self, checked):
-        if self.worker and not self.worker.metadata_only:
-            self.worker.pause(checked)
-            self.pause_button.setText("Resume queue" if checked else "Pause after current")
-            self.status.setText("Pause requested · finishing current source" if checked else "Queue resumed")
+        self._paused = checked
+        self.pause_button.setText("Resume queue" if checked else "Pause after current")
+        self.status.setText("Pause requested · finishing current source" if checked else "Queue resumed")
+        if not checked:
+            self._start_next()
 
     def _sync_mode(self):
         audio = self.mode.currentData() == "audio"
@@ -375,157 +367,189 @@ class YouTubeDownloaderWorkspace(QWidget):
             # Advanced options use the backend defaults; no extra UI controls.
         )
 
-    def _resume(self):
-        if not self.output_dir:return
-        try:
-            state=self._saved_queue()
-            pending=state["pending"]
-            if not pending:
-                self.status.setText("No pending sources.")
-                return
-            options=DownloadOptions(**state["options"])
-            options.output_dir=str(self.output_dir)
-            options.ffmpeg_location=""
-            if options.download_archive:
-                options.download_archive=str(self.output_dir/".youtube-download-archive.txt")
-            self.url.setPlainText("\n".join(pending))
-            self._start(resume_options=options)
-        except (OSError,ValueError,TypeError,KeyError) as exc:
-            QMessageBox.warning(self,"Resume queue",str(exc))
+    def _authorize(self):
+        return QMessageBox.question(self, "Authorized media",
+            "Download only media you own or have permission to save. Continue?") == QMessageBox.StandardButton.Yes
 
-    def _start(self, checked=False, metadata_only=False, resume_options=None):
-        if self.worker is not None:
+    def _resume(self):
+        if self.model and self.model.next() and self._authorize():
+            self._unpause()
+            self._start_next()
+
+    def _unpause(self):
+        self._run_queue = True
+        self._paused = False
+        self.pause_button.blockSignals(True)
+        self.pause_button.setChecked(False)
+        self.pause_button.setText("Pause after current")
+        self.pause_button.blockSignals(False)
+
+    def _retry_failed(self):
+        if self.model:
+            self._retry({item.id for item in self.model.items if item.status == "failed"})
+
+    def _retry_selected(self):
+        self._retry(self._selected_ids())
+
+    def _retry(self, identifiers):
+        if not self.model or not identifiers or not self._authorize():
             return
-        if not self.output_dir:
-            QMessageBox.information(self, "YouTube Downloader", "Open a project first.")
+        if self.model.retry(identifiers):
+            if not self._persist():
+                return
+            for item in self.model.items:
+                if item.id in identifiers and item.status == "pending":
+                    self._set_row(self._row(item.id), status="Pending", progress="0%", speed="—", eta="—", detail="")
+            self._update_summary()
+            self._unpause()
+            self._refresh_controls()
+            self._start_next()
+
+    def _start(self, checked=False, metadata_only=False):
+        if not self.model or self._queue_error:
             return
-        url = self.url.toPlainText().strip()
-        if not url:
+        urls = [line.strip() for line in self.url.toPlainText().splitlines() if line.strip()]
+        if not urls:
             QMessageBox.information(self, "YouTube Downloader", "Paste a YouTube URL first.")
             return
         try:
-            options = resume_options or self._options()
-            from hyperfame.modules.youtube_downloader import validate_options, normalize_youtube_url
-            validate_options(options)
-            urls=url.splitlines()
-            if metadata_only and len(urls)!=1:
-                raise ValueError("Preview one URL at a time.")
-            for item in urls:
-                if item.strip():normalize_youtube_url(item.strip(), allow_playlist=options.playlist)
-        except (TypeError, ValueError) as exc:
-            QMessageBox.warning(self, "Invalid download settings", str(exc))
-            return
-        if not metadata_only and QMessageBox.question(self, "Authorized media", "Download only media you own or have permission to save. Continue?") != QMessageBox.StandardButton.Yes:
-            return
-        self.progress.setValue(0)
-        self._details.clear()
-        if not metadata_only:
-            self.queue.setRowCount(0)
-            for item in url.splitlines():
-                if item.strip():
-                    self._add_row(item.strip())
+            options = validate_options(self._options())
+            urls = [normalize_youtube_url(url, options.playlist) for url in urls]
+            if metadata_only:
+                if self.worker or len(urls) != 1:
+                    raise ValueError("Preview one URL at a time when the queue is idle.")
+                self.status.setText("Fetching metadata…")
+                self._launch(_DownloadWorker(urls[0], options, self, metadata_only=True))
+                return
+            if not self._authorize():
+                return
+            added = self.model.append(urls, options)
+            if not added:
+                self.status.setText("These sources with the same settings are already queued.")
+                return
+            if not self._persist():
+                return
+            for item in added:
+                self._append_row(item)
+            self.url.clear()
+            self._unpause()
             self._update_summary()
-        self.status.setText("Fetching metadata…" if metadata_only else "Starting download…")
-        self.pause_button.blockSignals(True)
-        self.pause_button.setChecked(False)
-        self.pause_button.setText("Pause after current")
-        self.pause_button.blockSignals(False)
-        self.worker = _DownloadWorker(url, options, self, metadata_only)
-        self.worker.progress.connect(self._on_progress)
-        self.worker.item_started.connect(self._on_item_started)
-        self.worker.item_finished.connect(self._on_item_finished)
-        self.worker.queue_state.connect(self.status.setText)
-        self.worker.completed.connect(self._on_completed)
-        self.worker.failed.connect(self._on_failed)
-        self.worker.finished.connect(self._worker_finished)
+            self._refresh_controls()
+            self._start_next()
+        except (TypeError, ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Invalid download settings", str(exc))
+
+    def _start_next(self):
+        if self.worker or self._paused or not self._run_queue or self._queue_error or not self.model:
+            return
+        item = self.model.next()
+        if not item:
+            self._run_queue = False
+            self._update_summary()
+            self._refresh_controls()
+            return
+        item.status = "running"
+        if not self._persist():
+            item.status = "pending"
+            return
+        self._set_row(self._row(item.id), status="Downloading", progress="0%", speed="—", eta="—", detail="")
+        self.progress.setValue(0)
+        self.status.setText("Starting download…")
+        self._update_summary()
+        self._launch(_DownloadWorker(item.url, item.options, self, item_id=item.id))
+
+    def _launch(self, worker):
+        self.worker = worker
+        worker.progress.connect(self._on_progress)
+        worker.completed.connect(self._on_completed)
+        worker.failed.connect(self._on_failed)
+        worker.finished.connect(self._worker_finished)
         self._refresh_controls()
-        self.worker.start()
+        worker.start()
 
-    def _on_item_started(self, row):
-        self._set_row(row, status="Downloading")
-        self._update_summary()
-
-    def _on_item_finished(self, row, result):
-        state = str(result.get("status", "failed")).title()
-        diagnostic_event("preprocess.youtube-downloader", "Source %s: %s %s", row + 1, state, result.get("error", ""), level=40 if state == "Failed" else 20)
-        self._set_row(row, status=state, progress="100%" if state == "Completed" else self._cell(row, 2),
-                      speed="—", eta="—", detail=result.get("error") or self._cell(row, 5))
-        self._details.append(json.dumps(result, ensure_ascii=False, indent=2))
-        self._update_summary()
-        self.details_button.setEnabled(True)
+    def _active_item(self):
+        if self.worker and self.model:
+            return next((i for i in self.model.items if i.id == self.worker.item_id), None)
+        return None
 
     def _on_progress(self, event):
-        status = event.get("status", "")
-        row = event.get("queue_index", 1) - 1
+        item = self._active_item()
+        if not item:
+            return
+        row = self._row(item.id)
+        status = event.get("status")
         if status == "downloading":
             total = event.get("total_bytes") or event.get("total_bytes_estimate")
             downloaded = event.get("downloaded_bytes")
-            fraction = None
-            if total and downloaded is not None:
-                fraction=min(0.99,downloaded/total)
-                self.progress.setValue(int(100*(event.get("queue_index",1)-1+fraction)/event.get("queue_total",1)))
-            speed = event.get("speed")
-            eta = event.get("eta")
-            detail = f"Downloading · {Path(event.get('filename') or 'media').name}"
-            if speed:
-                detail += f" · {speed / 1024 / 1024:.1f} MB/s"
-            if eta is not None:
-                detail += f" · ETA {int(eta)}s"
-            self.status.setText(detail)
-            changed = self._cell(row, 1) != "Downloading"
-            self._set_row(row, status="Downloading",
-                          progress=f"{fraction*100:.1f}%" if fraction is not None else "—",
-                          speed=f"{speed/1024/1024:.1f} MB/s" if speed else "—",
-                          eta=f"{int(eta)} s" if eta is not None else "—",
-                          detail=Path(event.get("filename") or "media").name)
-            if changed:
-                self._update_summary()
+            fraction = min(.99, downloaded / total) if total and downloaded is not None else None
+            if fraction is not None:
+                self.progress.setValue(int(100 * fraction))
+            speed, eta = event.get("speed"), event.get("eta")
+            filename = Path(event.get("filename") or "media").name
+            self.status.setText(f"Downloading · {filename}")
+            self._set_row(row, status="Downloading", progress=f"{fraction * 100:.1f}%" if fraction is not None else "—",
+                          speed=f"{speed / 1024 / 1024:.1f} MB/s" if speed else "—",
+                          eta=f"{int(eta)} s" if eta is not None else "—", detail=filename)
         elif status == "finished":
             self.status.setText("Processing downloaded media…")
             self._set_row(row, status="Processing", speed="—", eta="—")
-            self._update_summary()
-        elif status:
-            self.status.setText(str(status).replace("_", " ").title())
 
     def _on_completed(self, result):
-        state = result.get("status", "completed")
-        if state == "metadata":
-            self._details.append(json.dumps(result["metadata"], indent=2, ensure_ascii=False))
+        if result.get("status") == "metadata":
+            self._details.append(json.dumps(result["metadata"], ensure_ascii=False, indent=2))
             self.status.setText("Metadata ready")
-            self.details_button.setEnabled(True)
+            self._refresh_controls()
             self._show_details()
             return
-        complete = result.get("completed", 0)
-        total = result.get("total", 0)
-        self.progress.setValue(round(100 * complete / total) if total else 0)
-        self.status.setText(f"{state.title()} · {complete}/{total} sources")
-        self._update_summary()
-    
+        self._finish_item(result.get("status", "failed"), result.get("error") or "")
+
     def _on_failed(self, message):
-        diagnostic_event("preprocess.youtube-downloader", "%s", message, level=40)
-        self.status.setText("Download failed.")
-        self._details.append(message)
-        if self.worker and not self.worker.metadata_only:
-            for row in range(self.queue.rowCount()):
-                if self._cell(row, 1) in {"Downloading", "Processing"}:
-                    self._set_row(row, status="Failed", detail=message, speed="—", eta="—")
+        if self.worker and self.worker.metadata_only:
+            self._details.append(message)
+            self.status.setText("Metadata request failed.")
+            diagnostic_event("preprocess.youtube-downloader", "%s", message, level=40)
+            self._refresh_controls()
+        else:
+            self._finish_item("failed", message)
+
+    def _finish_item(self, status, detail):
+        item = self._active_item()
+        if not item:
+            return
+        item.status = status if status in {"completed", "cancelled", "failed"} else "failed"
+        row = self._row(item.id)
+        item.detail = detail or (self._cell(row, 6) if row >= 0 and status == "completed" else "")
+        self._set_row(row, status=item.status.title(), progress="100%" if item.status == "completed" else self._cell(row, 3),
+                      speed="—", eta="—", detail=item.detail)
+        diagnostic_event("preprocess.youtube-downloader", "%s · %s: %s", MODE_LABELS[item.options.mode],
+                         item.status, item.detail, level=40 if item.status == "failed" else 20)
+        if item.status == "completed":
+            self.progress.setValue(100)
+        self.status.setText(item.status.title())
+        self._persist()
         self._update_summary()
-        self.details_button.setEnabled(True)
+        self._refresh_controls()
 
     def _worker_finished(self):
-        if self.worker:
-            self.worker.deleteLater()
+        worker = self.worker
+        if not worker:
+            return
+        if worker.item_id and self._active_item() and self._active_item().status == "running":
+            self._finish_item("cancelled" if worker.job.cancel_event.is_set() else "failed", "Worker ended without a result")
+        if worker.stop_queue:
+            self._paused = True
+            self._run_queue = False
         self.worker = None
-        self.pause_button.blockSignals(True)
-        self.pause_button.setChecked(False)
-        self.pause_button.setText("Pause after current")
-        self.pause_button.blockSignals(False)
-        self._project_changed()
+        worker.deleteLater()
+        if self._paused:
+            self.status.setText("Queue paused · resume pending sources")
+        self._refresh_controls()
+        self._start_next()
 
-    def _cancel(self):
-        if self.worker and self.worker.isRunning():
-            self.worker.cancel()
-            self.status.setText("Cancelling…")
+    def _cancel_current(self):
+        if self.worker:
+            self.worker.cancel_current()
+            self.status.setText("Cancelling current source…")
             self._refresh_controls()
 
     def closeEvent(self, event):
