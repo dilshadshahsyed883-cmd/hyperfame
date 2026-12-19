@@ -9,6 +9,18 @@ function Test-PinnedTunnelVersion {
     } catch { return $false }
 }
 
+function Get-TunnelReleaseChecksum {
+    param([string]$ChecksumFile,[string]$Archive)
+    # Read from disk as UTF-8: Windows PowerShell may expose an
+    # application/octet-stream HTTP response as byte[] instead of text.
+    $pattern = '^(?<hash>[0-9A-Fa-f]{64})\s+\*?' + [regex]::Escape($Archive) + '\s*$'
+    $lines = @(Get-Content -LiteralPath $ChecksumFile -Encoding UTF8 | Where-Object { $_ -match $pattern })
+    if ($lines.Count -ne 1 -or $lines[0] -notmatch $pattern) {
+        throw 'Official tunnel-client archive checksum is missing or ambiguous.'
+    }
+    return $Matches.hash
+}
+
 function Install-HyperFameTunnel {
     param([string]$Root,[string]$Stage)
     $version = 'v0.0.21'
@@ -43,11 +55,9 @@ function Install-HyperFameTunnel {
     $zip = Join-Path $Stage $archive
     Write-Host "Downloading official OpenAI tunnel-client $version ($arch)..."
     Invoke-WebRequest -UseBasicParsing -Uri "$base/$archive" -OutFile $zip
-    $checksumText = (Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS.txt").Content
-    $pattern = '^(?<hash>[0-9A-Fa-f]{64})\s+\*?' + [regex]::Escape($archive) + '\s*$'
-    $line = $checksumText -split '\r?\n' | Where-Object { $_ -match $pattern } | Select-Object -First 1
-    if (-not $line -or $line -notmatch $pattern) { throw 'Official tunnel-client archive checksum is missing.' }
-    $expected = $Matches.hash
+    $checksumFile = Join-Path $Stage 'SHA256SUMS.txt'
+    Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS.txt" -OutFile $checksumFile
+    $expected = Get-TunnelReleaseChecksum -ChecksumFile $checksumFile -Archive $archive
     if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine $expected) {
         throw 'Tunnel-client archive checksum mismatch; not installing.'
     }

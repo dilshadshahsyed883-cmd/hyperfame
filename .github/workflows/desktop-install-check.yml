@@ -61,11 +61,31 @@ jobs:
           Checkout-HyperFramesReference -SourceStage $dest
           if ((& git.exe -C $dest config --local --get core.longpaths) -ne 'true') { throw 'Managed checkout must enable long paths' }
           if (-not (Select-String -LiteralPath (Join-Path $dest 'example.mp4') -Pattern 'git-lfs.github.com/spec/v1')) { throw 'LFS pointer missing' }
+      - name: Verify official-release checksum parsing on Windows PowerShell
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . ./HyperFame/Desktop/scripts/setup-tunnel.ps1
+          $file = Join-Path $env:RUNNER_TEMP 'tunnel-SHA256SUMS.txt'
+          $archive = 'tunnel-client-v0.0.21-windows-amd64.zip'
+          $hash = '1234567890abcdef' * 4
+          $other = 'a' * 64
+          [IO.File]::WriteAllBytes($file,[Text.Encoding]::UTF8.GetBytes("$other  unrelated.zip`n$hash  $archive`n"))
+          if ((Get-TunnelReleaseChecksum -ChecksumFile $file -Archive $archive) -ne $hash) { throw 'UTF-8 checksum parsing failed' }
+          Set-Content -LiteralPath $file -Value "$hash *$archive" -Encoding UTF8
+          if ((Get-TunnelReleaseChecksum -ChecksumFile $file -Archive $archive) -ne $hash) { throw 'BOM or binary-marker checksum parsing failed' }
+          Set-Content -LiteralPath $file -Value @("$hash  $archive","$other  $archive") -Encoding UTF8
+          $rejected = $false
+          try { Get-TunnelReleaseChecksum -ChecksumFile $file -Archive $archive | Out-Null } catch { $rejected = $true }
+          if (-not $rejected) { throw 'Ambiguous checksum must fail closed' }
+          $rejected = $false
+          try { Get-TunnelReleaseChecksum -ChecksumFile $file -Archive 'missing.zip' | Out-Null } catch { $rejected = $true }
+          if (-not $rejected) { throw 'Missing checksum must fail closed' }
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - name: Compile Python entry points
-        run: python -m py_compile HyperFame/Desktop/scripts/launcher.pyw HyperFame/Desktop/src/hyperfame/integrations/hyperframes/adapter.py HyperFame/Desktop/src/hyperfame/core/settings.py HyperFame/Desktop/src/hyperfame/modules/creative_assets/catalog.py HyperFame/Desktop/src/hyperfame/modules/creative_assets/install_assets.py
+        run: python -W error::SyntaxWarning -m py_compile HyperFame/Desktop/src/hyperfame/preview/server.py HyperFame/Desktop/scripts/launcher.pyw HyperFame/Desktop/src/hyperfame/integrations/hyperframes/adapter.py HyperFame/Desktop/src/hyperfame/core/settings.py HyperFame/Desktop/src/hyperfame/modules/creative_assets/catalog.py HyperFame/Desktop/src/hyperfame/modules/creative_assets/install_assets.py
   install-smoke:
     if: (github.event_name == 'workflow_dispatch' && inputs.install_smoke) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[installer smoke]'))
     runs-on: windows-latest
