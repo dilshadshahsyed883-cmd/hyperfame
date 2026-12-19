@@ -68,6 +68,9 @@ class RenderJobsPanel(QWidget):
             "Engine", "Operation", "Status", "Progress", "FPS",
             "Speed", "Elapsed", "Remaining", "Output", "Error",
         ])
+        self.table.horizontalHeaderItem(4).setToolTip("Measured frames per second; completed HyperFrames jobs show whole-render average.")
+        self.table.horizontalHeaderItem(5).setToolTip("Rendering throughput relative to real time; completed HyperFrames jobs show whole-render average.")
+        self.table.horizontalHeaderItem(7).setToolTip("Estimated time remaining; unavailable until enough progress is measured.")
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(8, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(9, QHeaderView.ResizeMode.Stretch)

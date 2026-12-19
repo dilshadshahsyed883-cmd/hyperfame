@@ -35,6 +35,7 @@ from hyperfame.integrations.hyperframes.segments import discover_segments, prepa
 from hyperfame.integrations.hyperframes.feature import HyperFramesFeature, HyperFramesStatus
 from hyperfame.integrations.hyperframes.project_sync import is_current_sync, sync_project, _nested_compositions_fingerprint, WORKSPACE_DIRECTORY
 from hyperfame.integrations.hyperframes.render_config import HyperFramesRenderConfig
+from hyperfame.integrations.hyperframes.progress import RenderProgress
 
 
 def summarize_segment_cli_failure(output: str, exit_code: int | None = None, process_error: str = "") -> str:
@@ -68,6 +69,10 @@ class HyperFramesWorkspace(QWidget):
         self._segment_temp = None
         self._segment_source_revision = None
         self._segment_cli_log = ""
+        self._render_monitor: RenderProgress | None = None
+        self._render_monitor_timer = QTimer(self)
+        self._render_monitor_timer.setInterval(1000)
+        self._render_monitor_timer.timeout.connect(self._publish_render_progress)
         self._cancelled = False
         self.project_context = project_context
         self.feature = HyperFramesFeature(settings)
@@ -503,6 +508,7 @@ class HyperFramesWorkspace(QWidget):
         root, project_id, segment, config, job_id = target
         self._segment_target = target
         self._segment_cli_log = ""
+        self._render_monitor = RenderProgress(segment.duration, float(config.fps or 30.0))
         self._active_render_job_id = job_id
         try:
             _, document = load_project(root)
@@ -516,12 +522,18 @@ class HyperFramesWorkspace(QWidget):
             command, working = self.feature.adapter.render_command(working, output, config=config)
             self._render_output_path = output
             if job_id:
-                self.render_jobs.update(job_id, status="running", output_path=str(output), message="Rendering segment")
+                self.render_jobs.update(job_id, status="running", output_path=str(output),
+                                        message="Preparing segment", **self._render_monitor.metrics())
+                self._render_monitor_timer.start()
             self._start_cli(command, working)
         except (OSError, ValueError, RuntimeError, KeyError) as exc:
             self._finish_segment(False, str(exc))
 
     def _finish_segment(self, success: bool, error: str = "") -> None:
+        self._render_monitor_timer.stop()
+        monitor, self._render_monitor = self._render_monitor, None
+        if monitor is not None:
+            monitor.flush()
         target, self._segment_target = self._segment_target, None
         job_id, self._active_render_job_id = self._active_render_job_id, None
         output, self._render_output_path = self._render_output_path, None
@@ -548,7 +560,10 @@ class HyperFramesWorkspace(QWidget):
                 success, error = False, str(exc)
         if job_id and self.render_jobs:
             status = "cancelled" if self._cancelled else "completed" if success else "failed"
-            self.render_jobs.update(job_id, status=status, progress=100 if status == "completed" else None,
+            metrics = monitor.metrics(completed=status == "completed", terminal=True) if monitor else {
+                "progress": 100 if status == "completed" else None,
+            }
+            self.render_jobs.update(job_id, status=status, **metrics,
                 error=error, message="Inserted on Studio timeline" if status == "completed" else status.title())
         if error:
             self.hf_output.appendPlainText(error)
@@ -593,21 +608,19 @@ class HyperFramesWorkspace(QWidget):
             self._finish_segment(False)
         self._refresh_hyperframes_status()
 
-    def _update_render_progress(self, output: str) -> None:
-        """Reflect CLI percentage updates in the shared export queue."""
-        job_id = self._active_render_job_id
-        if not job_id or self.render_jobs is None or not output:
+    def _update_render_progress(self, output: str, channel: str) -> None:
+        if self._render_monitor is not None and output:
+            self._render_monitor.feed(output, channel)
+
+    def _publish_render_progress(self) -> None:
+        # A timer keeps elapsed time live even during silent CLI setup, while
+        # coalescing rapid frame messages into one persistent queue update.
+        job_id, monitor = self._active_render_job_id, self._render_monitor
+        if not job_id or monitor is None or self.render_jobs is None:
             return
-        matches = re.findall(r"(?<!\d)(\d{1,3})\s*%", output)
-        if not matches:
-            return
-        progress = min(99.0, max(0.0, float(matches[-1])))
         job = self.render_jobs.get(job_id)
         if job is not None and job.status == "running":
-            self.render_jobs.update(
-                job_id, progress=progress,
-                message=f"HyperFrames render {progress:.0f}%",
-            )
+            self.render_jobs.update(job_id, **monitor.metrics(), message=monitor.message)
 
     def _remember_segment_cli_output(self, data: str) -> None:
         if self._segment_target is not None:
@@ -620,14 +633,14 @@ class HyperFramesWorkspace(QWidget):
         data = bytes(self.process.readAllStandardOutput()).decode("utf-8", errors="replace")
         if data:
             self._remember_segment_cli_output(data)
-            self._update_render_progress(data)
+            self._update_render_progress(data, "stdout")
             self.hf_output.appendPlainText(data.rstrip())
 
     def _read_stderr(self) -> None:
         data = bytes(self.process.readAllStandardError()).decode("utf-8", errors="replace")
         if data:
             self._remember_segment_cli_output(data)
-            self._update_render_progress(data)
+            self._update_render_progress(data, "stderr")
             self.hf_output.appendPlainText(data.rstrip())
 
     def _process_finished(self, exit_code: int, _exit_status: QProcess.ExitStatus) -> None:
