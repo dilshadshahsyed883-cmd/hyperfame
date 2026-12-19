@@ -68,7 +68,7 @@ def _browser_video_proxy(source: Path, cache_root: Path) -> Path:
     source = source.resolve(strict=True)
     info = source.stat()
     key = hashlib.sha256(
-        f"hf-webm-v1:{source}:{info.st_size}:{info.st_mtime_ns}".encode("utf-8")
+        f"hf-webm-v2:{source}:{info.st_size}:{info.st_mtime_ns}".encode("utf-8")
     ).hexdigest()
     output = cache_root / f"hf-proxy-{key}.webm"
     with _PROXY_LOCK:
@@ -88,6 +88,8 @@ def _browser_video_proxy(source: Path, cache_root: Path) -> Path:
             temporary = Path(folder) / "preview.webm"
             command = [
                 ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                # FFmpeg's native VP9 decoder discards the WebM alpha plane.
+                *(["-c:v", "libvpx-vp9"] if source.suffix.lower() == ".webm" else []),
                 "-i", str(source), "-map", "0:v:0", "-map", "0:a:0?",
                 "-vf", "scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
                 "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-b:v", "0",

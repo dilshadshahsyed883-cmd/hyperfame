@@ -22,6 +22,8 @@ def test_render_segment_snapshot_and_upsert(tmp_path):
     assert (workspace / "index.html").read_text() == original
     assert 'data-start="0" data-duration="3.000000"' in (snapshot / "index.html").read_text()
     assert (snapshot / "compositions/intro.html").exists()
+    assert "background:transparent" in (snapshot / "index.html").read_text()
+    assert "background:#000" not in (snapshot / "index.html").read_text()
     first = tmp_path / "media/first.mp4"
     first.write_bytes(b"video")
     updated = insert_segment(tmp_path, doc, segment, first)

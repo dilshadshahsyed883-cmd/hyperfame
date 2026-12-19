@@ -485,6 +485,9 @@ def render_native_project(
                 # Decode each still image only once; the filter loop supplies timeline frames.
                 inputs += ["-framerate", f"{fps:g}", "-i", str(path)]
             else:
+                # The default VP9 decoder ignores WebM's separately stored alpha.
+                if clip.properties.get("hyperframes_segment") and path.suffix.lower() == ".webm":
+                    inputs += ["-c:v", "libvpx-vp9"]
                 inputs += ["-i", str(path)]
             input_index[clip.clip_id] = next_input
             if media_type == "video" and path not in audio_probe_cache:

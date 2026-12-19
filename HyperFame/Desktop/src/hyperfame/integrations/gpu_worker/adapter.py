@@ -736,6 +736,21 @@ def build_concat_manifest(project_root: str | Path, project: dict[str, Any]) -> 
             raise GPUCompatibilityError("Project contains a missing or duplicate asset ID.")
         assets[ident] = item
 
+    # The current remote CUDA worker decodes video into RGB and fills alpha
+    # with 1. Fail clearly rather than silently exporting an opaque overlay.
+    tracks_by_id = {track.track_id: track for track in timeline.tracks}
+    for clip in timeline.clips:
+        track = tracks_by_id.get(clip.track_id)
+        if not clip.properties.get("hyperframes_segment") or (track and not track.visible):
+            continue
+        asset = assets.get(clip.asset_id, {})
+        suffix = Path(str(asset.get("relative_path") or asset.get("path") or "")).suffix.lower()
+        if suffix in {".webm", ".mov"}:
+            raise GPUCompatibilityError(
+                "The current remote GPU worker does not preserve HyperFrames video alpha. "
+                "Use Studio Local Render for transparent overlays."
+            )
+
     # Reuse the C Builder's loss-aware export so imported Concat compounds,
     # shapes, native effects, keyframe payloads, timeline metadata and inactive
     # snapshots survive into the GPU package instead of being flattened away.

@@ -125,7 +125,7 @@ def prepare_segment(root: Path, document: dict, segment: Segment, destination: P
     fps = float(settings["fps"])
     name = html.escape(segment.composition_id, quote=True)
     source = f"""<!doctype html><html><head><meta charset="utf-8">
-<style>html,body{{margin:0;overflow:hidden;background:#000}}#main{{position:relative;width:{width}px;height:{height}px;overflow:hidden}}.clip{{position:absolute;inset:0}}</style>
+<style>html,body{{margin:0;overflow:hidden;background:transparent}}#main{{position:relative;width:{width}px;height:{height}px;overflow:hidden}}.clip{{position:absolute;inset:0}}</style>
 </head><body><div id="main" data-composition-id="hf-segment-root" data-start="0" data-duration="{segment.duration:.6f}" data-width="{width}" data-height="{height}" data-fps="{fps}" data-no-timeline>
 <div id="segment-{name}" class="clip" data-composition-id="{name}" data-composition-src="compositions/{name}.html" data-start="0" data-duration="{segment.duration:.6f}" data-track-index="0" data-width="{width}" data-height="{height}"></div>
 </div></body></html>"""
@@ -148,6 +148,14 @@ def validate_video(output: Path, document: dict, segment: Segment) -> bool:
         duration = float(metadata["format"]["duration"])
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, StopIteration) as exc:
         raise ValueError("Rendered segment is not a readable video.") from exc
+    # FFprobe reports VP9 alpha as a stream tag (the default decoder exposes
+    # only YUV). ProRes exposes its alpha plane directly in pix_fmt.
+    pixel_format = str(video.get("pix_fmt", "")).lower()
+    tags = {str(k).lower(): str(v) for k, v in video.get("tags", {}).items()}
+    has_alpha = (video.get("codec_name") == "vp9" and tags.get("alpha_mode") == "1"
+                 or pixel_format.startswith(("yuva", "gbrap", "rgba", "bgra", "argb", "abgr")))
+    if not has_alpha:
+        raise ValueError("Rendered HyperFrames segment has no alpha channel. Render it again as transparent WebM or MOV.")
     settings = document["settings"]
     if (video["width"], video["height"]) != (settings["width"], settings["height"]):
         raise ValueError("Rendered video dimensions do not match the Studio project.")

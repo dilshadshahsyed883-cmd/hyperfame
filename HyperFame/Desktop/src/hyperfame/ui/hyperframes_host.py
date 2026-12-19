@@ -131,7 +131,8 @@ class HyperFramesWorkspace(QWidget):
         render_grid.setVerticalSpacing(12)
 
         self.hf_format = QComboBox()
-        self.hf_format.addItems(["mp4", "webm", "mov"])
+        self.hf_format.addItems(["webm", "mov"])
+        self.hf_format.setToolTip("Studio overlays require alpha: WebM (recommended) or ProRes 4444 MOV")
         self.hf_quality = QComboBox()
         self.hf_quality.addItems(["looks", "draft", "delivery", "standard", "high"])
         self.hf_fps = QDoubleSpinBox()
@@ -159,7 +160,7 @@ class HyperFramesWorkspace(QWidget):
             field_layout.addWidget(control)
             return field
 
-        render_grid.addWidget(setting_field("Output format", self.hf_format), 0, 0)
+        render_grid.addWidget(setting_field("Overlay format", self.hf_format), 0, 0)
         render_grid.addWidget(setting_field("Quality preset", self.hf_quality), 0, 1)
         render_grid.addWidget(setting_field("Frame rate (FPS)", self.hf_fps), 1, 0)
         render_grid.addWidget(setting_field("Render workers", self.hf_workers), 1, 1)
