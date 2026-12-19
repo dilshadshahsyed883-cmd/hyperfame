@@ -36,7 +36,7 @@ _NATIVE_CLIP_FIELDS = {
 }
 _EDITOR_ONLY_PROPERTIES = {
     "generated_by", "cue_index", "creative_asset_id", "license", "overlay",
-    "creative_color_grading", "caption_cue", "caption_preset_id",
+    "creative_color_grading", "caption", "caption_cue", "caption_preset_id",
     "caption_source_clip_id", "concat_native_clip", "concat_native_kind",
     "concat_native_media_id", "keyframes", "c_builder_generated", "role", "keywords",
     "match_score", "fit_mode", "fitMode", "scaleX", "scaleY", "background_color", "transition",

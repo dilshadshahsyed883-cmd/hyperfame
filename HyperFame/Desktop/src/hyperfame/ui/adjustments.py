@@ -6,7 +6,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
     QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
-    QScrollArea, QVBoxLayout, QWidget,
+    QScrollArea, QVBoxLayout, QWidget, QProgressDialog,
 )
 
 from hyperfame.ui.adjustment_numbers import number_display
@@ -345,18 +345,22 @@ class AudioAdjustmentsDialog(QDialog):
         return {}
 
 
+STUDIO_FEATURES = (*FEATURES, "Captions")
+
+
 class AdjustmentsPanel(QWidget):
     def __init__(self, context, parent=None):
         super().__init__(parent)
         self.context = context
         self.rows = {}
+        self.caption_worker = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
         grid = QGridLayout()
         grid.setColumnStretch(4, 1)
         for i, label in enumerate(("Feature", "Images", "Videos", "Supporting Clips", "Controls", "")):
             grid.addWidget(QLabel(label), 0, i)
-        for i, feature in enumerate(FEATURES, 1):
+        for i, feature in enumerate(STUDIO_FEATURES, 1):
             feature_button = QPushButton(feature)
             images, videos, supporting = QCheckBox(), QCheckBox(), QCheckBox()
             for checkbox, category in ((images, "Images"), (videos, "Videos"), (supporting, "Supporting Clips")):
@@ -364,13 +368,14 @@ class AdjustmentsPanel(QWidget):
             supporting.setChecked(True)
             images.setChecked(True)
             videos.setChecked(True)
-            if feature == "Audio Adjustments":
+            if feature in ("Audio Adjustments", "Captions"):
                 images.hide()
                 videos.hide()
                 supporting.hide()
             summary = QLabel("Configure audio volumes and music ducking" if feature == "Audio Adjustments"
+                             else "Select narration and supporting clips" if feature == "Captions"
                              else "Select presets or controls")
-            apply = QPushButton("Apply All")
+            apply = QPushButton("Generate" if feature == "Captions" else "Apply All")
             self.rows[feature] = dict(button=feature_button, images=images, videos=videos, supporting=supporting,
                                      summary=summary, apply=apply, selections=[], options={})
             for column, widget in enumerate((feature_button, images, videos, supporting, summary, apply)):
@@ -381,7 +386,7 @@ class AdjustmentsPanel(QWidget):
             supporting.toggled.connect(lambda _, f=feature: self.update_row(f))
             apply.clicked.connect(lambda _, f=feature: self.apply(f))
         # Track-level control, independent of the HyperFrames composition engine.
-        hyperframe_row = len(FEATURES) + 1
+        hyperframe_row = len(STUDIO_FEATURES) + 1
         hyperframe_title = QLabel("HyperFrame")
         hyperframe_title.setObjectName("SectionTitle")
         self.hyperframe_enabled = QCheckBox("Enable track")
@@ -411,6 +416,9 @@ class AdjustmentsPanel(QWidget):
         if saved:
             audio["selections"] = [("audio", saved)]
         self.audio_summary(audio)
+        captions = self.rows["Captions"]
+        captions["options"] = (document or {}).get("metadata", {}).get("studio_caption_settings", {})
+        self.caption_summary()
         self.status.setText("Select a feature." if document else "Open a project to apply adjustments.")
         self.update_rows()
 
@@ -425,13 +433,18 @@ class AdjustmentsPanel(QWidget):
 
     def update_row(self, feature):
         row = self.rows[feature]
+        if feature == "Captions":
+            ready = self.context.is_open and self.caption_worker is None
+            row["button"].setEnabled(ready)
+            row["apply"].setEnabled(ready and bool(row["options"]))
+            return
         row["button"].setEnabled(self.context.is_open)
         row["apply"].setEnabled(self.context.is_open and bool(row["selections"]) and
                                 (feature == "Audio Adjustments" or row["images"].isChecked() or row["videos"].isChecked()
                                  or row["supporting"].isChecked()))
 
     def update_rows(self):
-        for feature in FEATURES:
+        for feature in STUDIO_FEATURES:
             self.update_row(feature)
         document = self.context.document
         enabled, tracks, segments = hyperframes_track_state(document) if document else (False, 0, 0)
@@ -453,8 +466,24 @@ class AdjustmentsPanel(QWidget):
             self.update_rows()
             QMessageBox.warning(self, "HyperFrame", str(exc))
 
+    def caption_summary(self):
+        row = self.rows["Captions"]
+        options = row["options"]
+        sources = [name for key, name in (("narration", "Narration"), ("supporting", "Supporting Clips"))
+                   if options.get(key)]
+        row["summary"].setText(" + ".join(sources) + f' · {options["words"]} words' if sources
+                               else "Select narration and supporting clips")
+
     def configure(self, feature):
         row = self.rows[feature]
+        if feature == "Captions":
+            from hyperfame.ui.studio_captions import CaptionDialog
+            dialog = CaptionDialog(row["options"], self)
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                row["options"] = dialog.options()
+                self.caption_summary()
+                self.update_row(feature)
+            return
         try:
             dialog = (AudioAdjustmentsDialog(row["selections"], self) if feature == "Audio Adjustments"
                       else AdjustmentDialog(feature, row["selections"], row["options"], self))
@@ -469,7 +498,77 @@ class AdjustmentsPanel(QWidget):
         except Exception as exc:
             QMessageBox.warning(self, feature, str(exc))
 
+    def generate_captions(self):
+        from hyperfame.modules.ai_video_studio.services.secure_settings import load_groq_key
+        from hyperfame.modules.headless_production.engine import project_revision
+        from hyperfame.modules.headless_production.studio_captions import caption_sources
+        from hyperfame.ui.studio_captions import CaptionWorker
+        if self.caption_worker is not None or not self.context.is_open:
+            return
+        options = self.rows["Captions"]["options"]
+        try:
+            key = load_groq_key()
+            if not key:
+                raise ValueError("Save your Groq API key in Settings first.")
+            sources = caption_sources(self.context.document, options)
+            if not sources:
+                raise ValueError("No audible clips match the caption source selection.")
+            if QMessageBox.question(self, "Generate captions",
+                    f"Send audio from {len(sources)} selected timeline clip(s) to Groq for transcription?") != QMessageBox.StandardButton.Yes:
+                return
+            root = self.context.root
+            revision = project_revision(self.context.document)
+            worker = CaptionWorker(root, self.context.document, options, key, self)
+            self.caption_worker = worker
+            progress = QProgressDialog("Generating captions…", "Cancel", 0, len(sources), self)
+            progress.setWindowModality(Qt.WindowModality.WindowModal)
+            progress.setMinimumDuration(0)
+            progress.setAutoClose(False)
+            progress.setAutoReset(False)
+            progress.canceled.connect(worker.cancel_event.set)
+            worker.progress.connect(lambda done, total: progress.setValue(done), Qt.ConnectionType.QueuedConnection)
+
+            def succeeded(document, count):
+                if worker.cancel_event.is_set():
+                    self.status.setText("Caption generation cancelled.")
+                    return
+                try:
+                    from hyperfame.core.project import load_project
+                    if (self.context.root != root or self.context.document is None
+                            or project_revision(self.context.document) != revision
+                            or project_revision(load_project(root)[1]) != revision):
+                        raise ValueError("Project changed during transcription. Generate captions again.")
+                    self.context.replace_document_undoable(document, "Generate captions")
+                    self.status.setText(f"Captions: {count} editable cues generated.")
+                except Exception as exc:
+                    QMessageBox.warning(self, "Captions", str(exc))
+
+            def failed(message):
+                if worker.cancel_event.is_set():
+                    self.status.setText("Caption generation cancelled.")
+                else:
+                    QMessageBox.warning(self, "Captions", message)
+
+            def finished():
+                progress.hide()
+                progress.deleteLater()
+                self.caption_worker = None
+                self.update_rows()
+                worker.deleteLater()
+
+            worker.succeeded.connect(succeeded, Qt.ConnectionType.QueuedConnection)
+            worker.failed.connect(failed, Qt.ConnectionType.QueuedConnection)
+            worker.finished.connect(finished, Qt.ConnectionType.QueuedConnection)
+            self.update_rows()
+            progress.show()
+            worker.start()
+        except Exception as exc:
+            QMessageBox.warning(self, "Captions", str(exc))
+
     def apply(self, feature):
+        if feature == "Captions":
+            self.generate_captions()
+            return
         row = self.rows[feature]
         try:
             result = apply_adjustments(self.context.root, self.context.document, feature,

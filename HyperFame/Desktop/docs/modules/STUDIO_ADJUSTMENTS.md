@@ -17,3 +17,17 @@ Run the standalone integration test from Desktop:
 ```
 PYTHONPATH=src python tests/test_studio_adjustments.py
 ```
+
+### Captions
+
+Open **Captions** in Studio → Adjustments and select Narration, Supporting Clips,
+or both. Supporting videos use the existing role / SnCn.mp4 classifier.
+Choose 3–6 words per cue, baseline font size, Groq Whisper model and language,
+then click **Generate**. The saved Groq key is reused; confirmation is required
+before the selected audible clip audio is uploaded. FFmpeg extracts each source
+trim; Groq timestamps are mapped back to the clip's timeline and playback rate.
+Captions are editable text on separate narration/supporting tracks. Regenerating
+replaces only Studio-generated cues for the selected source clips, not manual
+titles or captions. Generation is cancellable, and the project is committed
+only if all sources succeed and the revision still matches. Variable-speed
+curves require a rendered audio source instead of direct transcription.
