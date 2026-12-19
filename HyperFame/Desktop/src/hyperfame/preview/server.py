@@ -6,12 +6,15 @@ this native preview server. Native media is served by opaque asset IDs, not path
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import mimetypes
 import re
 import secrets
 import shutil
+import stat
+import subprocess
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -53,6 +56,54 @@ def _asset_file(root: Path, asset: dict[str, Any]) -> Path | None:
         if resolved.is_file():
             return resolved
     return None
+
+
+# Conversion is deliberately lazy: ordinary assets and supported HyperFrames
+# videos keep their original playback path. HTTP workers do the encoding, not Qt.
+_PROXY_LOCK = threading.Lock()
+
+
+def _browser_video_proxy(source: Path, cache_root: Path) -> Path:
+    """Create an atomic, reusable VP9/Opus preview without modifying the source."""
+    source = source.resolve(strict=True)
+    info = source.stat()
+    key = hashlib.sha256(
+        f"hf-webm-v1:{source}:{info.st_size}:{info.st_mtime_ns}".encode("utf-8")
+    ).hexdigest()
+    output = cache_root / f"hf-proxy-{key}.webm"
+    with _PROXY_LOCK:
+        try:
+            existing = output.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if stat.S_ISREG(existing.st_mode) and not getattr(existing, "st_file_attributes", 0) & 0x400 and existing.st_size:
+                return output
+            raise ValueError("Invalid preview proxy cache file.")
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise RuntimeError("FFmpeg is required to prepare the HyperFrames preview.")
+        # A temporary file in the same cache directory guarantees an atomic publish.
+        with tempfile.TemporaryDirectory(prefix="hf-proxy-", dir=cache_root) as folder:
+            temporary = Path(folder) / "preview.webm"
+            command = [
+                ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                "-i", str(source), "-map", "0:v:0", "-map", "0:a:0?",
+                "-vf", "scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+                "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-b:v", "0",
+                "-crf", "30", "-deadline", "realtime", "-cpu-used", "6",
+                "-threads", "2", "-row-mt", "1", "-c:a", "libopus",
+                str(temporary),
+            ]
+            subprocess.run(command, capture_output=True, check=True, timeout=1800,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if not temporary.is_file() or not temporary.stat().st_size:
+                raise RuntimeError("HyperFrames preview conversion produced no output.")
+            current = source.stat()
+            if (info.st_size, info.st_mtime_ns) != (current.st_size, current.st_mtime_ns):
+                raise RuntimeError("HyperFrames video changed during preview conversion.")
+            temporary.replace(output)
+        return output
 
 
 def _preview_keyframes(
@@ -171,6 +222,7 @@ def _preview_keyframes(
 def _native_preview_html(
     document: dict[str, Any], asset_urls: dict[str, str],
     start_seconds: float | None = None, end_seconds: float | None = None,
+    proxy_urls: dict[str, str] | None = None,
 ) -> str:
     """Build a browser-playable composition from the active project's scene data."""
     timeline_data = document.get("timeline", {})
@@ -351,6 +403,7 @@ def _native_preview_html(
             "label": str(clip.label or ""),
             "text": str(text_value or clip.label or ""),
             "url": asset_url,
+            "proxyUrl": (proxy_urls or {}).get(clip.asset_id) if properties.get("hyperframes_segment") else None,
             "visible": bool(track.visible) if track else True,
             "muted": bool(track.muted) if track else False,
             "order": int(track.order) if track else 0,
@@ -624,14 +677,14 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
      stage.appendChild(surface);
    }
    if(scene.kind==='audio')document.body.appendChild(el);
-   const item={scene,el,surface,holder,backing,playPending:false,playFailed:false};
+   const item={scene,el,surface,holder,backing,playPending:false,playFailed:false,proxyAttempted:false,proxyPreparing:false};
    if(picture){
-     const loaded=()=>{fitPicture(item);clearMediaError(scene);update(current);};
+     const loaded=()=>{item.proxyPreparing=false;item.playPending=false;item.playFailed=false;fitPicture(item);clearMediaError(scene);update(current);};
      el.addEventListener(scene.kind==='image'?'load':'loadedmetadata',loaded);
      if(scene.kind==='image'){el.addEventListener('error',()=>reportMediaError(scene,'failed to load image.'));fitPicture(item);}
    }
    if(scene.kind==='audio'||scene.kind==='video'){
-     el.addEventListener('error',()=>reportMediaError(scene,'failed to load the media file. Check that the source exists and uses a supported format.'));
+     el.addEventListener('error',()=>{if(!prepareProxy(item))reportMediaError(scene,'failed to load the media file. Check that the source exists and uses a supported format.');});
      el.addEventListener('loadedmetadata',()=>clearMediaError(scene));
    }
    return item;
@@ -661,19 +714,38 @@ button:hover{background:#39435a}input[type=range]{flex:1;min-width:60px;accent-c
  function clearMediaError(scene){
    if(mediaErrors.delete(scene.id))refreshStatus();
  }
+ function prepareProxy(item){
+   if(!item.scene.proxyUrl)return false;
+   if(item.proxyPreparing)return true;
+   if(item.proxyAttempted)return false;
+   item.proxyAttempted=true;item.proxyPreparing=true;item.playFailed=false;
+   reportMediaError(item.scene,'Preparing compatible HyperFrames preview…');
+   // Wait for the atomic cached file before Chromium requests byte ranges.
+   fetch(item.scene.proxyUrl,{method:'HEAD'}).then(response=>{
+     if(!response.ok)throw new Error('Preview conversion failed (HTTP '+response.status+').');
+     item.proxyPreparing=false;item.playPending=false;item.playFailed=false;
+     item.el.src=item.scene.proxyUrl;item.el.load();
+   }).catch(error=>{
+     item.proxyPreparing=false;item.playFailed=true;
+     reportMediaError(item.scene,'Could not prepare compatible preview. '+error.message);
+   });
+   return true;
+ }
  function requestMediaPlay(item){
-   if(item.playPending||item.playFailed||!item.el.paused)return;
+   if(item.proxyPreparing||item.playPending||item.playFailed||!item.el.paused)return;
    item.playPending=true;
    let result;
    try{result=item.el.play();}
    catch(error){
      item.playPending=false;item.playFailed=true;
+     if(error?.name==='NotSupportedError'&&prepareProxy(item))return;
      const reason=error&&error.name==='NotAllowedError'?'playback was blocked by Chromium autoplay policy.':(error&&error.message?error.message:'media playback failed.');
      reportMediaError(item.scene,reason);return;
    }
    if(result&&typeof result.then==='function'){
      result.then(()=>{item.playPending=false;clearMediaError(item.scene);}).catch(error=>{
        item.playPending=false;item.playFailed=true;
+       if(item.proxyPreparing||(error?.name==='NotSupportedError'&&prepareProxy(item)))return;
        const reason=error&&error.name==='NotAllowedError'?'playback was blocked by Chromium autoplay policy.':(error&&error.message?error.message:'media playback failed.');
        reportMediaError(item.scene,reason);
      });
@@ -858,6 +930,14 @@ class PreviewServer:
 
         timeline = document.get("timeline", {})
         has_scenes = bool(timeline.get("clips")) if isinstance(timeline, dict) else False
+        proxy_assets = {
+            clip.get("asset_id"): self._assets[clip["asset_id"]]
+            for clip in timeline.get("clips", [])
+            if isinstance(clip, dict) and clip.get("kind") == "video"
+            and isinstance(clip.get("properties"), dict)
+            and clip["properties"].get("hyperframes_segment")
+            and clip.get("asset_id") in self._assets
+        } if isinstance(timeline, dict) else {}
         rendered_output = None
         if not force_native and not has_scenes:
             for candidate in (
@@ -887,9 +967,12 @@ class PreviewServer:
                 {asset_id: f"/p/{self._token}/assets/{asset_id}" for asset_id in self._assets},
                 start_seconds=start_seconds,
                 end_seconds=end_seconds,
+                proxy_urls={asset_id: f"/p/{self._token}/preview-proxy/{asset_id}"
+                            for asset_id in proxy_assets},
             )
         self._html_path.write_text(html, encoding="utf-8")
         owner = self
+        session_token = self._token
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -897,10 +980,14 @@ class PreviewServer:
             def log_message(self, _format: str, *_args) -> None:
                 return
 
-            def _respond_file(self, path: Path) -> None:
+            def _respond_file(self, path: Path, *, verified_proxy: bool = False) -> None:
                 try:
                     resolved = path.resolve(strict=True)
-                    if owner._html_path is not None and resolved != owner._html_path.resolve():
+                    if verified_proxy:
+                        if resolved != path or resolved.parent != cache_root.resolve():
+                            self.send_error(404)
+                            return
+                    elif owner._html_path is not None and resolved != owner._html_path.resolve():
                         if resolved not in owner._assets.values():
                             self.send_error(404)
                             return
@@ -934,7 +1021,7 @@ class PreviewServer:
                         return
                 length = end - start + 1 if size else 0
                 self.send_response(status)
-                self.send_header("Content-Type", mimetypes.guess_type(resolved.name)[0] or "application/octet-stream")
+                self.send_header("Content-Type", "video/webm" if verified_proxy else mimetypes.guess_type(resolved.name)[0] or "application/octet-stream")
                 self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Content-Length", str(length))
                 self.send_header("Cache-Control", "no-store")
@@ -957,13 +1044,29 @@ class PreviewServer:
 
             def _dispatch(self) -> None:
                 parsed = urlsplit(self.path)
-                prefix = f"/p/{owner._token}/"
-                if not owner._token or not parsed.path.startswith(prefix):
+                prefix = f"/p/{session_token}/"
+                if owner._token != session_token or not parsed.path.startswith(prefix):
                     self.send_error(404)
                     return
                 relative = parsed.path[len(prefix):]
                 if relative == "index.html" and owner._html_path is not None:
                     self._respond_file(owner._html_path)
+                    return
+                if relative.startswith("preview-proxy/"):
+                    asset_id = unquote(relative[len("preview-proxy/"):])
+                    source = proxy_assets.get(asset_id)
+                    if source is None or owner._token != session_token:
+                        self.send_error(404)
+                        return
+                    try:
+                        proxy = _browser_video_proxy(source, cache_root)
+                    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                        self.send_error(503, "HyperFrames preview conversion failed")
+                        return
+                    if owner._token != session_token:
+                        self.send_error(404)
+                        return
+                    self._respond_file(proxy, verified_proxy=True)
                     return
                 if relative.startswith("assets/"):
                     asset_id = unquote(relative[len("assets/"):])
