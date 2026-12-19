@@ -85,7 +85,7 @@ class HyperFramesPage(QWidget):
         mode = engine.settings.get("hyperframes.authoring_mode", "mcp")
         self.authoring_mode.setCurrentIndex(1 if mode == "cli" else 0)
         self.import_json_button = ActionButton("Import JSON", "ghost")
-        self.import_json_button.setToolTip("Import an AI-generated, trusted HyperFrames composition without MCP.")
+        self.import_json_button.setToolTip("Import one or more trusted HyperFrames JSON files without MCP.")
         self.import_json_button.clicked.connect(self.import_json)
         self.authoring_mode.currentIndexChanged.connect(self._authoring_mode_changed)
         segment_layout.addWidget(page_header("Segments", "", [self.authoring_mode, self.import_json_button, refresh_segments]))
@@ -180,27 +180,42 @@ class HyperFramesPage(QWidget):
         if self.engine.process.state() != QProcess.ProcessState.NotRunning or self.engine._pending_segments or self.engine._segment_target:
             QMessageBox.information(self, "HyperFrames", "Wait for the current render before importing a composition.")
             return
-        path, _ = QFileDialog.getOpenFileName(self, "Import HyperFrames JSON", "", "JSON (*.json)")
-        if not path:
+        paths, _ = QFileDialog.getOpenFileNames(self, "Import HyperFrames JSON", "", "JSON (*.json)")
+        if not paths:
             return
-        from hyperfame.integrations.hyperframes.json_cli import import_blueprint, read_blueprint
-        try:
-            blueprint = read_blueprint(Path(path))
-            if QMessageBox.question(
-                self, "Import trusted composition",
-                f"Import {blueprint['compositionId']} into the active project? Only import HTML/CSS/JavaScript from a trusted source.",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            ) != QMessageBox.StandardButton.Yes:
-                return
+        from hyperfame.integrations.hyperframes.json_cli import import_batch, read_batch
+        requests, failures = read_batch(paths)
+        if requests and QMessageBox.question(
+            self, "Import trusted compositions",
+            f"Import {len(requests)} composition(s) from {len(paths)} file(s)? Only import HTML/CSS/JavaScript from trusted sources.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        if requests:
             self.engine.stop_embedded_preview()
-            import_blueprint(self.context.root, self.context.document, Path(path), settings=self.engine.settings)
+        result = import_batch(self.context.root, self.context.document, requests,
+                              settings=self.engine.settings, failures=failures)
+        if result["imported"]:
             self.engine.ensure_engine_enabled()
             self.engine._refresh_hyperframes_status()
             self.refresh_projects()
             self.refresh_segments()
-        except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
-            QMessageBox.warning(self, "HyperFrames JSON", str(exc))
+        summary = (f"{len(result['imported'])} imported · "
+                   f"{len(result['skipped'])} duplicates skipped · "
+                   f"{len(result['failed'])} failed")
+        details = [f"{entry['source']}: {entry.get('compositionId', '')} — {entry['error']}"
+                   for entry in result["skipped"] + result["failed"]]
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("HyperFrames JSON Import")
+        dialog.setText(summary)
+        dialog.setIcon(QMessageBox.Icon.Warning if details else QMessageBox.Icon.Information)
+        if details:
+            dialog.setDetailedText("\n".join(details))
+        self.engine.hf_output.appendPlainText(f"[JSON import: {summary}]")
+        for line in details:
+            self.engine.hf_output.appendPlainText(line)
+        dialog.exec()
 
     def _refresh_project_tab(self, index):
         if index == 0:

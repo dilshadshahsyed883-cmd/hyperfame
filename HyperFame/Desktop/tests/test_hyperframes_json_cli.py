@@ -54,3 +54,33 @@ def test_untrusted_cli_requires_explicit_flag(tmp_path):
     with pytest.raises(SystemExit) as exc:
         main(["--project", str(tmp_path), "--json", str(blueprint(tmp_path))])
     assert exc.value.code == 2
+
+
+def test_batch_json_imports_multiple_and_skips_duplicates(tmp_path):
+    from hyperfame.integrations.hyperframes.json_cli import read_batch, import_batch
+    doc = create_project(tmp_path, "Batch")
+    first = json.loads(blueprint(tmp_path).read_text())
+    second = dict(first, compositionId="outro", start=15,
+                  html=first["html"].replace("intro", "outro"))
+    invalid = dict(first, duration=-1)
+    bundle = tmp_path / "batch.json"
+    bundle.write_text(json.dumps({"segments": [first, second, invalid]}))
+    single = blueprint(tmp_path)
+    requests, errors = read_batch([bundle, single])
+    assert len(requests) == 3 and len(errors) == 1
+    result = import_batch(tmp_path, doc, requests, failures=errors)
+    assert len(result["imported"]) == 2
+    assert len(result["skipped"]) == 1
+    assert len(result["failed"]) == 1
+    assert [(seg.composition_id, seg.start) for seg in discover_segments(tmp_path, doc)] == [
+        ("intro", 7), ("outro", 15)
+    ]
+
+
+def test_array_and_missing_file_are_handled_independently(tmp_path):
+    from hyperfame.integrations.hyperframes.json_cli import read_batch
+    first = json.loads(blueprint(tmp_path).read_text())
+    bundle = tmp_path / "array.json"
+    bundle.write_text(json.dumps([first]))
+    requests, failures = read_batch([tmp_path / "missing.json", bundle])
+    assert len(requests) == len(failures) == 1

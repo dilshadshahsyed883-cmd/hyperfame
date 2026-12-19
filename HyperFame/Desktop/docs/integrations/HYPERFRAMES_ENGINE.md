@@ -109,3 +109,10 @@ python -m hyperfame.integrations.hyperframes.json_cli --project "C:\Projects\Dem
 
 It returns JSON and an exit status. After importing, use the regular
 HyperFrames preview/render pipeline; the importer itself does not render.
+
+Multiple compositions can be imported in one operation: select several JSON
+files in the file picker, or use one JSON array (or a JSON object with a
+`segments` array). Each entry follows the single-composition schema. The
+importer reports successful imports, existing IDs skipped without overwriting,
+and invalid entries separately. The command-line `--json` option also accepts
+multiple paths separated by spaces.

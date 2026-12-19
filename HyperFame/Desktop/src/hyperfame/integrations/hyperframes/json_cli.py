@@ -21,12 +21,15 @@ REQUIRED = {"compositionId", "html", "start", "duration"}
 OPTIONAL = {"css", "javascript"}
 
 
-def read_blueprint(path: Path) -> dict:
+def _read_json(path: Path):
     with Path(path).open("rb") as stream:
         data = stream.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise ValueError("HyperFrames JSON exceeds 2 MiB.")
-    request = json.loads(data.decode("utf-8-sig"))
+    return json.loads(data.decode("utf-8-sig"))
+
+
+def _validate_blueprint(request) -> dict:
     if not isinstance(request, dict) or not REQUIRED <= request.keys():
         raise ValueError("JSON requires compositionId, html, start and duration.")
     if request.keys() - REQUIRED - OPTIONAL:
@@ -51,9 +54,47 @@ def read_blueprint(path: Path) -> dict:
     return request
 
 
+def read_blueprint(path: Path) -> dict:
+    """Retain the original single-composition API."""
+    return _validate_blueprint(_read_json(path))
+
+
+def read_batch(paths):
+    """Read multiple files, single objects, arrays or {"segments": [...]}.
+
+    Return validated requests and per-file/per-segment errors, without writing
+    to the project. The same parsed objects can then be confirmed and imported.
+    """
+    requests, failures = [], []
+    for path in paths:
+        path = Path(path)
+        try:
+            payload = _read_json(path)
+            if isinstance(payload, dict) and set(payload) == {"segments"}:
+                payload = payload["segments"]
+                if not isinstance(payload, list):
+                    raise ValueError("segments must be an array.")
+            items = payload if isinstance(payload, list) else [payload]
+            if not items:
+                raise ValueError("No compositions in this JSON file.")
+        except (OSError, ValueError, TypeError) as exc:
+            failures.append({"source": path.name, "error": str(exc)})
+            continue
+        for index, item in enumerate(items, 1):
+            source = f"{path.name} [{index}]"
+            try:
+                requests.append((source, _validate_blueprint(item)))
+            except (ValueError, TypeError, OverflowError) as exc:
+                failures.append({"source": source, "error": str(exc)})
+    return requests, failures
+
+
 def import_blueprint(root: Path, document: dict, path: Path, *, settings=None):
     """Validate and mount a new composition; explicitly refuse replacing any existing one."""
-    request = read_blueprint(path)
+    return _import_request(root, document, read_blueprint(path), settings=settings)
+
+
+def _import_request(root: Path, document: dict, request: dict, *, settings=None):
     root = Path(root).resolve(strict=True)
     workspace = root / WORKSPACE_DIRECTORY
     folder = workspace / "compositions"
@@ -89,10 +130,25 @@ def import_blueprint(root: Path, document: dict, path: Path, *, settings=None):
     return result
 
 
+def import_batch(root: Path, document: dict, requests, *, settings=None, failures=()):
+    """Import valid entries independently; duplicates never overwrite existing segments."""
+    imported, skipped, errors = [], [], list(failures)
+    for source, request in requests:
+        label = {"source": source, "compositionId": request["compositionId"]}
+        try:
+            result = _import_request(root, document, request, settings=settings)
+            imported.append({**label, "result": result})
+        except FileExistsError as exc:
+            skipped.append({**label, "error": str(exc)})
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+            errors.append({**label, "error": str(exc)})
+    return {"success": not errors, "imported": imported, "skipped": skipped, "failed": errors}
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, required=True)
-    parser.add_argument("--json", type=Path, required=True)
+    parser.add_argument("--json", type=Path, required=True, nargs="+", help="One or more JSON files.")
     parser.add_argument("--trust-composition", action="store_true", help="Confirm trusted HTML/CSS/JS.")
     args = parser.parse_args(argv)
     if not args.trust_composition:
@@ -100,9 +156,10 @@ def main(argv=None) -> int:
     try:
         from hyperfame.core.project import load_project
         root, document = load_project(args.project)
-        result = import_blueprint(root, document, args.json)
+        requests, failures = read_batch(args.json)
+        result = import_batch(root, document, requests, failures=failures)
         print(json.dumps(result, ensure_ascii=False))
-        return 0
+        return 0 if result["success"] else 1
     except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
         print(json.dumps({"success": False, "error": str(exc)}), file=sys.stderr)
         return 1
