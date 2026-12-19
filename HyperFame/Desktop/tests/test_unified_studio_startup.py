@@ -57,7 +57,7 @@ def test_unified_studio_starts_without_optional_render_engines(tmp_path, monkeyp
         hf_page = window._pages["HyperFrame"]
         assert [hf_page.workspace_tabs.tabText(i) for i in range(hf_page.workspace_tabs.count())] == [
             "1. Projects", "2. Segments", "3. Render Queue"]
-        hf_page.workspace_tabs.setCurrentIndex(1)
+        hf_page.workspace_tabs.setCurrentIndex(2)
         workspace.hyperframes.hf_fps.setValue(48)
         workspace.hyperframes.render_settings_button.click()
         app.processEvents()

@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMessageBox,
     QPushButton,
     QPlainTextEdit,
@@ -32,7 +31,7 @@ from PySide6.QtWidgets import (
 from hyperfame.core.project import load_project, save_project
 from hyperfame.core.settings import SettingsStore
 from hyperfame.integrations.hyperframes.segments import discover_segments, prepare_segment, insert_segment, validate_video
-from hyperfame.integrations.hyperframes.feature import HyperFramesFeature
+from hyperfame.integrations.hyperframes.feature import HyperFramesFeature, HyperFramesStatus
 from hyperfame.integrations.hyperframes.project_sync import is_current_sync, sync_project, _nested_compositions_fingerprint, WORKSPACE_DIRECTORY
 from hyperfame.integrations.hyperframes.render_config import HyperFramesRenderConfig
 
@@ -97,27 +96,6 @@ class HyperFramesWorkspace(QWidget):
         # Keep engine diagnostics available as a tooltip, not as extra row text.
         self.native_project_status.hide()
 
-        # Engine controls belong to the HyperFrame workspace, not General settings.
-        self.settings_panel = QWidget()
-        settings_layout = QHBoxLayout(self.settings_panel)
-        settings_layout.setContentsMargins(0, 0, 0, 0)
-        settings_layout.setSpacing(12)
-        self.enable_hyperframes = QCheckBox("Enable engine")
-        self.enable_hyperframes.setChecked(self.feature.enabled())
-        self.enable_hyperframes.toggled.connect(self._toggle_hyperframes)
-        settings_layout.addWidget(self.enable_hyperframes)
-        settings_layout.addStretch(1)
-        self.sync_button = QPushButton("Sync Active Project")
-        self.sync_button.setMinimumHeight(34)
-        self.sync_button.clicked.connect(self._sync_hyperframes_project)
-        settings_layout.addWidget(self.sync_button)
-
-        self.hf_project_path = QLineEdit()
-        self.hf_project_path.setReadOnly(True)
-        self.hf_project_path.setPlaceholderText("HyperFrames output destination")
-        self.hf_project_path.setMinimumHeight(34)
-        details.addWidget(self.hf_project_path)
-
         # Keep advanced configuration and live CLI output in a persistent
         # dialog; the direct Render action stays on the export row.
         self.render_details_dialog = QDialog(self)
@@ -170,10 +148,10 @@ class HyperFramesWorkspace(QWidget):
         self.render_settings_group = render_group
         dialog_layout.addWidget(render_group)
 
-        self.render_settings_button = QPushButton("Settings & Logs")
+        self.render_settings_button = QPushButton("Render Options & CLI Logs", self)
         self.render_settings_button.setMinimumHeight(34)
         self.render_settings_button.clicked.connect(self.render_details_dialog.open)
-        root_layout.addWidget(self.render_settings_button)
+        self.render_settings_button.hide()
 
         actions = QHBoxLayout()
         self.check_button = QPushButton("Check Project")
@@ -209,18 +187,11 @@ class HyperFramesWorkspace(QWidget):
         self.current_project = document
         if not self.current_project_root or not self.current_project:
             self._project_needs_sync = False
-            self.hf_project_path.clear()
-            self.sync_button.setEnabled(False)
             self._refresh_hyperframes_status()
             return
         workspace = self.current_project_root / ".hyperfame" / "hyperframes"
         self._project_needs_sync = not is_current_sync(workspace, self.current_project)
-        saved = document.get("metadata", {}).get("hyperframes", {})
-        workspace = saved.get("workspace") if isinstance(saved, dict) else None
-        workspace_path = self.current_project_root / workspace if workspace else self.current_project_root / ".hyperfame" / "hyperframes"
-        self.hf_project_path.setText(str(workspace_path))
         self.hf_fps.setValue(float(document.get("settings", {}).get("fps", 30)))
-        self.sync_button.setEnabled(True)
         self._refresh_hyperframes_status()
 
     def _on_shared_project_updated(self, root, document) -> None:
@@ -235,12 +206,27 @@ class HyperFramesWorkspace(QWidget):
         # BrowserPreviewPanel already observes projectUpdated. Do not emit a
         # second availability event for the same edit; that caused duplicate
         # browser reloads and unnecessary preview-server restarts.
-    def _toggle_hyperframes(self, enabled: bool) -> None:
-        self.feature.set_enabled(enabled)
-        if not enabled:
-            self.stop_embedded_preview()
-        self._refresh_hyperframes_status()
-        self.previewAvailabilityChanged.emit()
+
+    def ensure_engine_enabled(self) -> HyperFramesStatus:
+        """Enable an installed engine automatically when the segment workflow uses it."""
+        status = self.feature.status()
+        if status.installed and not status.enabled:
+            self.feature.set_enabled(True)
+            self._refresh_hyperframes_status()
+            status = self.feature.status()
+        return status
+
+    def ensure_preview_workspace(self) -> bool:
+        """Use the active project, creating an index only if it does not exist.
+
+        Existing authored HTML is deliberately not regenerated on project switches.
+        """
+        if not self.current_project_root or not self.current_project:
+            return False
+        workspace = self.current_project_root / WORKSPACE_DIRECTORY
+        if (workspace / "index.html").is_file():
+            return True
+        return self._sync_hyperframes_project()
 
     def can_preview(self) -> bool:
         """An existing authored workspace can be previewed even if Studio sync is stale."""
@@ -376,8 +362,6 @@ class HyperFramesWorkspace(QWidget):
         self.native_project_status.setText("  •  ".join(status_parts))
         self.native_project_status.setToolTip(status.message)
         can_run = self.can_preview()
-        if hasattr(self, "sync_button"):
-            self.sync_button.setEnabled(self.current_project_root is not None)
         self.check_button.setEnabled(can_run and self.process.state() == QProcess.ProcessState.NotRunning
                                      and not self._pending_segments and not self._segment_target)
         if hasattr(self, "render_button"):
@@ -401,7 +385,6 @@ class HyperFramesWorkspace(QWidget):
             fps = self.current_project.get("settings", {}).get("fps")
             if fps:
                 self.hf_fps.setValue(float(fps))
-            self.hf_project_path.setText(str(result.workspace))
             self.settings.set("hyperframes.last_project", str(result.workspace))
             self.hf_output.appendPlainText(
                 f"[Synced native timeline: {result.clip_count} clips, "
@@ -427,7 +410,9 @@ class HyperFramesWorkspace(QWidget):
         )
 
     def _selected_hf_project(self) -> Path:
-        project = self.feature.adapter.project_directory(self.hf_project_path.text())
+        if not self.current_project_root:
+            raise ValueError("Open a native HyperFame project first.")
+        project = self.feature.adapter.project_directory(self.current_project_root / WORKSPACE_DIRECTORY)
         self.settings.set("hyperframes.last_project", str(project))
         return project
 

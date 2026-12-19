@@ -1,5 +1,6 @@
 """Dedicated HyperFrames navigation, project selection and render queue."""
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, quote, urlsplit, urlunsplit
 
 from PySide6.QtCore import Qt, QSignalBlocker, QItemSelectionModel
 from PySide6.QtGui import QColor
@@ -22,6 +23,7 @@ class HyperFramesPage(QWidget):
         self.context, self.engine = context, engine
         self._preview_request = None
         self._segments_root = None
+        self._preview_buttons = {}
         self.workspace_tabs = QTabWidget(self)
         self.workspace_tabs.setDocumentMode(True)
         layout = QVBoxLayout(self)
@@ -73,12 +75,9 @@ class HyperFramesPage(QWidget):
         segment_layout = QVBoxLayout(segments)
         segment_layout.setContentsMargins(24, 22, 24, 24)
         segment_layout.setSpacing(16)
-        self.preview_button = ActionButton("Open in Chrome", "primary")
-        self.preview_button.setStyleSheet("QPushButton:disabled { color: #9ca3af; background: #f9fafb; border: 1px solid #e5e7eb; }")
-        self.preview_button.clicked.connect(self.open_preview)
         refresh_segments = ActionButton("Refresh Segments", "ghost")
         refresh_segments.clicked.connect(self.refresh_segments)
-        segment_layout.addWidget(page_header("Segments", "", [refresh_segments, self.preview_button]))
+        segment_layout.addWidget(page_header("Segments", "", [refresh_segments]))
 
         panel = Panel()
         self.segment_title = QLabel("Select a HyperFrames project")
@@ -97,12 +96,13 @@ class HyperFramesPage(QWidget):
         self.selection_label = muted("0 selected")
         controls.addWidget(self.selection_label)
         panel.layout_box.addLayout(controls)
-        self.segments = _table(["SEGMENT", "START", "END", "DURATION", "STATUS"], [], 180)
+        self.segments = _table(["SEGMENT", "START", "END", "DURATION", "STATUS", "ACTIONS"], [], 180)
         self.segments.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         header = self.segments.horizontalHeader()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for column, width in ((1, 120), (2, 120), (3, 120), (4, 150)):
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        for column, width in ((1, 105), (2, 105), (3, 110), (4, 145), (5, 150)):
             self.segments.setColumnWidth(column, width)
         self.segments.itemSelectionChanged.connect(self._update_selection)
         panel.layout_box.addWidget(self.segments)
@@ -114,9 +114,6 @@ class HyperFramesPage(QWidget):
         render_panel.layout_box.addWidget(SectionHeading("Render settings"))
         self.render_status = muted("")
         render_panel.layout_box.addWidget(self.render_status)
-        render_panel.layout_box.addWidget(engine.settings_panel)
-        # Keep the existing engine controls and dialogs; only their layout changes.
-        render_panel.layout_box.addWidget(muted("HyperFrames workspace"))
         engine.render_button.setObjectName("PrimaryButton")
         engine.render_button.setStyleSheet("QPushButton:disabled { color: #9ca3af; background: #f9fafb; border: 1px solid #e5e7eb; }")
         render_panel.layout_box.addWidget(engine)
@@ -130,6 +127,8 @@ class HyperFramesPage(QWidget):
 
         queue = QWidget()
         queue_layout = QVBoxLayout(queue)
+        queue_layout.addWidget(engine.render_settings_button, 0, Qt.AlignmentFlag.AlignRight)
+        engine.render_settings_button.show()
         self.queue = RenderJobsPanel(engine.render_jobs, queue)
         self.queue.cancelRequested.connect(engine.cancel_segment_job)
         self.queue.cancelAllRequested.connect(engine._stop_process)
@@ -276,6 +275,7 @@ class HyperFramesPage(QWidget):
         inserted = {clip.get("properties", {}).get("hyperframes_segment"): tracks.get(clip["track_id"], {})
                     for clip in timeline.get("clips", []) if clip.get("properties", {}).get("hyperframes_segment")}
         with QSignalBlocker(self.segments):
+            self._preview_buttons.clear()
             self.segments.setRowCount(0)
             for row, segment in enumerate(segments):
                 self.segments.insertRow(row)
@@ -291,6 +291,15 @@ class HyperFramesPage(QWidget):
                     if column == 4 and value == "On timeline":
                         item.setForeground(QColor("#15803d"))
                     self.segments.setItem(row, column, item)
+                actions = QWidget(self.segments)
+                action_layout = QHBoxLayout(actions)
+                action_layout.setContentsMargins(4, 4, 4, 4)
+                button = ActionButton("Open in Chrome", "ghost")
+                button.setMinimumWidth(142)
+                button.clicked.connect(lambda _checked=False, target=segment: self.open_preview(target))
+                action_layout.addWidget(button, 0, Qt.AlignmentFlag.AlignCenter)
+                self.segments.setCellWidget(row, 5, actions)
+                self._preview_buttons[segment.composition_id] = button
                 self.segments.setRowHeight(row, 46)
                 if segment in selected:
                     self.segments.selectionModel().select(self.segments.model().index(row, 0),
@@ -298,9 +307,9 @@ class HyperFramesPage(QWidget):
         self.segments.setVisible(bool(segments))
         self.segments_empty.setVisible(not segments)
         self.segments.setMaximumHeight(max(180, min(460, 44 + len(segments) * 46)))
-        status = self.engine.feature.status()
+        status = self.engine.ensure_engine_enabled() if segments else self.engine.feature.status()
         self.render_status.setText(status.message)
-        self.preview_button.setEnabled(bool(segments) and self._preview_request is None)
+        self._update_preview_buttons()
         self._update_selection()
 
     def render_selected(self):
@@ -311,15 +320,25 @@ class HyperFramesPage(QWidget):
         self.engine.render_segments(selected)
         self.workspace_tabs.setCurrentIndex(2)
 
+    def _update_preview_buttons(self):
+        pending = self._preview_request[2] if self._preview_request else None
+        for name, button in self._preview_buttons.items():
+            button.setText("Opening Chrome…" if name == pending else "Open in Chrome")
+            button.setEnabled(pending is None)
+
     def _clear_preview_request(self, *_):
         self._preview_request = None
-        self.preview_button.setText("Open in Chrome")
-        self.preview_button.setEnabled(self.segments.rowCount() > 0)
+        self._update_preview_buttons()
 
-    def open_preview(self):
-        if self._preview_request or not self.context.root or not self.segments.rowCount():
+    def open_preview(self, segment):
+        root, document = self.context.root, self.context.document
+        if self._preview_request or not root or not document:
             return
-        status = self.engine.feature.status()
+        if segment not in discover_segments(root, document):
+            self.refresh_segments()
+            QMessageBox.warning(self, "HyperFrames Preview", "The segment changed. Select its updated row.")
+            return
+        status = self.engine.ensure_engine_enabled()
         if not status.installed:
             QMessageBox.warning(self, "HyperFrames Preview", "The official HyperFrames CLI or Node.js runtime is unavailable. Configure it before previewing.")
             return
@@ -327,32 +346,34 @@ class HyperFramesPage(QWidget):
         if not executable:
             QMessageBox.warning(self, "Open in Chrome", "Google Chrome could not be found. Install Chrome or add it to PATH.")
             return
-        if not status.enabled:
-            answer = QMessageBox.question(self, "HyperFrames Preview", "Enable HyperFrames and open the project in Chrome?")
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-            self.engine.enable_hyperframes.setChecked(True)
-        # Preserve an already-authored index. Generate a workspace only when the root is absent.
-        workspace = self.context.root / ".hyperfame" / "hyperframes"
-        if not (workspace / "index.html").is_file():
-            if not self.engine._sync_hyperframes_project():
-                return
-        self._preview_request = (self.context.root, executable)
-        self.preview_button.setText("Opening Chrome…")
-        self.preview_button.setEnabled(False)
+        if not self.engine.ensure_preview_workspace():
+            return
+        self._preview_request = (root, executable, segment.composition_id)
+        self._update_preview_buttons()
         if not self.engine.start_embedded_preview() and self._preview_request:
             self.preview_error("The official HyperFrames preview could not be started.")
+
+    @staticmethod
+    def _segment_preview_url(url, composition_id):
+        """Use the pinned official Studio's hash-route composition parameter."""
+        parts = urlsplit(url)
+        route, _, query = parts.fragment.partition("?")
+        if not route.startswith("project/"):
+            route = "project/" + quote("hyperframes", safe="")
+        params = dict(parse_qsl(query, keep_blank_values=True))
+        params.update(v="1", comp=f"compositions/{composition_id}.html", t="0")
+        return urlunsplit(parts._replace(fragment=route + "?" + urlencode(params)))
 
     def preview_ready(self, url):
         request = self._preview_request
         if not request:
             return
         self._clear_preview_request()
-        root, executable = request
+        root, executable, composition_id = request
         if root != self.context.root or root != self.engine.current_project_root:
             return
         try:
-            if not launch_local_chrome(url, executable):
+            if not launch_local_chrome(self._segment_preview_url(url, composition_id), executable):
                 raise RuntimeError("Google Chrome could not be launched.")
         except (ValueError, RuntimeError) as exc:
             QMessageBox.warning(self, "Open in Chrome", str(exc))
