@@ -160,7 +160,9 @@ class BRollExtractorWorkspace(QWidget):
         self.save_json.clicked.connect(self._save_json)
         self.clear_batch = QPushButton("Clear")
         self.clear_batch.clicked.connect(self._clear)
-        for button in (self.import_txt, self.import_json, self.resume_plan, self.save_json):
+        # Last-batch recovery and JSON export remain available internally; the
+        # automatic project-local batch file is the normal workflow.
+        for button in (self.import_txt, self.import_json):
             row.addWidget(button)
         row.addStretch()
         row.addWidget(self.clear_batch)
@@ -235,20 +237,24 @@ class BRollExtractorWorkspace(QWidget):
         self.resolution.addItems(["480", "720", "1080", "1440", "2160"])
         self.resolution.setCurrentText("1080")
         self.parallel = self._spin(1, 6, 1)
-        self.retries = self._spin(0, 3, 2)
+        self.retries = self._spin(0, 3, 1)
         self.audio = QCheckBox("Audio")
         self.cache = QCheckBox("Reuse cache")
         self.cache.setChecked(True)
         row = QHBoxLayout()
         row.setSpacing(8)
-        for title, widget in (("Cut", self.cut), ("Encoder", self.encoder), ("Max height", self.resolution),
-                              ("Parallel", self.parallel), ("Retries", self.retries)):
-            widget.setMinimumWidth(64)
-            row.addWidget(QLabel(title))
-            row.addWidget(widget)
-            row.addSpacing(4)
+        # Keep Cut as the only visible extraction setting. The remaining
+        # controls retain their backend widgets and fixed defaults.
+        self.cut.setCurrentText("fast")
+        self.encoder.setCurrentText("auto")
+        self.resolution.setCurrentText("1080")
+        self.parallel.setValue(1)
+        self.retries.setValue(1)
+        self.cache.setChecked(True)
+        self.cut.setMinimumWidth(88)
+        row.addWidget(QLabel("Cut"))
+        row.addWidget(self.cut)
         row.addWidget(self.audio)
-        row.addWidget(self.cache)
         row.addStretch()
         form.addRow("Extraction", row)
         self.extract = QPushButton("Start Extraction")
@@ -388,7 +394,7 @@ class BRollExtractorWorkspace(QWidget):
         self.batch = batch
         self._validate_inputs()
         self.save_json.setEnabled(True)
-        self.log.append("Batch ranges generated; save JSON to review or edit before re-importing.")
+        self.log.append("Batch ranges generated and saved automatically for reuse.")
         self.batch_label.setText(f"{len(batch['videos'])} sources • {sum(len(v['segments']) for v in batch['videos'])} clips")
 
     def _save_json(self):
