@@ -107,20 +107,18 @@ class GPUWorkerPage(QWidget):
         self.bundle_status.setWordWrap(True)
         self.bundle_status.hide()
 
-        progress = QHBoxLayout()
         self.progress_label = QLabel("Ready")
         self.progress_label.setWordWrap(True)
         self.progress_label.setObjectName("Muted")
         self.progress_label.hide()
-        progress.addStretch(1)
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
-        self.progress_bar.setFixedWidth(160)
-        self.progress_bar.setFixedHeight(8)
-        progress.addWidget(self.progress_bar, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        details.addLayout(progress)
+        self.progress_bar.setFixedWidth(110)
+        self.progress_bar.setFixedHeight(20)
+        self.progress_bar.hide()
         layout.addLayout(details, 1)
+        layout.addWidget(self.progress_bar, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.prepare_button = QPushButton("Prepare GPU ZIP")
         self.prepare_button.setMinimumHeight(34)
@@ -137,6 +135,7 @@ class GPUWorkerPage(QWidget):
             QMessageBox.information(self, "Prepare GPU ZIP", "ZIP preparation is already running.")
             return
         self.prepare_button.setEnabled(False)
+        self.progress_bar.show()
         self._task = _TaskRunner(operation, self)
         self._task.progress.connect(self._on_progress)
         self._task.succeeded.connect(on_success)
@@ -155,6 +154,7 @@ class GPUWorkerPage(QWidget):
 
     def _on_task_finished(self) -> None:
         self._task = None
+        self.progress_bar.hide()
         self.prepare_button.setEnabled(bool(self.current_project_root))
 
     def _prepare_bundle(self) -> None:

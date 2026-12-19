@@ -61,15 +61,12 @@ class StudioWorkspace(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.workspace_tabs)
 
-    def _build_external_action_row(self, description: str, button_text: str, callback) -> QWidget:
+    def _build_external_action_row(self, button_text: str, callback) -> QWidget:
         row = QWidget(self)
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
-        details = QLabel(description)
-        details.setObjectName("Muted")
-        details.setWordWrap(True)
-        layout.addWidget(details, 1)
+        layout.addStretch(1)
         action = QPushButton(button_text)
         action.setMinimumHeight(34)
         action.setFixedWidth(160)
@@ -103,55 +100,21 @@ class StudioWorkspace(QWidget):
         self.export_rows = {
             "Local Render": self.ai_video_studio.export_widget,
             "Prepare ZIP": self.gpu_worker,
-            "Open in CapCut": self._build_external_action_row(
-                "Create a draft from the active project timeline.",
-                "Open in CapCut", self._open_in_capcut,
-            ),
-            "Open in Scene Builder": self._build_external_action_row(
-                "Export the active project as Concat JSON.",
-                "Open in Scene Builder", self._open_in_scene_builder,
-            ),
+            "CapCut": self._build_external_action_row("Open in CapCut", self._open_in_capcut),
+            "Scene Builder": self._build_external_action_row("Open in Scene Builder", self._open_in_scene_builder),
         }
 
-        # Give Local Render a compact, dedicated header. Keep the help action
-        # aligned to the far right and place the actual render controls below.
-        local_header = QWidget(rows)
-        local_header_layout = QHBoxLayout(local_header)
-        local_header_layout.setContentsMargins(0, 0, 0, 0)
-        local_header_layout.setSpacing(8)
-        local_title = QLabel("Local Render")
-        local_title.setStyleSheet("font-weight: 650;")
-        local_header_layout.addWidget(local_title)
-        local_header_layout.addStretch(1)
-        local_export = QPushButton("Export Video")
-        local_export.setObjectName("PrimaryButton")
-        local_export.setMinimumHeight(34)
-        local_export.setToolTip("Start local FFmpeg export for the active project")
-        local_export.setAccessibleName("Export Video")
+        # Use the original controller button so enabled/busy state remains in sync.
         controller = self.ai_video_studio._controller
         if controller is not None and hasattr(controller, "render_button"):
-            # Use the existing render action so validation, progress, and queue
-            # tracking remain exactly the same. Hide its old in-row button to
-            # avoid showing duplicate Export controls.
-            controller.render_button.hide()
-            # The unified render queue is the visible progress/status surface.
-            # Preserve the controller's widgets for existing validation and callbacks.
+            controller.render_button.show()
             controller.render_status.hide()
             controller.render_metrics.hide()
             controller.render_progress.hide()
-            local_export.clicked.connect(controller.render_button.click)
-        else:
-            local_export.setEnabled(False)
-            local_export.setToolTip("Local renderer is unavailable")
-        local_header_layout.addWidget(local_export)
-        grid.addWidget(local_header, 0, 0, 1, 2)
-        grid.addWidget(self.export_rows["Local Render"], 1, 0, 1, 2)
+            controller.render_output_label.hide()
+            controller.render_project_path.setToolTip("Active project folder · output is recorded in the render queue")
 
-        # Keep each remaining destination as a clean, separate row without
-        # full-width divider rules that visually fragment the workspace.
-        for index, (name, controls) in enumerate(
-            list(self.export_rows.items())[1:], start=2
-        ):
+        for index, (name, controls) in enumerate(self.export_rows.items()):
             title = QLabel(name)
             title.setStyleSheet("font-weight: 600;")
             grid.addWidget(title, index, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -159,9 +122,9 @@ class StudioWorkspace(QWidget):
         # Widgets previously hosted in hidden tabs retain their explicit hidden state after reparenting.
         for controls in self.export_rows.values():
             controls.show()
-        grid.setRowStretch(len(self.export_rows) + 1, 1)
         scroll.setWidget(rows)
-        layout.addWidget(scroll, 1)
+        scroll.setMaximumHeight(rows.sizeHint().height() + 8)
+        layout.addWidget(scroll)
 
         # Retain the last-used-engine preference without selecting a hidden tab
         # or launching an external editor merely by visiting Export Queue.
@@ -179,7 +142,8 @@ class StudioWorkspace(QWidget):
         self.render_jobs_panel.cancelAllRequested.connect(self._cancel_all_render_jobs)
         self.render_jobs_panel.retryRequested.connect(self._retry_render_job)
         self.render_jobs_panel.clearFinishedRequested.connect(self.render_jobs.clear_finished)
-        layout.addWidget(self.render_jobs_panel)
+        self.render_jobs_panel.table.setMaximumHeight(16777215)
+        layout.addWidget(self.render_jobs_panel, 1)
         return page
 
     def _open_in_capcut(self) -> None:

@@ -313,6 +313,22 @@ def _key_expression(
     return f"if(lt({local_time},{float(rows[0]['time']):.8f}),{float(rows[0]['value']):.8f},{result})"
 
 
+def _is_constant_expression(expression: str) -> bool:
+    try:
+        return math.isfinite(float(expression))
+    except (ValueError, TypeError):
+        return False
+
+
+def _transform_filters(scale_w: str, scale_h: str, rotation: str, *, animated_scale: bool) -> str:
+    evaluation = "frame" if animated_scale else "init"
+    chain = f"scale=w='{scale_w}':h='{scale_h}':eval={evaluation},"
+    # Identity rotation adds a per-frame full-canvas filter with no visual benefit.
+    if not (_is_constant_expression(rotation) and float(rotation) == 0.0):
+        chain += f"rotate=angle='{rotation}*PI/180':ow=rotw(iw):oh=roth(ih):c=none,"
+    return chain + "format=rgba"
+
+
 def _probe_has_audio(ffprobe: str, path: Path) -> bool:
     result = subprocess.run(
         [ffprobe, "-v", "error", "-select_streams", "a:0",
@@ -349,7 +365,7 @@ def render_native_project(
     output_file: str | Path | None = None,
     progress: Callable[[dict[str, Any]], None] | None = None,
     cancel_event=None,
-    preset: str = "medium",
+    preset: str = "veryfast",
     crf: int = 18,
 ) -> dict[str, Any]:
     """Render the active HyperFame timeline to MP4 with native keyframe evaluation."""
@@ -457,6 +473,7 @@ def render_native_project(
         ]
         input_index: dict[str, int] = {}
         audio_sources: list[tuple[int, Any, bool]] = []
+        audio_probe_cache: dict[Path, bool] = {}
         next_input = 1
         for clip in clips:
             if clip.clip_id not in resolved:
@@ -465,12 +482,15 @@ def render_native_project(
             asset = assets.get(clip.asset_id, {})
             media_type = str(asset.get("media_type") or clip.kind)
             if media_type == "image" or clip.kind == "image":
-                inputs += ["-loop", "1", "-framerate", f"{fps:g}", "-t", f"{clip.duration:.6f}", "-i", str(path)]
+                # Decode each still image only once; the filter loop supplies timeline frames.
+                inputs += ["-framerate", f"{fps:g}", "-i", str(path)]
             else:
                 inputs += ["-i", str(path)]
             input_index[clip.clip_id] = next_input
+            if media_type == "video" and path not in audio_probe_cache:
+                audio_probe_cache[path] = _probe_has_audio(ffprobe, path)
             has_audio = media_type == "audio" or (
-                media_type == "video" and _probe_has_audio(ffprobe, path)
+                media_type == "video" and audio_probe_cache[path]
             )
             track = tracks.get(clip.track_id)
             if has_audio and not (track and track.muted):
@@ -483,8 +503,7 @@ def render_native_project(
             if overlay_path is None:
                 continue
             inputs += [
-                "-loop", "1", "-framerate", f"{fps:g}",
-                "-t", f"{clip.duration:.6f}", "-i", str(overlay_path),
+                "-framerate", f"{fps:g}", "-i", str(overlay_path),
             ]
             text_input_index[clip.clip_id] = next_input
             next_input += 1
@@ -518,6 +537,7 @@ def render_native_project(
             px = _ff_expr(_key_expression(frames, "position_x", local, _number(props.get("offsetX", transform.get("x", 0.0)))))
             py = _ff_expr(_key_expression(frames, "position_y", local, _number(props.get("offsetY", transform.get("y", 0.0)))))
             rotation = _ff_expr(_key_expression(frames, "rotation", local, _number(props.get("rotation", transform.get("rotation", 0.0)))))
+            animated_scale = not (_is_constant_expression(sx) and _is_constant_expression(sy))
             opacity = _key_expression(frames, "opacity", local, float(clip.opacity))
             alpha_opacity = _key_expression(
                 frames, "opacity", f"(T-{start:.8f})", float(clip.opacity)
@@ -552,12 +572,9 @@ def render_native_project(
                     f"alpha(X,Y)*max(0,min(1,{alpha_opacity}))*{text_style_opacity:.6f}"
                 )
                 text_chain = (
-                    f"[{input_no}:v]trim=duration={clip.duration:.8f},"
+                    f"[{input_no}:v]loop=loop=-1:size=1:start=0,trim=duration={clip.duration:.8f},"
                     f"setpts=PTS-STARTPTS+{start:.8f}/TB,"
-                    f"scale=w='{text_scale_x}':"
-                    f"h='{text_scale_y}':eval=frame,"
-                    f"rotate=angle='{rotation}*PI/180':ow=rotw(iw):oh=roth(ih):c=none,"
-                    "format=rgba"
+                    + _transform_filters(text_scale_x, text_scale_y, rotation, animated_scale=animated_scale)
                 )
                 if text_style_opacity < 0.999999:
                     text_chain += f",colorchannelmixer=aa={text_style_opacity:.6f}"
@@ -582,8 +599,9 @@ def render_native_project(
             effective_rate = 1.0 if is_still else max(0.1, min(8.0, float(clip.playback_rate)))
             source_duration = float(clip.duration) if is_still else float(clip.duration) * effective_rate
             alpha_expr = _ff_expr(f"alpha(X,Y)*max(0,min(1,{alpha_opacity}))")
+            still_loop = "loop=loop=-1:size=1:start=0," if is_still else ""
             chain = (
-                f"[{input_no}:v]trim=start={source_in:.8f}:duration={source_duration:.8f},"
+                f"[{input_no}:v]{still_loop}trim=start={source_in:.8f}:duration={source_duration:.8f},"
                 f"setpts=(PTS-STARTPTS)/{effective_rate:.8f}+{start:.8f}/TB,"
             )
             fit = str(props.get("fit_mode") or props.get("fitMode") or "cover").lower()
@@ -598,11 +616,7 @@ def render_native_project(
                 base_h = f"if(gte(iw/ih,{ratio}),{height},{width}*ih/iw)"
             scale_w_expr = _ff_expr(f"{base_w}*min(8,max(0.05,{sx}))")
             scale_h_expr = _ff_expr(f"{base_h}*min(8,max(0.05,{sy}))")
-            chain += (
-                f"scale=w='{scale_w_expr}':h='{scale_h_expr}':eval=frame,"
-                f"rotate=angle='{rotation}*PI/180':ow=rotw(iw):oh=roth(ih):c=none,"
-                "format=rgba"
-            )
+            chain += _transform_filters(scale_w_expr, scale_h_expr, rotation, animated_scale=animated_scale)
             # Skip per-pixel geq when opacity is constant; retain it for keyframes/fades.
             try:
                 static_opacity = float(alpha_opacity)
@@ -751,6 +765,7 @@ def render_native_project(
                         process.kill()
                         process.wait()
                 raise
+            encoding_seconds = max(0.0, time.monotonic() - started_at)
             error_log.seek(0)
             stderr_text = error_log.read()
         if return_code != 0:
@@ -778,11 +793,16 @@ def render_native_project(
             "scene_count": len(visual_clips),
             "audio_tracks": len(audio_sources),
             "renderer": "native-ffmpeg",
+            "encoder": "libx264",
+            "encoder_preset": preset,
+            "encoding_seconds": encoding_seconds,
             "keyframes": "native-interpolation",
             "warnings": unsupported,
         }
         manifest = output.parent / "render_manifest.json"
         manifest.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         if progress:
-            progress({"stage": "Native FFmpeg · Complete", "done": duration, "total": duration, **result})
+            # Output frame rate is not measured encoder throughput; preserve the last live FPS.
+            progress({"stage": "Native FFmpeg · Complete", "done": duration, "total": duration,
+                      "output_fps": fps, **{key: value for key, value in result.items() if key != "fps"}})
         return result

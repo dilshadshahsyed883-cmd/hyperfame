@@ -946,6 +946,7 @@ class MainWindow(QMainWindow):
         details.setSpacing(4)
         self.render_project_path = QLineEdit()
         self.render_project_path.setReadOnly(True)
+        self.render_project_path.setMinimumHeight(34)
         self.render_project_path.setPlaceholderText("No active HyperFame project")
         self.render_project_path.setToolTip("Shared active project folder")
         details.addWidget(self.render_project_path)
