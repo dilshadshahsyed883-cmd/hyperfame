@@ -1,6 +1,8 @@
 """Regression coverage for the integrated Clip Reviewer."""
 import os
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -8,7 +10,9 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtCore import QObject, Signal
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QTabWidget
+    from PySide6.QtTest import QTest
+    from hyperfame.ui.preprocess_jobs import PreProcessJobsPanel
     from hyperfame.ui.clip_reviewer_workspace import ClipReviewerWorkspace
 except ModuleNotFoundError as exc:
     if not exc.name.startswith("PySide6"):
@@ -70,6 +74,66 @@ class ClipReviewerTests(unittest.TestCase):
                 reviewer.start_segment(3000, autoplay=False)
                 self.assertFalse(reviewer.segment_keep.isEnabled())
             finally:
+                reviewer.close()
+
+    def test_keep_advances_while_serial_exports_run_without_layout_changes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            reviewer = ClipReviewerWorkspace(ProjectContext(root))
+            pages = QTabWidget()
+            pages.addTab(reviewer, "Local Video")
+            monitor = PreProcessJobsPanel(pages, ["B-Roll Extractor"])
+            release = threading.Event()
+            entered = threading.Event()
+            ranges = []
+
+            def fake_extract(source, output, keyword, start, duration, ffmpeg, cancel_event):
+                ranges.append((start, duration, keyword))
+                entered.set()
+                if not release.wait(5):
+                    raise RuntimeError("test timed out")
+                return root / f"saved-{start}.mp4"
+
+            try:
+                with patch("hyperfame.ui.clip_reviewer_workspace.extract_segment", fake_extract), \
+                     patch.object(reviewer, "_ffmpeg", return_value="ffmpeg"):
+                    reviewer.segment_source = root / "video.mp4"
+                    reviewer.segment_total_ms = 10000
+                    reviewer.segment_ready = True
+                    reviewer.segment_duration.setValue(3)
+                    reviewer.keyword_edit.setText("First")
+                    reviewer.start_segment(0, autoplay=False)
+                    reviewer._segment_frame()
+                    reviewer.keep_segment()
+                    self.assertTrue(entered.wait(2))
+                    self.assertEqual(reviewer.segment_start_ms, 3000)
+                    monitor.refresh()
+                    self.assertTrue(monitor.lines[0][0].isHidden())
+                    self.assertTrue(monitor.cancel_all.isEnabled())
+                    self.assertTrue(monitor.has_active_jobs())
+                    reviewer.keyword_edit.setText("Second")
+                    reviewer._segment_frame()
+                    self.assertTrue(reviewer.segment_keep.isEnabled())
+                    reviewer.keep_segment()
+                    self.assertEqual(reviewer.segment_start_ms, 6000)
+                    self.assertEqual(len(reviewer.segment_export_queue), 1)
+                    release.set()
+                    deadline = time.monotonic() + 5
+                    while reviewer.segment_worker and time.monotonic() < deadline:
+                        QTest.qWait(10)
+                    self.assertIsNone(reviewer.segment_worker)
+                    self.assertEqual(ranges, [(0, 3000, "First"), (3000, 3000, "Second")])
+                    self.assertEqual(reviewer.segment_start_ms, 6000)
+                    self.assertEqual(reviewer.segment_exports_saved, 2)
+                    monitor.refresh()
+                    self.assertTrue(monitor.lines[0][0].isHidden())
+                    self.assertFalse(monitor.has_active_jobs())
+            finally:
+                release.set()
+                deadline = time.monotonic() + 5
+                while reviewer.segment_worker and time.monotonic() < deadline:
+                    QTest.qWait(10)
+                monitor.close()
                 reviewer.close()
 
     def test_folder_keep_and_recycle_use_native_backend(self):

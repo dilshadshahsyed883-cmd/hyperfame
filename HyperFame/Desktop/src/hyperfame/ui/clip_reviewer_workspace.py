@@ -3,6 +3,7 @@
 Uses the native B-roll backend and project output rather than a standalone window.
 """
 from pathlib import Path
+from collections import deque
 import threading
 import subprocess
 import tempfile
@@ -15,7 +16,7 @@ from hyperfame.core.media_tools import hidden_subprocess_options
 from hyperfame.core.diagnostic_logs import event as diagnostic_event
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QLineEdit,
-    QFileDialog, QSlider, QMessageBox, QTabWidget, QSpinBox, QProgressBar,
+    QFileDialog, QSlider, QMessageBox, QTabWidget, QSpinBox,
 )
 from hyperfame.modules.b_roll_extractor.engine import (
     FolderQueue, SegmentCursor, SEGMENT_EXTENSIONS, keep_file, recycle_file,
@@ -28,6 +29,7 @@ VIDEO_FILTER = 'Video files (*.mp4 *.mkv *.mov *.webm *.avi *.m4v *.mpg *.mpeg *
 class _SegmentWorker(QThread):
     saved = Signal(str)
     failed = Signal(str)
+    background_only = True  # Keep the shared job monitor from expanding the preview layout.
 
     def __init__(self, source, output, keyword, start, duration, ffmpeg, parent):
         super().__init__(parent)
@@ -110,7 +112,9 @@ class ClipReviewerWorkspace(QWidget):
         self.segment_ready = False
         self.segment_window_playing = False
         self.segment_worker = None
-        self.segment_export_next_start = 0
+        self.segment_export_queue = deque()
+        self.segment_exports_saved = 0
+        self.segment_exports_failed = 0
         self.segment_export_result = None
         self.segment_export_error_message = None
         self.cursor = None
@@ -449,14 +453,11 @@ class ClipReviewerWorkspace(QWidget):
         self.segment_pause.clicked.connect(self.toggle_segment_pause)
         layout.addLayout(controls)
 
-        self.segment_progress = QProgressBar()
-        self.segment_progress.setRange(0, 0)
-        self.segment_progress.hide()
-        layout.addWidget(self.segment_progress)
-        self.segment_cancel = QPushButton('Cancel export')
-        self.segment_cancel.hide()
-        self.segment_cancel.clicked.connect(self.cancel_export)
-        layout.addWidget(self.segment_cancel)
+        # Permanent, single-line export feedback; no widgets appear on KEEP.
+        self.segment_export_status = QLabel('Exports: 0 saved · 0 pending')
+        self.segment_export_status.setFixedHeight(self.segment_export_status.fontMetrics().height() + 4)
+        self.segment_export_status.setObjectName('Muted')
+        layout.addWidget(self.segment_export_status)
         self.segment_status = QLabel('Select a video. The current segment pauses at its end.')
         self.segment_status.setWordWrap(True)
         layout.addWidget(self.segment_status)
@@ -488,11 +489,11 @@ class ClipReviewerWorkspace(QWidget):
     def _segment_frame(self):
         self.segment_frame_received = True
         self.frame_watchdog.stop()
-        if self.segment_ready and not self._segment_export_running():
+        if self.segment_ready:
             self._set_segment_controls(True)
 
     def _segment_no_frame(self):
-        if self.segment_frame_received or not self.segment_source or self._segment_export_running() or self.preview_proxy:
+        if self.segment_frame_received or not self.segment_source or self.preview_proxy:
             return
         if not self.isVisible() or self.tabs.currentWidget() != self.segment_page:
             return
@@ -600,25 +601,26 @@ class ClipReviewerWorkspace(QWidget):
                 self.start_segment(self.proxy_resume_ms)
 
     def _set_segment_controls(self, enabled):
-        busy = self._segment_export_running() or self.preview_proxy is not None
+        busy = self.preview_proxy is not None
         available = bool(enabled and self.segment_source and self.segment_total_ms > 0
                          and self.segment_start_ms < self.segment_total_ms and not busy)
         for button in (self.segment_keep, self.segment_skip, self.segment_skip_2,
                        self.segment_skip_3, self.segment_skip_5, self.segment_skip_10,
                        self.segment_replay, self.segment_pause):
             button.setEnabled(available)
-        self.segment_keep.setEnabled(available and self.segment_frame_received and bool(self.project_context.root))
+        self.segment_keep.setEnabled(available and self.segment_frame_received and bool(self.project_context.root)
+                                     and not (self.segment_worker and self.segment_worker.cancel_event.is_set()))
         self.segment_seek.setEnabled(bool(self.segment_source and self.segment_total_ms > 0 and not busy))
-        for widget in (self.segment_input_edit, self.segment_browse_video, self.segment_load,
-                       self.keyword_edit,
-                       self.segment_duration):
-            widget.setEnabled(not busy)
+        for widget in (self.segment_input_edit, self.segment_browse_video, self.segment_load):
+            widget.setEnabled(not busy and not self._segment_export_running())
+        self.keyword_edit.setEnabled(not busy)
+        self.segment_duration.setEnabled(not busy)
 
     def _segment_export_running(self):
         return self.segment_worker is not None
 
     def start_segment(self, start_ms, autoplay=True):
-        if not self.segment_source or self.segment_total_ms <= 0 or self._segment_export_running():
+        if not self.segment_source or self.segment_total_ms <= 0 or self.preview_proxy:
             return
         if self.cursor is None or self.cursor.duration_ms != self.segment_total_ms or self.cursor.segment_ms != self.segment_duration.value() * 1000:
             self.cursor = SegmentCursor(self.segment_total_ms, self.segment_duration.value() * 1000)
@@ -662,11 +664,11 @@ class ClipReviewerWorkspace(QWidget):
 
     def segment_duration_changed(self, value):
         self.settings.setValue('segment_duration', value)
-        if self.segment_source and self.segment_total_ms > 0 and not self._segment_export_running():
+        if self.segment_source and self.segment_total_ms > 0 and not self.preview_proxy:
             self.start_segment(self.segment_start_ms)
 
     def skip_segment(self, multiplier=1):
-        if not self.segment_source or self._segment_export_running() or self.segment_total_ms <= 0:
+        if not self.segment_source or self.preview_proxy or self.segment_total_ms <= 0:
             return
         if self.cursor is None:
             return
@@ -678,7 +680,9 @@ class ClipReviewerWorkspace(QWidget):
         self.start_segment(next_start)
 
     def keep_segment(self):
-        if not self.segment_source or self._segment_export_running() or self.preview_proxy or not self.segment_frame_received or not self.project_context.root:
+        if not self.segment_source or self.preview_proxy or not self.segment_frame_received or not self.project_context.root:
+            return
+        if self.segment_worker and self.segment_worker.cancel_event.is_set():
             return
         output_dir = Path(self.project_context.root).resolve()
         if not output_dir.is_dir():
@@ -695,30 +699,45 @@ class ClipReviewerWorkspace(QWidget):
         self.keyword_edit.setText(keyword)
         self.settings.setValue('segment_keyword', keyword)
         self.settings.setValue('segment_duration', self.segment_duration.value())
-        self.segment_player.pause()
-        self.segment_window_playing = False
-        self.segment_export_next_start = self.segment_end_ms
+        # Snapshot the source, range, destination and keyword before advancing.
+        self.segment_export_queue.append((self.segment_source, output_dir, keyword,
+                                          self.segment_start_ms, duration_ms, ffmpeg))
+        next_start = self.segment_end_ms
+        if not self.segment_worker:
+            self.segment_exports_saved = self.segment_exports_failed = 0
+            self.tabs.setTabEnabled(0, False)
+            self.exportActiveChanged.emit(True)
+            self._start_next_export()
+        self._update_export_status()
+        self.start_segment(next_start)
+        if next_start >= self.segment_total_ms:
+            self.segment_status.setText('End of video reached. Move the seek bar to review another section.')
+
+    def _update_export_status(self, message=None):
+        pending = len(self.segment_export_queue) + int(self.segment_worker is not None)
+        summary = f'Exports: {self.segment_exports_saved} saved · {pending} pending'
+        if self.segment_exports_failed:
+            summary += f' · {self.segment_exports_failed} failed (see Logs)'
+        if message:
+            summary += f' · {message}'
+        self.segment_export_status.setText(summary)
+
+    def _start_next_export(self):
+        if self.segment_worker or not self.segment_export_queue:
+            return
         self.segment_export_result = self.segment_export_error_message = None
-        worker = _SegmentWorker(self.segment_source, output_dir, keyword, self.segment_start_ms,
-                                duration_ms, ffmpeg, self)
+        worker = _SegmentWorker(*self.segment_export_queue.popleft(), self)
         self.segment_worker = worker
         worker.saved.connect(self._segment_saved)
         worker.failed.connect(self._segment_failed)
         worker.finished.connect(self._segment_finished)
-        self._set_segment_controls(False)
-        self.tabs.setTabEnabled(0, False)
-        self.exportActiveChanged.emit(True)
-        self.segment_progress.show()
-        self.segment_cancel.show()
-        self.segment_cancel.setEnabled(True)
-        self.segment_status.setText('Exporting segment with FFmpeg stream copy…')
         worker.start()
 
     def cancel_export(self):
         if self.segment_worker:
             self.segment_worker.cancel()
-            self.segment_cancel.setEnabled(False)
-            self.segment_status.setText('Cancelling export…')
+            self._update_export_status('Cancelling…')
+            self._set_segment_controls(self.segment_ready)
 
     def _segment_saved(self, result):
         self.segment_export_result = result
@@ -728,22 +747,31 @@ class ClipReviewerWorkspace(QWidget):
 
     def _segment_finished(self):
         worker = self.segment_worker
-        self.segment_worker = None
-        if worker:
-            worker.deleteLater()
-        self.tabs.setTabEnabled(0, True)
-        self.exportActiveChanged.emit(False)
-        self.segment_progress.hide()
-        self.segment_cancel.hide()
+        if not worker:
+            return
+        cancelled = worker.cancel_event.is_set()
         if self.segment_export_result:
-            self.start_segment(self.segment_export_next_start)
-            self.segment_status.setText(f'Saved: {Path(self.segment_export_result).name}')
+            self.segment_exports_saved += 1
+        elif not cancelled:
+            self.segment_exports_failed += 1
+            diagnostic_event('preprocess.b-roll-extractor', 'Segment export failed (%s, %s ms): %s',
+                             worker.args[0], worker.args[3],
+                             self.segment_export_error_message or 'Worker ended without a result', level=40)
+        self.segment_worker = None
+        worker.deleteLater()
+        if cancelled:
+            self.segment_export_queue.clear()
+        if self.segment_export_queue:
+            self._start_next_export()
         else:
-            self.segment_status.setText(self.segment_export_error_message or 'Export failed.')
+            self.tabs.setTabEnabled(0, True)
+            self.exportActiveChanged.emit(False)
+        self._update_export_status('Cancelled remaining exports' if cancelled else None)
+        # Do not seek, pause or replace the current preview when an export finishes.
         self._set_segment_controls(self.segment_ready)
 
     def toggle_segment_pause(self):
-        if not self.segment_source or self._segment_export_running() or self.segment_start_ms >= self.segment_total_ms:
+        if not self.segment_source or self.preview_proxy or self.segment_start_ms >= self.segment_total_ms:
             return
         if self.segment_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self.segment_player.pause()
@@ -761,7 +789,7 @@ class ClipReviewerWorkspace(QWidget):
             self.segment_status.setText('Previewing current segment.')
 
     def segment_playback_error(self, error, message):
-        if self.segment_source and not self._segment_export_running():
+        if self.segment_source:
             self.segment_window_playing = False
             diagnostic_event('preprocess.b-roll-extractor', 'Playback error: %s', message, level=40)
             self.segment_status.setText('Video decoding failed; attempting compatible preview…')
