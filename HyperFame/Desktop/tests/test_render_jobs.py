@@ -61,3 +61,50 @@ def test_render_job_history_survives_restart_without_claiming_active_jobs_are_ru
     assert "Previous session ended" in restored.get(active_id).message
     assert restored.get(completed_id).status == "completed"
     assert restored.get(completed_id).output_path.endswith("final.mp4")
+
+
+def test_failed_hyperframes_segment_can_retry_after_restart(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from PySide6.QtCore import QProcess
+    from hyperfame.ui.render_jobs import RenderJobsPanel
+    from hyperfame.ui import hyperframes_host
+    from hyperfame.integrations.hyperframes.segments import Segment
+    from hyperfame.integrations.hyperframes.render_config import HyperFramesRenderConfig
+
+    app = QCoreApplication.instance() or QCoreApplication([])
+    settings = SettingsStore(tmp_path / "settings.json")
+    store = RenderJobStore(settings=settings)
+    job_id = store.create("hyperframes", "Segment: intro", str(tmp_path), status="failed")
+    store.update(job_id, error="old error", progress=32, output_path="partial.mp4")
+    store = RenderJobStore(settings=settings)
+    assert RenderJobsPanel._can_retry(store.get(job_id))
+    segment = Segment("intro", 4, 3)
+    monkeypatch.setattr(hyperframes_host, "load_project", lambda path: (path, {"project_id": "demo", "settings": {"fps": 30}}))
+    monkeypatch.setattr(hyperframes_host, "discover_segments", lambda *_: [segment])
+    started = []
+    host = SimpleNamespace(
+        render_jobs=store, _segment_target=None, _pending_segments=[], _cancelled=False,
+        process=SimpleNamespace(state=lambda: QProcess.ProcessState.NotRunning),
+        ensure_engine_enabled=lambda: SimpleNamespace(enabled=True, installed=True),
+        _hyperframes_render_config=lambda: HyperFramesRenderConfig(),
+        _start_next_segment=lambda: started.append(True),
+    )
+    hyperframes_host.HyperFramesWorkspace.retry_segment_job(host, job_id)
+    assert store.get(job_id).status == "queued"
+    assert store.get(job_id).error == "" and store.get(job_id).output_path == ""
+    assert host._pending_segments[0][2] == segment and host._pending_segments[0][-1] == job_id
+    assert started == [True]
+    hyperframes_host.HyperFramesWorkspace.retry_segment_job(host, job_id)
+    assert len(host._pending_segments) == 1
+    assert not RenderJobsPanel._can_retry(store.get(job_id))
+
+
+def test_hyperframes_error_preserves_actual_cli_failure():
+    from hyperfame.ui.hyperframes_host import summarize_segment_cli_failure
+
+    error = summarize_segment_cli_failure(
+        "\x1b[31m✗ Cannot render: font_family_without_font_face: Anton\x1b[0m\n"
+        '@hf-diagnostic {"code":"RENDER_FAILED"}\n', 1)
+    assert error.startswith("✗ Cannot render: font_family_without_font_face: Anton")
+    assert "exited with code 1" in error
+    assert "\x1b" not in error

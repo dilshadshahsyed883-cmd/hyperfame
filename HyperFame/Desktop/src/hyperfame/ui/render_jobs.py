@@ -98,8 +98,10 @@ class RenderJobsPanel(QWidget):
         return bool(
             job
             and job.status == "failed"
-            and job.engine == "ffmpeg"
-            and job.operation == "native render"
+            and (
+                (job.engine == "ffmpeg" and job.operation == "native render")
+                or (job.engine == "hyperframes" and job.operation.startswith("Segment: ") and bool(job.project_root))
+            )
         )
 
     def refresh(self) -> None:
@@ -183,5 +185,5 @@ class RenderJobsPanel(QWidget):
 
     def _retry_selected(self) -> None:
         job_id = self._selected_job_id()
-        if job_id:
+        if job_id and self._can_retry(self.job_store.get(job_id)):
             self.retryRequested.emit(job_id)

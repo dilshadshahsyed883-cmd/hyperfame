@@ -81,3 +81,37 @@ def test_track_toggle_persists_for_future_segments_and_gpu_manifest(tmp_path):
     assert enabled["assets"] == doc["assets"]
     assert all(track["visible"] and not track["muted"] for track in enabled["timeline"]["tracks"])
     assert not doc["timeline"]["tracks"][1]["visible"]  # no in-place mutation
+
+
+def test_snapshot_resolves_bundled_anton_and_keeps_linked_css(tmp_path, monkeypatch):
+    from hyperfame.integrations.hyperframes import segments
+
+    doc = create_project(tmp_path, "Fonts")
+    workspace = tmp_path / WORKSPACE_DIRECTORY
+    folder = workspace / "compositions"
+    folder.mkdir(parents=True)
+    (folder / "style.css").write_text(".title { font-family: Anton, sans-serif; color: red; }")
+    original = '<template><link rel="stylesheet" href="style.css"><div id="root" data-composition-id="intro"><div class="title">Test</div></div></template>'
+    child = folder / "intro.html"
+    child.write_text(original)
+    (workspace / "index.html").write_text('<div data-composition-id="intro" data-composition-src="compositions/intro.html" data-start="0" data-duration="2"></div>')
+    font_source = tmp_path / "font-library"
+    font_source.mkdir()
+    (font_source / "Anton-Regular.ttf").write_bytes(b"fixture-font")
+    (font_source / "LICENSE-Anton.txt").write_text("fixture notice")
+    monkeypatch.setattr(segments, "_bundled_font_inventory", lambda: (font_source, [{
+        "family": "Anton", "files": [{"path": "Anton-Regular.ttf", "weight": 400, "italic": False}],
+        "license_path": "LICENSE-Anton.txt",
+    }]))
+    snapshot = tmp_path / "snapshot"
+    segment, = segments.discover_segments(tmp_path, doc)
+    segments.prepare_segment(tmp_path, doc, segment, snapshot)
+    normalized = (snapshot / "compositions/intro.html").read_text()
+    assert "@font-face" in normalized and 'font-family: "Anton"' in normalized
+    assert "../assets/hyperfame-managed-fonts/Anton-Regular.ttf" in normalized
+    assert "color: red" in normalized
+    assert (snapshot / "assets/hyperfame-managed-fonts/Anton-Regular.ttf").read_bytes() == b"fixture-font"
+    assert (snapshot / "assets/hyperfame-managed-fonts/LICENSE-Anton.txt").exists()
+    assert child.read_text() == original
+    segments.provision_segment_fonts(snapshot)
+    assert (snapshot / "compositions/intro.html").read_text() == normalized

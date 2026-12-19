@@ -135,6 +135,7 @@ class HyperFramesPage(QWidget):
         engine.render_settings_button.show()
         self.queue = RenderJobsPanel(engine.render_jobs, queue)
         self.queue.cancelRequested.connect(engine.cancel_segment_job)
+        self.queue.retryRequested.connect(engine.retry_segment_job)
         self.queue.cancelAllRequested.connect(engine._stop_process)
         self.queue.clearFinishedRequested.connect(engine.render_jobs.clear_finished)
         queue_layout.addWidget(self.queue)

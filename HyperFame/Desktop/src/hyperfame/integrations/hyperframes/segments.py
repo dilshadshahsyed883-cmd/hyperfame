@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import html
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -49,6 +50,66 @@ def discover_segments(root: Path, document: dict) -> list[Segment]:
     return sorted(segments, key=lambda item: (item.start, item.composition_id))
 
 
+def _bundled_font_inventory():
+    """Read the same licensed local font inventory the installer verifies."""
+    from hyperfame.modules.creative_assets.catalog import source_root, _font_catalogue
+
+    root = source_root()
+    families, _, _ = _font_catalogue(root)
+    return root, families
+
+
+def provision_segment_fonts(workspace: Path) -> None:
+    """Declare installed font faces in each snapshot composition that uses them.
+
+    The upstream lint checks each file independently. Use copied font files,
+    not machine-installed fonts, CDNs or a disabled strict check.
+    """
+    from hyperfame.modules.creative_assets.catalog import AssetSourceUnavailable
+
+    try:
+        source, families = _bundled_font_inventory()
+    except (AssetSourceUnavailable, OSError, ValueError):
+        # Source-only deployments may not have the optional assets installed.
+        # Leave unresolved custom names to the normal strict lint diagnostics.
+        return
+    for path in _discover_nested_compositions(workspace).values():
+        original = path.read_text(encoding="utf-8")
+        used = re.findall(r"(?i)(?<![\w-])font(?:-family)?\s*:\s*([^;{}<>]+)", original)
+        declared = [
+            match.group(1).strip().strip("\"'").strip().casefold()
+            for block in re.findall(r"(?is)@font-face\s*\{([^}]*)\}", original)
+            for match in re.finditer(r"(?i)font-family\s*:\s*([^;}]+)", block)
+        ]
+        rules = []
+        for family in families:
+            name = family["family"]
+            if name.casefold() in declared or not any(
+                re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", value, re.I)
+                for value in used
+            ):
+                continue
+            font_dir = workspace / "assets" / "hyperfame-managed-fonts"
+            font_dir.mkdir(parents=True, exist_ok=True)
+            escaped_name = json.dumps(name, ensure_ascii=False)
+            for face in family["files"]:
+                font_file = source / face["path"]
+                target = font_dir / font_file.name
+                shutil.copy2(font_file, target)
+                relative = Path(os.path.relpath(target, path.parent)).as_posix()
+                rules.append(
+                    f"@font-face {{font-family: {escaped_name}; src: url({json.dumps(relative)}); "
+                    f"font-style: {'italic' if face['italic'] else 'normal'}; font-weight: {face['weight']}; font-display: swap;}}"
+                )
+            license_path = source / family["license_path"]
+            shutil.copy2(license_path, font_dir / license_path.name)
+        if rules:
+            # The template is mounted as a fragment; keep its own styles inside it.
+            updated = re.sub(r"<template\b[^>]*>", lambda match: match.group(0) + "\n<style>\n" +
+                             "\n".join(rules) + "\n</style>\n", original, count=1, flags=re.I)
+            path.write_text(updated, encoding="utf-8")
+
+
 def prepare_segment(root: Path, document: dict, segment: Segment, destination: Path) -> None:
     """Snapshot workspace dependencies, replacing only the snapshot's root HTML."""
     workspace = root / WORKSPACE_DIRECTORY
@@ -57,6 +118,7 @@ def prepare_segment(root: Path, document: dict, segment: Segment, destination: P
     shutil.copytree(workspace, destination, ignore=shutil.ignore_patterns(
         ".hyperframes", "node_modules", ".git", "renders", "exports"))
     _normalize_nested_compositions(destination)
+    provision_segment_fonts(destination)
     settings = document["settings"]
     width, height = int(settings["width"]), int(settings["height"])
     fps = float(settings["fps"])

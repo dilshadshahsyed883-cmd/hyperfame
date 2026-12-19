@@ -37,6 +37,19 @@ from hyperfame.integrations.hyperframes.project_sync import is_current_sync, syn
 from hyperfame.integrations.hyperframes.render_config import HyperFramesRenderConfig
 
 
+def summarize_segment_cli_failure(output: str, exit_code: int | None = None, process_error: str = "") -> str:
+    """Keep real CLI diagnostics visible in the persisted queue error tooltip."""
+    clean = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", output)
+    lines = [line.strip() for line in clean.replace("\r", "\n").splitlines() if line.strip()]
+    base = process_error or f"HyperFrames exited with code {exit_code}."
+    if not lines:
+        return base
+    relevant = [line for line in lines if not line.startswith("@hf-diagnostic") and re.search(r"\berror\b|\bfailed\b|\bfix:|✗|×|exception|ENOENT", line, re.I)]
+    detail = (relevant or lines)[-1][:600]
+    tail = "\n".join(lines)[-6000:]
+    return f"{detail} ({base})\n\nCLI output:\n{tail}"
+
+
 class HyperFramesWorkspace(QWidget):
     """Manage the optional official engine against the shared active project."""
 
@@ -54,6 +67,7 @@ class HyperFramesWorkspace(QWidget):
         self._segment_target = None
         self._segment_temp = None
         self._segment_source_revision = None
+        self._segment_cli_log = ""
         self._cancelled = False
         self.project_context = project_context
         self.feature = HyperFramesFeature(settings)
@@ -449,13 +463,46 @@ class HyperFramesWorkspace(QWidget):
             self._pending_segments.append((root, document["project_id"], segment, config, job_id))
         self._start_next_segment()
 
+    def retry_segment_job(self, job_id: str) -> None:
+        """Retry a failed segment, including jobs recovered from saved queue history."""
+        job = self.render_jobs.get(job_id) if self.render_jobs else None
+        if not job or job.status != "failed" or job.engine != "hyperframes" or not job.operation.startswith("Segment: "):
+            return
+        try:
+            status = self.ensure_engine_enabled()
+            if not status.enabled or not status.installed:
+                raise ValueError(status.message)
+            if self._segment_target is None and self.process.state() != QProcess.ProcessState.NotRunning:
+                raise ValueError("Wait for the current HyperFrames check to finish, then retry.")
+            root, document = load_project(Path(job.project_root))
+            composition_id = job.operation[len("Segment: "):]
+            segment = next((item for item in discover_segments(root, document)
+                            if item.composition_id == composition_id), None)
+            if segment is None:
+                raise ValueError(f"Segment '{composition_id}' no longer exists in the original project.")
+            config = replace(self._hyperframes_render_config(), fps=float(document["settings"]["fps"]))
+            config.validate()
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+            self.render_jobs.update(job_id, error=str(exc), message="Retry unavailable")
+            return
+        self._pending_segments.append((root, document["project_id"], segment, config, job_id))
+        self.render_jobs.update(job_id, status="queued", progress=None, output_path="", error="",
+                                message="Retry queued", fps=None, speed="", frame=None,
+                                elapsed_seconds=None, remaining_seconds=None)
+        if self._segment_target is None:
+            self._cancelled = False
+            self._start_next_segment()
+
     def _start_next_segment(self) -> None:
+        if self._segment_target is not None or self.process.state() != QProcess.ProcessState.NotRunning:
+            return
         if self._cancelled or not self._pending_segments:
             self._refresh_hyperframes_status()
             return
         target = self._pending_segments.pop(0)
         root, project_id, segment, config, job_id = target
         self._segment_target = target
+        self._segment_cli_log = ""
         self._active_render_job_id = job_id
         try:
             _, document = load_project(root)
@@ -562,28 +609,42 @@ class HyperFramesWorkspace(QWidget):
                 message=f"HyperFrames render {progress:.0f}%",
             )
 
+    def _remember_segment_cli_output(self, data: str) -> None:
+        if self._segment_target is not None:
+            self._segment_cli_log = (self._segment_cli_log + data)[-24000:]
+
+    def _segment_failure_message(self, exit_code: int | None = None, process_error: str = "") -> str:
+        return summarize_segment_cli_failure(self._segment_cli_log, exit_code, process_error)
+
     def _read_stdout(self) -> None:
         data = bytes(self.process.readAllStandardOutput()).decode("utf-8", errors="replace")
         if data:
+            self._remember_segment_cli_output(data)
             self._update_render_progress(data)
             self.hf_output.appendPlainText(data.rstrip())
 
     def _read_stderr(self) -> None:
         data = bytes(self.process.readAllStandardError()).decode("utf-8", errors="replace")
         if data:
+            self._remember_segment_cli_output(data)
             self._update_render_progress(data)
             self.hf_output.appendPlainText(data.rstrip())
 
     def _process_finished(self, exit_code: int, _exit_status: QProcess.ExitStatus) -> None:
+        # QProcess can still have buffered data when finished is emitted.
+        self._read_stdout()
+        self._read_stderr()
         self.hf_output.appendPlainText(f"[Process finished: exit code {exit_code}]")
         if self._segment_target is not None:
             ok = exit_code == 0 and _exit_status == QProcess.ExitStatus.NormalExit
-            self._finish_segment(ok, "" if ok else f"HyperFrames exited with code {exit_code}.")
+            self._finish_segment(ok, "" if ok else self._segment_failure_message(exit_code))
         self._refresh_hyperframes_status()
 
     def _process_error(self, _error: QProcess.ProcessError) -> None:
         message = self.process.errorString()
         self.hf_output.appendPlainText(f"[Process error: {message}]")
         if self._segment_target is not None and self.process.state() == QProcess.ProcessState.NotRunning:
-            self._finish_segment(False, message)
+            self._read_stdout()
+            self._read_stderr()
+            self._finish_segment(False, self._segment_failure_message(process_error=message))
         self._refresh_hyperframes_status()

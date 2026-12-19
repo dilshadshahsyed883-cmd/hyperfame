@@ -159,10 +159,9 @@ def _normalize_nested_composition_source(
         style_block = "<style>\n" + "\n\n".join(
             _replace_impact_font_family(css) for css in inline_styles
         ) + "\n</style>\n"
-        content = re.sub(
-            r"</template\s*>", lambda _match: style_block + "</template>",
-            content, count=1, flags=re.I,
-        )
+        # The extracted template body excludes its closing tag; append the
+        # inlined CSS directly instead of removing links and losing the styles.
+        content = style_block + content
     return source[:template.start(1)] + content + source[template.end(1):]
 
 
