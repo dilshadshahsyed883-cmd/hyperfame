@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
+from hyperfame.core.cache import app_cache_dir
 from ..engines.ratio_studio import process_project_images
 from ..engines.project_scanner import scan_project_images
 from ..engines.groq_transcriber import transcribe_audio_file, validate_timestamps, DEFAULT_GROQ_MODEL
@@ -354,8 +355,7 @@ def run_nfl_clip_stage(
     _ensure_nfl_runtime()
     output = Path(output_folder).expanduser().resolve()
     output.mkdir(parents=True, exist_ok=True)
-    cache_root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "AI Video Studio" / "media_cache"
-    cache_root.mkdir(parents=True, exist_ok=True)
+    cache_root = app_cache_dir("nfl")
     results = []
     for item in jobs:
         if cancel_event is not None and cancel_event.is_set():

@@ -12,7 +12,7 @@ SUPPORTED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", 
 DEFAULT_OUTPUT_NAME = "Scanned_Images"
 EXCLUDED_DIR_NAMES = {
     DEFAULT_OUTPUT_NAME.casefold(), "ratio_output", "ratio_studio_images", "scene_matched_images",
-    "media_clips", "media_cache", "exports", "__pycache__", ".git", ".venv",
+    "media_clips", "media_cache", "cache", "thumbnails", "exports", "__pycache__", ".git", ".venv",
 }
 
 

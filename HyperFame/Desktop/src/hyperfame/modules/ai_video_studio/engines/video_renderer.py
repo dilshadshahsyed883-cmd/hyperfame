@@ -7,6 +7,7 @@ import threading
 from pathlib import Path
 
 from hyperfame.core.storage import safe_storage_name, unique_storage_path
+from hyperfame.core.cache import temporary_project_dir
 
 IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tif', '.tiff'}
 
@@ -155,91 +156,92 @@ def render_project_video(project_folder, output_file=None, burn_subtitles=False,
         ffmpeg, ffprobe = _tool('ffmpeg'), _tool('ffprobe')
     width, height = _aspect(config)
     export_dir = project / 'Exports'
-    work_dir = export_dir / '.render_work'
-    work_dir.mkdir(parents=True, exist_ok=True)
-    output = (
-        Path(output_file).expanduser().resolve()
-        if output_file
-        else unique_storage_path(f"{safe_storage_name(project.name)}-ffmpeg.mp4")
-    )
-    output.parent.mkdir(parents=True, exist_ok=True)
+    export_dir.mkdir(parents=True, exist_ok=True)
+    with temporary_project_dir(project, "render-legacy") as scratch:
+        work_dir = Path(scratch)
+        output = (
+            Path(output_file).expanduser().resolve()
+            if output_file
+            else unique_storage_path(f"{safe_storage_name(project.name)}-ffmpeg.mp4")
+        )
+        output.parent.mkdir(parents=True, exist_ok=True)
 
-    image_source = project / 'Ratio_Studio_Images'
-    if not image_source.is_dir() or not any(p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS for p in image_source.rglob('*')):
-        image_source = project / 'Scanned_Images'
-    images = [p for p in image_source.rglob('*') if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS] if image_source.is_dir() else []
-    clips_dir = project / 'media_clips'
-    clips = [p for p in clips_dir.rglob('*') if p.is_file() and p.suffix.lower() in {'.mp4', '.mov', '.mkv', '.webm'}] if clips_dir.is_dir() else []
-    if not images and not clips:
-        raise FileNotFoundError('Stage 07 cannot render: no images or extracted video clips were found.')
+        image_source = project / 'Ratio_Studio_Images'
+        if not image_source.is_dir() or not any(p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS for p in image_source.rglob('*')):
+            image_source = project / 'Scanned_Images'
+        images = [p for p in image_source.rglob('*') if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS] if image_source.is_dir() else []
+        clips_dir = project / 'media_clips'
+        clips = [p for p in clips_dir.rglob('*') if p.is_file() and p.suffix.lower() in {'.mp4', '.mov', '.mkv', '.webm'}] if clips_dir.is_dir() else []
+        if not images and not clips:
+            raise FileNotFoundError('Stage 07 cannot render: no images or extracted video clips were found.')
 
-    # Shuffle both pools, then choose randomly between available media types for each segment.
-    random.shuffle(images)
-    random.shuffle(clips)
-    image_index = clip_index = 0
-    segments, timeline_rows = [], []
-    cursor = 0.0
-    segment_index = 0
-    while cursor < target_duration - 0.01:
-        if cancel_event is not None and cancel_event.is_set():
-            raise InterruptedError('Stage 07 rendering cancelled.')
-        use_video = bool(clips) and (not images or random.random() < 0.5)
-        if use_video:
-            source = clips[clip_index % len(clips)]
-            clip_index += 1
-            duration = min(3.0, target_duration - cursor)
-            media_type = 'video'
-        else:
-            source = images[image_index % len(images)]
-            image_index += 1
-            duration = min(random.uniform(2.0, 5.0), target_duration - cursor)
-            media_type = 'image'
-        segment_index += 1
-        segment_file = work_dir / f'random_segment_{segment_index:04d}.mp4'
-        scale = f'scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,fps={fps},format=yuv420p'
-        command = [ffmpeg, '-y']
-        if media_type == 'image':
-            command += ['-loop', '1', '-framerate', str(fps), '-i', str(source)]
-            vf = scale
-        else:
-            command += ['-stream_loop', '-1', '-i', str(source)]
-            vf = f'trim=duration={duration:.3f},setpts=PTS-STARTPTS,{scale}'
-        command += ['-t', f'{duration:.3f}', '-vf', vf, '-an', '-c:v', 'libx264', '-preset', preset,
-                    '-crf', str(crf), '-r', str(fps), '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(segment_file)]
-        _run(command, cancel_event, progress, f'Stage 07 · Rendering random segment {segment_index}')
-        segments.append(segment_file)
-        timeline_rows.append({'type': media_type, 'source': str(source), 'start': round(cursor, 3),
-                              'end': round(cursor + duration, 3), 'duration': round(duration, 3)})
-        cursor += duration
+        # Shuffle both pools, then choose randomly between available media types for each segment.
+        random.shuffle(images)
+        random.shuffle(clips)
+        image_index = clip_index = 0
+        segments, timeline_rows = [], []
+        cursor = 0.0
+        segment_index = 0
+        while cursor < target_duration - 0.01:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError('Stage 07 rendering cancelled.')
+            use_video = bool(clips) and (not images or random.random() < 0.5)
+            if use_video:
+                source = clips[clip_index % len(clips)]
+                clip_index += 1
+                duration = min(3.0, target_duration - cursor)
+                media_type = 'video'
+            else:
+                source = images[image_index % len(images)]
+                image_index += 1
+                duration = min(random.uniform(2.0, 5.0), target_duration - cursor)
+                media_type = 'image'
+            segment_index += 1
+            segment_file = work_dir / f'random_segment_{segment_index:04d}.mp4'
+            scale = f'scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,fps={fps},format=yuv420p'
+            command = [ffmpeg, '-y']
+            if media_type == 'image':
+                command += ['-loop', '1', '-framerate', str(fps), '-i', str(source)]
+                vf = scale
+            else:
+                command += ['-stream_loop', '-1', '-i', str(source)]
+                vf = f'trim=duration={duration:.3f},setpts=PTS-STARTPTS,{scale}'
+            command += ['-t', f'{duration:.3f}', '-vf', vf, '-an', '-c:v', 'libx264', '-preset', preset,
+                        '-crf', str(crf), '-r', str(fps), '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(segment_file)]
+            _run(command, cancel_event, progress, f'Stage 07 · Rendering random segment {segment_index}')
+            segments.append(segment_file)
+            timeline_rows.append({'type': media_type, 'source': str(source), 'start': round(cursor, 3),
+                                  'end': round(cursor + duration, 3), 'duration': round(duration, 3)})
+            cursor += duration
+            if progress:
+                progress({'stage': 'Random media assembly', 'done': min(cursor, target_duration),
+                          'total': target_duration, 'media_type': media_type, 'source': str(source)})
+
+        concat_file = work_dir / 'concat.txt'
+        concat_file.write_text(''.join("file '" + str(p.resolve()).replace("'", "'\\''") + "'\n" for p in segments), encoding='utf-8')
+        silent_video = work_dir / 'video_only.mp4'
+        _run([ffmpeg, '-y', '-f', 'concat', '-safe', '0', '-i', str(concat_file), '-c', 'copy', '-movflags', '+faststart', str(silent_video)], cancel_event, progress, 'Joining random media')
+
+        timeline_file = export_dir / 'timeline.json'
+        timeline_file.write_text(json.dumps({'schema_version': 1, 'resolution': f'{width}x{height}', 'fps': fps,
+                                             'captions': False, 'tracks': timeline_rows}, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+        # No subtitle file is generated or muxed. Preserve the H.264 video stream with stream-copy.
+        mux = [ffmpeg, '-y', '-i', str(silent_video), '-i', str(narration), '-map', '0:v:0', '-map', '1:a:0',
+               '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-shortest', '-movflags', '+faststart', str(output)]
+        _run(mux, cancel_event, progress, 'Muxing narration and exporting final video')
+        probe = subprocess.run([ffprobe, '-v', 'error', '-show_entries', 'format=duration,size', '-of', 'json', str(output)],
+                               capture_output=True, text=True, encoding='utf-8', errors='replace')
+        if probe.returncode != 0:
+            raise RuntimeError(f'FFprobe failed ({probe.returncode}): {(probe.stderr or probe.stdout)[-4000:]}')
+        metadata = json.loads(probe.stdout) if probe.stdout.strip() else {}
+        result = {'output_file': str(output), 'timeline_file': str(timeline_file), 'scene_count': len(segments),
+                  'resolution': f'{width}x{height}', 'fps': fps,
+                  'duration_seconds': float(metadata.get('format', {}).get('duration') or 0),
+                  'size_bytes': int(metadata.get('format', {}).get('size') or output.stat().st_size),
+                  'captions': False, 'subtitles': False, 'video_stream_copy': True}
+        manifest = export_dir / 'render_manifest.json'
+        manifest.write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
         if progress:
-            progress({'stage': 'Random media assembly', 'done': min(cursor, target_duration),
-                      'total': target_duration, 'media_type': media_type, 'source': str(source)})
-
-    concat_file = work_dir / 'concat.txt'
-    concat_file.write_text(''.join("file '" + str(p.resolve()).replace("'", "'\\''") + "'\n" for p in segments), encoding='utf-8')
-    silent_video = work_dir / 'video_only.mp4'
-    _run([ffmpeg, '-y', '-f', 'concat', '-safe', '0', '-i', str(concat_file), '-c', 'copy', '-movflags', '+faststart', str(silent_video)], cancel_event, progress, 'Joining random media')
-
-    timeline_file = export_dir / 'timeline.json'
-    timeline_file.write_text(json.dumps({'schema_version': 1, 'resolution': f'{width}x{height}', 'fps': fps,
-                                         'captions': False, 'tracks': timeline_rows}, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
-    # No subtitle file is generated or muxed. Preserve the H.264 video stream with stream-copy.
-    mux = [ffmpeg, '-y', '-i', str(silent_video), '-i', str(narration), '-map', '0:v:0', '-map', '1:a:0',
-           '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-shortest', '-movflags', '+faststart', str(output)]
-    _run(mux, cancel_event, progress, 'Muxing narration and exporting final video')
-    probe = subprocess.run([ffprobe, '-v', 'error', '-show_entries', 'format=duration,size', '-of', 'json', str(output)],
-                           capture_output=True, text=True, encoding='utf-8', errors='replace')
-    if probe.returncode != 0:
-        raise RuntimeError(f'FFprobe failed ({probe.returncode}): {(probe.stderr or probe.stdout)[-4000:]}')
-    metadata = json.loads(probe.stdout) if probe.stdout.strip() else {}
-    result = {'output_file': str(output), 'timeline_file': str(timeline_file), 'scene_count': len(segments),
-              'resolution': f'{width}x{height}', 'fps': fps,
-              'duration_seconds': float(metadata.get('format', {}).get('duration') or 0),
-              'size_bytes': int(metadata.get('format', {}).get('size') or output.stat().st_size),
-              'captions': False, 'subtitles': False, 'video_stream_copy': True}
-    manifest = export_dir / 'render_manifest.json'
-    manifest.write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
-    if progress:
-        progress({'stage': 'Export complete', 'status': 'completed', **result})
-    return result
+            progress({'stage': 'Export complete', 'status': 'completed', **result})
+        return result
 

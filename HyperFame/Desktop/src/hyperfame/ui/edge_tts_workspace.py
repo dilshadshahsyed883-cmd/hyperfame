@@ -8,6 +8,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+from hyperfame.core.cache import app_cache_dir
+
 from PySide6.QtCore import QObject, QThread, QUrl, Signal, Qt, QLocale
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
@@ -670,7 +672,11 @@ class EdgeTTSWorkspace(QWidget):
         self._preview_suppressed = False
         self.player.stop()
         self.player.setSource(QUrl())
-        destination = Path(tempfile.gettempdir()) / "HyperFame" / "edge-tts-preview.mp3"
+        try:
+            destination = app_cache_dir("voice") / "edge-tts-preview.mp3"
+        except (OSError, ValueError) as exc:
+            self._worker_error(str(exc))
+            return
         thread = QThread(self)
         worker = _PreviewWorker(voice, destination)
         worker.moveToThread(thread)

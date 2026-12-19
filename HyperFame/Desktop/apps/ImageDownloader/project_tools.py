@@ -100,6 +100,7 @@ def prepare_downloaded_image(source, project):
     """
     from tempfile import TemporaryDirectory
     from hyperfame.modules.ai_video_studio.engines.ratio_studio import save_output
+    from hyperfame.core.cache import project_cache_dir
 
     project = Path(project).resolve()
     source = Path(source)
@@ -111,7 +112,7 @@ def prepare_downloaded_image(source, project):
     destination.mkdir(exist_ok=True)
     suffix = ".jpg" if source.suffix.lower() == ".webp" else source.suffix.lower()
 
-    with TemporaryDirectory(prefix=".image-finish-", dir=project) as work:
+    with TemporaryDirectory(prefix="job-", dir=project_cache_dir(project, "image-finish")) as work:
         work = Path(work)
         candidate = work / ("finished" + suffix)
         ratio_source = source
@@ -185,10 +186,8 @@ def download_prepared_images(keyword, count, project, *, workers=4, quality=None
     project = Path(project).resolve()
     quality = quality if quality is not None else downloader.ImageQuality(project, 450, 800, "any")
     _restore_prepared_hashes(project, quality)
-    cache_root = project / "cache"
-    if cache_root.is_symlink() or cache_root.resolve().parent != project:
-        raise ValueError("Image cache must be inside the project.")
-    cache_root.mkdir(exist_ok=True)
+    from hyperfame.core.cache import project_cache_root
+    cache_root = project_cache_root(project)
     cache = Path(mkdtemp(prefix="image-download-", dir=cache_root))
     prefix = re.sub(r"[^A-Za-z0-9._-]+", "_", keyword).strip("._")[:48] or "image"
     outputs, failures = [], []

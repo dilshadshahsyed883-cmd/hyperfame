@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from hyperfame.core.keyframes import KEYFRAME_PROPERTIES, INTERPOLATIONS, normalize_keyframes
 from hyperfame.core.media_library import MediaAsset
+from hyperfame.core.cache import project_cache_dir
 from hyperfame.core.project import PROJECT_FILENAME, create_project, load_project, save_project
 from hyperfame.core.settings import SettingsStore
 from hyperfame.core.storage import safe_storage_name, storage_root, unique_storage_path
@@ -1989,7 +1990,12 @@ class CBuilderHost(QWidget):
             self._pending_preview = None
             return
         self._pending_preview = None
-        worker = _MediaPreviewWorker(asset, self.project_root / "thumbnails", generation, self)
+        try:
+            cache = project_cache_dir(self.project_root, "previews")
+        except (OSError, ValueError) as exc:
+            self.media_preview_label.setText(f"Preview cache unavailable: {exc}")
+            return
+        worker = _MediaPreviewWorker(asset, cache, generation, self)
         self._preview_worker = worker
         worker.completed_preview.connect(self._on_media_preview_ready)
         worker.finished.connect(lambda current=worker: self._on_media_preview_finished(current))

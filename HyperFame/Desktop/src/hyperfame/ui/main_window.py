@@ -300,6 +300,7 @@ class MainWindow(QMainWindow):
             page = build_settings_page(
                 automation_panel=studio.automation_control_widget,
                 ai_settings_panel=studio.ai_video_studio_settings_widget,
+                project_context=self.project_context,
             )
         else:
             page = build_logs_page()

@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from hyperfame.core.project import load_project, save_project
+from hyperfame.core.cache import temporary_project_dir
 from hyperfame.core.settings import SettingsStore
 from hyperfame.integrations.hyperframes.segments import discover_segments, prepare_segment, insert_segment, validate_video
 from hyperfame.integrations.hyperframes.feature import HyperFramesFeature, HyperFramesStatus
@@ -460,7 +461,7 @@ class HyperFramesWorkspace(QWidget):
             _, document = load_project(root)
             if document["project_id"] != project_id:
                 raise ValueError("Original project has changed.")
-            self._segment_temp = tempfile.TemporaryDirectory(prefix="hyperfame-segment-")
+            self._segment_temp = temporary_project_dir(root, "hyperframes")
             working = Path(self._segment_temp.name) / "workspace"
             self._segment_source_revision = (_nested_compositions_fingerprint(root / WORKSPACE_DIRECTORY), dict(document["settings"]))
             prepare_segment(root, document, segment, working)

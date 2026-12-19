@@ -886,7 +886,60 @@ def _build_groq_settings_panel(parent: QWidget) -> Panel:
     return panel
 
 
-def build_settings_page(automation_panel=None, ai_settings_panel=None) -> QWidget:
+def _build_cache_panel(project_context) -> QWidget:
+    from hyperfame.core.cache import cache_usage, prune_preview_cache
+
+    panel = Panel()
+    row = QHBoxLayout()
+    row.addWidget(SectionHeading("Project cache"))
+    row.addStretch(1)
+    size_label = muted("")
+    row.addWidget(size_label)
+    refresh = ActionButton("Refresh", "ghost")
+    clear = ActionButton("Clear preview cache", "secondary")
+    row.addWidget(refresh)
+    row.addWidget(clear)
+    panel.layout_box.addLayout(row)
+    panel.layout_box.addWidget(muted("Generated thumbnails only are cleared. Downloads, working jobs and project media are protected."))
+
+    def update(*_):
+        root = project_context.root if project_context is not None else None
+        clear.setEnabled(False)
+        refresh.setEnabled(bool(root))
+        if not root:
+            size_label.setText("No active project")
+            return
+        try:
+            usage = cache_usage(root)
+            size_label.setText(f"{usage['total_bytes'] / 1048576:.1f} MB total  ·  "
+                               f"{usage['preview_bytes'] / 1048576:.1f} MB clearable")
+            clear.setEnabled(usage["preview_count"] > 0)
+        except (OSError, ValueError) as exc:
+            size_label.setText("Cache unavailable")
+            size_label.setToolTip(str(exc))
+
+    def clear_previews():
+        root = project_context.root if project_context is not None else None
+        if not root:
+            return
+        try:
+            result = prune_preview_cache(root, clear=True)
+            update()
+            QMessageBox.information(panel, "Project cache",
+                                    f"Removed {result['removed_count']} cached previews "
+                                    f"({result['removed_bytes'] / 1048576:.1f} MB).")
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(panel, "Project cache", str(exc))
+
+    refresh.clicked.connect(update)
+    clear.clicked.connect(clear_previews)
+    if project_context is not None:
+        project_context.projectChanged.connect(update)
+    update()
+    return panel
+
+
+def build_settings_page(automation_panel=None, ai_settings_panel=None, project_context=None) -> QWidget:
     """Show all application settings in General and automation settings separately."""
     page, layout = _root()
     layout.addWidget(page_header("Settings", ""))
@@ -900,7 +953,7 @@ def build_settings_page(automation_panel=None, ai_settings_panel=None) -> QWidge
     general_layout.setContentsMargins(16, 16, 16, 16)
     general_layout.setSpacing(14)
 
-    general_layout.addWidget(SectionHeading("Project system"))
+    general_layout.addWidget(_build_cache_panel(project_context))
 
     general_layout.addWidget(SectionHeading("AI Video Studio"))
     if ai_settings_panel is not None:

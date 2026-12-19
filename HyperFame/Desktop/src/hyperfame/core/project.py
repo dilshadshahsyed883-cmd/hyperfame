@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .cache import project_cache_dir
+
 
 PROJECT_FILENAME = "hyperfame.project.json"
 PROJECT_SCHEMA_VERSION = 1
@@ -65,6 +67,7 @@ def create_project(
         },
         "metadata": {},
     }
+    project_cache_dir(root, "previews")
     save_project(root, document)
     for name in ("media", "audio", "exports", "thumbnails"):
         (root / name).mkdir(exist_ok=True)

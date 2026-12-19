@@ -11,6 +11,7 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QUndoCommand, QUndoStack
 
 from hyperfame.core.project import create_project, load_project, save_project
+from hyperfame.core.cache import prune_preview_cache
 
 
 class _ProjectDocumentCommand(QUndoCommand):
@@ -73,6 +74,11 @@ class ProjectContext(QObject):
     def open(self, folder_or_file: str | Path) -> tuple[Path, dict[str, Any]]:
         self._check_switch()
         root, document = load_project(folder_or_file)
+        try:
+            prune_preview_cache(root)
+        except (OSError, ValueError):
+            # Cache maintenance must not prevent opening an existing project.
+            pass
         self.undo_stack.clear()
         self.root = root
         self.document = document

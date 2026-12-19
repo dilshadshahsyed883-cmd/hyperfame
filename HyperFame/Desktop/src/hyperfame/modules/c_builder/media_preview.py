@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from array import array
 import hashlib
+import os
+import uuid
 import shutil
 import subprocess
 import sys
@@ -118,17 +120,28 @@ def create_media_preview(
         if not source.is_file() or source.is_symlink():
             return None, "Media file is missing or is not an ordinary file."
         target = _cache_target(source, cache_dir)
-        if target.is_file() and target.stat().st_size > 0:
+        if target.is_file() and not target.is_symlink() and target.stat().st_size > 0:
+            try:
+                os.utime(target, None)
+            except OSError:
+                pass
             return str(target), "Cached preview"
-        kind = str(getattr(asset, "media_type", "")).lower()
-        if kind == "image":
-            description = _image_preview(source, target, width, height)
-        elif kind == "video":
-            description = _video_preview(source, target, width, height, getattr(asset, "duration", None))
-        elif kind == "audio":
-            description = _audio_waveform(source, target, width, min(height, 180))
-        else:
-            return None, "No preview is available for this media type."
-        return (str(target), description) if target.is_file() and target.stat().st_size > 0 else (None, description)
+        pending = target.with_name(f".preview-{uuid.uuid4().hex}.png")
+        try:
+            kind = str(getattr(asset, "media_type", "")).lower()
+            if kind == "image":
+                description = _image_preview(source, pending, width, height)
+            elif kind == "video":
+                description = _video_preview(source, pending, width, height, getattr(asset, "duration", None))
+            elif kind == "audio":
+                description = _audio_waveform(source, pending, width, min(height, 180))
+            else:
+                return None, "No preview is available for this media type."
+            if pending.is_file() and pending.stat().st_size > 0 and not QImage(str(pending)).isNull():
+                os.replace(pending, target)
+                return str(target), description
+            return None, description
+        finally:
+            pending.unlink(missing_ok=True)
     except (OSError, ValueError) as exc:
         return None, f"Preview unavailable: {exc}"

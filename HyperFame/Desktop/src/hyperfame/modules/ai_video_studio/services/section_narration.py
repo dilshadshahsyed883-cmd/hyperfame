@@ -7,6 +7,7 @@ import re
 import hashlib
 import shutil
 from hyperfame.core.narration_publish import publish_narration
+from hyperfame.core.cache import temporary_project_dir
 import subprocess
 import tempfile
 from dataclasses import asdict, dataclass
@@ -156,7 +157,7 @@ def generate_sectioned_narration(project_folder, script: str, voice: str, **opti
     if not project.is_dir():
         raise NotADirectoryError(f"Project folder not found: {project}")
     # Keep the last good audio and transcripts until every section and assembly succeed.
-    with tempfile.TemporaryDirectory(prefix=".narration-stage-", dir=project) as work:
+    with temporary_project_dir(project, "narration") as work:
         staged = Path(work) / project.name
         staged.mkdir()
         result = _generate_staged_narration(staged, script, voice, reuse_project=project, **options)

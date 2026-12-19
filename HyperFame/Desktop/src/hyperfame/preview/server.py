@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from hyperfame.core.settings import application_data_dir
+from hyperfame.core.cache import project_cache_dir, app_cache_dir
+from hyperfame.core.settings import application_data_dir  # compatibility for older integrations
 from hyperfame.core.keyframes import normalize_keyframes
 from hyperfame.core.timeline import TimelineDocument
 
@@ -839,8 +840,10 @@ class PreviewServer:
         self.stop()
         root = Path(project_root).expanduser().resolve(strict=True)
         self._token = secrets.token_urlsafe(24)
-        cache_root = application_data_dir() / "preview-cache"
-        cache_root.mkdir(parents=True, exist_ok=True)
+        try:
+            cache_root = project_cache_dir(root, "browser")
+        except (OSError, ValueError):
+            cache_root = app_cache_dir("browser")
         self._cache_dir = Path(tempfile.mkdtemp(prefix="session-", dir=cache_root))
         self._html_path = self._cache_dir / "index.html"
         self._assets = {}

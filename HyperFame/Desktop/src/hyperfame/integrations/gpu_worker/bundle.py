@@ -7,6 +7,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
+from hyperfame.core.cache import temporary_project_dir
 from .adapter import build_concat_manifest
 from .packager import BundleError, pack, restore
 from .packager import _apply_transition_sfx_projection, media_member
@@ -54,7 +55,7 @@ def prepare_project_bundle(
     manifest = build_concat_manifest(root, project)
     output.parent.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="hyperfame-gpu-project-") as temporary:
+    with temporary_project_dir(root, "gpu-bundle") as temporary:
         source = Path(temporary) / "source"
         source.mkdir()
         (source / "concat.json").write_text(
