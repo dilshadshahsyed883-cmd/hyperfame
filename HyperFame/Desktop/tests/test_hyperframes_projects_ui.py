@@ -195,3 +195,29 @@ def test_track_toggle_is_project_scoped_and_undoable(tmp_path):
     finally:
         panel.close()
         app.processEvents()
+
+
+def test_cli_authoring_mode_is_optional_and_persisted(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(HyperFramesAdapter, "executable", lambda self: None)
+    settings = SettingsStore(tmp_path / "settings.json")
+    context = ProjectContext(settings)
+    context.create(tmp_path / "project", "Empty project")
+    engine = HyperFramesWorkspace(settings, context, render_jobs=RenderJobStore(settings=settings))
+    page = HyperFramesPage(context, engine)
+    try:
+        page.show()
+        page.workspace_tabs.setCurrentIndex(1)
+        app.processEvents()
+        assert page.authoring_mode.currentData() == "mcp"
+        assert page.import_json_button.isHidden()
+        page.authoring_mode.setCurrentIndex(1)
+        assert not page.import_json_button.isHidden()
+        assert page.import_json_button.isEnabled()
+        assert SettingsStore(settings.path).get("hyperframes.authoring_mode") == "cli"
+        page.authoring_mode.setCurrentIndex(0)
+        assert page.import_json_button.isHidden()
+        assert SettingsStore(settings.path).get("hyperframes.authoring_mode") == "mcp"
+    finally:
+        page.close()
+        app.processEvents()

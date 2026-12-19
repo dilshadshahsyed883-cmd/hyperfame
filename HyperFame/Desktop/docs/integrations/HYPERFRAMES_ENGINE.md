@@ -61,3 +61,51 @@ the module and does not make the native project/timeline features unavailable.
 
 This integration commit is source-only. Tests, builds and EXE packaging are
 intentionally not run. The submodule pointer and upstream source are unchanged.
+
+## Alternative authoring mode: CLI / JSON
+
+The **Segments** page has an authoring selector: **MCP** (existing default) or
+**CLI / JSON**. It remembers the selection in application settings. Existing
+MCP tools, server configuration, project format and rendering behavior remain
+unchanged. Both modes use the same local HyperFrames CLI for preview and
+rendering.
+
+For CLI / JSON, ask your AI assistant to produce a JSON object containing a
+HyperFrames nested composition. No AI API or MCP connection is required to
+import an existing JSON document. The AI assistant itself is external; this
+mode does not send prompts or API requests.
+
+Example blueprint (timing is in seconds, dimensions are inherited from the
+active Studio project):
+
+```json
+{
+  "compositionId": "intro-title",
+  "start": 2,
+  "duration": 2,
+  "html": "<template><div id=\"root\" data-composition-id=\"intro-title\"><div id=\"title\" class=\"clip\" data-start=\"0\" data-duration=\"2\" data-track-index=\"0\" style=\"display:grid;place-items:center;color:white;font-size:72px;font-family:Arial,sans-serif\">INTRODUCTION</div></div></template>"
+}
+```
+
+Optional string fields: `css` and `javascript`. Use the project's existing
+workspace assets (or prepare them separately); this JSON does not download
+media or install packages, and it never accepts arbitrary CLI commands.
+Only import compositions whose HTML, CSS and JavaScript you trust. Duplicate
+IDs and invalid timing are refused; this workflow is for new compositions.
+
+1. Open a project in Studio, then HyperFrames → Segments.
+2. Select **CLI / JSON**, then **Import JSON** and confirm the trusted file.
+3. Preview the imported segment using **Open in Chrome**.
+4. Choose the segment and use **Render Selected**. The existing render
+   queue, validation and timeline insertion handle the result.
+
+For unattended authoring while the Studio project is not being edited, the
+same importer is available directly from the Desktop source directory:
+
+```powershell
+$env:PYTHONPATH = "src"
+python -m hyperfame.integrations.hyperframes.json_cli --project "C:\Projects\Demo" --json "C:\Projects\intro.json" --trust-composition
+```
+
+It returns JSON and an exit status. After importing, use the regular
+HyperFrames preview/render pipeline; the importer itself does not render.

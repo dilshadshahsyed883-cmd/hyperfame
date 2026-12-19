@@ -5,7 +5,7 @@ from urllib.parse import parse_qsl, urlencode, quote, urlsplit, urlunsplit
 from PySide6.QtCore import Qt, QSignalBlocker, QItemSelectionModel
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QHBoxLayout, QLabel, QMessageBox,
+    QHBoxLayout, QLabel, QMessageBox, QComboBox, QFileDialog,
     QTabWidget, QVBoxLayout, QWidget, QAbstractItemView, QHeaderView, QTableWidgetItem,
 )
 
@@ -77,7 +77,19 @@ class HyperFramesPage(QWidget):
         segment_layout.setSpacing(16)
         refresh_segments = ActionButton("Refresh Segments", "ghost")
         refresh_segments.clicked.connect(self.refresh_segments)
-        segment_layout.addWidget(page_header("Segments", "", [refresh_segments]))
+        self.authoring_mode = QComboBox()
+        self.authoring_mode.setObjectName("HyperFramesAuthoringMode")
+        self.authoring_mode.addItem("MCP", "mcp")
+        self.authoring_mode.addItem("CLI / JSON", "cli")
+        self.authoring_mode.setToolTip("Choose how compositions are authored. Both modes share the same HyperFrames renderer.")
+        mode = engine.settings.get("hyperframes.authoring_mode", "mcp")
+        self.authoring_mode.setCurrentIndex(1 if mode == "cli" else 0)
+        self.import_json_button = ActionButton("Import JSON", "ghost")
+        self.import_json_button.setToolTip("Import an AI-generated, trusted HyperFrames composition without MCP.")
+        self.import_json_button.clicked.connect(self.import_json)
+        self.authoring_mode.currentIndexChanged.connect(self._authoring_mode_changed)
+        segment_layout.addWidget(page_header("Segments", "", [self.authoring_mode, self.import_json_button, refresh_segments]))
+        self._refresh_authoring_controls()
 
         panel = Panel()
         self.segment_title = QLabel("Select a HyperFrames project")
@@ -151,6 +163,44 @@ class HyperFramesPage(QWidget):
         self.workspace_tabs.currentChanged.connect(self._refresh_project_tab)
         self.refresh_projects()
         self.refresh_segments()
+
+    def _refresh_authoring_controls(self):
+        cli = self.authoring_mode.currentData() == "cli"
+        self.import_json_button.setVisible(cli)
+        self.import_json_button.setEnabled(cli and bool(self.context.root and self.context.document))
+
+    def _authoring_mode_changed(self, *_):
+        self.engine.settings.set("hyperframes.authoring_mode", self.authoring_mode.currentData())
+        self._refresh_authoring_controls()
+
+    def import_json(self):
+        if self.authoring_mode.currentData() != "cli" or not self.context.root or not self.context.document:
+            return
+        from PySide6.QtCore import QProcess
+        if self.engine.process.state() != QProcess.ProcessState.NotRunning or self.engine._pending_segments or self.engine._segment_target:
+            QMessageBox.information(self, "HyperFrames", "Wait for the current render before importing a composition.")
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Import HyperFrames JSON", "", "JSON (*.json)")
+        if not path:
+            return
+        from hyperfame.integrations.hyperframes.json_cli import import_blueprint, read_blueprint
+        try:
+            blueprint = read_blueprint(Path(path))
+            if QMessageBox.question(
+                self, "Import trusted composition",
+                f"Import {blueprint['compositionId']} into the active project? Only import HTML/CSS/JavaScript from a trusted source.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            ) != QMessageBox.StandardButton.Yes:
+                return
+            self.engine.stop_embedded_preview()
+            import_blueprint(self.context.root, self.context.document, Path(path), settings=self.engine.settings)
+            self.engine.ensure_engine_enabled()
+            self.engine._refresh_hyperframes_status()
+            self.refresh_projects()
+            self.refresh_segments()
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+            QMessageBox.warning(self, "HyperFrames JSON", str(exc))
 
     def _refresh_project_tab(self, index):
         if index == 0:
@@ -264,6 +314,7 @@ class HyperFramesPage(QWidget):
         self.clear_selection_button.setEnabled(selected > 0)
 
     def refresh_segments(self, *_):
+        self._refresh_authoring_controls()
         root, document = self.context.root, self.context.document
         selected = set(self._selected_segments()) if root == self._segments_root else set()
         self._segments_root = root
