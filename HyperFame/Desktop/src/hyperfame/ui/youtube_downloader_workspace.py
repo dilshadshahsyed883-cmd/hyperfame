@@ -123,22 +123,13 @@ class YouTubeDownloaderWorkspace(QWidget):
         self.output_label.setWordWrap(True)
         form.addRow("Save to project folder", self.output_label)
 
-        self.start_button = QPushButton("Add to Queue & Start")
+        self.start_button = QPushButton("Add to Queue && Start")
         self.start_button.setObjectName("PrimaryButton")
         self.start_button.clicked.connect(self._start)
-        self.cancel_button = QPushButton("Cancel Current")
-        self.cancel_button.clicked.connect(self._cancel_current)
-        self.retry_failed_button = QPushButton("Retry Failed")
-        self.retry_failed_button.clicked.connect(self._retry_failed)
         actions = QHBoxLayout()
-        self.preview_button = QPushButton("Preview metadata")
-        self.preview_button.clicked.connect(lambda: self._start(metadata_only=True))
-        actions.addWidget(self.preview_button)
-        actions.addWidget(self.start_button)
-        actions.addWidget(self.cancel_button)
-        actions.addWidget(self.retry_failed_button)
         actions.addStretch(1)
-        form.addRow("", actions)
+        actions.addWidget(self.start_button)
+        form.addRow(actions)
 
         root.addWidget(panel)
         queue_panel = QFrame()
@@ -163,16 +154,23 @@ class YouTubeDownloaderWorkspace(QWidget):
         self.pause_button.setEnabled(False)
         self.resume_button = QPushButton("Resume pending")
         self.resume_button.clicked.connect(self._resume)
+        self.cancel_button = QPushButton("Cancel Current")
+        self.cancel_button.clicked.connect(self._cancel_current)
+        self.retry_failed_button = QPushButton("Retry Failed")
+        self.retry_failed_button.clicked.connect(self._retry_failed)
         self.retry_selected_button = QPushButton("Retry Selected")
         self.retry_selected_button.clicked.connect(self._retry_selected)
         self.clear_finished_button = QPushButton("Remove Completed")
         self.clear_finished_button.clicked.connect(self._clear_completed)
         self.details_button = QPushButton("Details")
         self.details_button.clicked.connect(self._show_details)
-        for button in (self.pause_button, self.resume_button, self.retry_selected_button,
-                       self.clear_finished_button, self.details_button):
+        queue_actions.setSpacing(8)
+        for button in (self.pause_button, self.resume_button, self.cancel_button):
             queue_actions.addWidget(button)
         queue_actions.addStretch(1)
+        for button in (self.retry_failed_button, self.retry_selected_button,
+                       self.clear_finished_button, self.details_button):
+            queue_actions.addWidget(button)
 
         self.queue = QTableWidget(0, 7)
         self.queue.setHorizontalHeaderLabels(["Source", "Mode", "Status", "Progress", "Speed", "ETA", "File / Error"])
@@ -255,7 +253,6 @@ class YouTubeDownloaderWorkspace(QWidget):
         items = self.model.items if self.model else []
         selected = self._selected_ids()
         self.start_button.setEnabled(available)
-        self.preview_button.setEnabled(available and not busy)
         self.resume_button.setEnabled(available and not busy and any(i.status == "pending" for i in items))
         self.pause_button.setEnabled(available and busy and not self.worker.metadata_only)
         self.cancel_button.setEnabled(busy and not self.worker.metadata_only and not self.worker.job.cancel_event.is_set())
