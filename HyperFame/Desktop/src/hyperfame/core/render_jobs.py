@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
+from hyperfame.core.diagnostic_logs import event as diagnostic_event
 from PySide6.QtCore import QObject, Signal
 
 
@@ -131,6 +132,7 @@ class RenderJobStore(QObject):
             updated_at=now,
         )
         self._persist_history()
+        diagnostic_event(engine, "%s [%s]: %s", operation, identifier[:8], status)
         self.jobsChanged.emit()
         return identifier
 
@@ -159,10 +161,18 @@ class RenderJobStore(QObject):
             changes["frame"] = max(0, int(changes["frame"]))
         if "speed" in changes:
             changes["speed"] = str(changes["speed"] or "")
+        old_status, old_progress, old_message, old_error = job.status, job.progress, job.message, job.error
         for key, value in changes.items():
             setattr(job, key, value)
         job.updated_at = _timestamp()
         self._persist_history()
+        bucket = lambda value: None if value is None else int(value // 5)
+        if (job.status != old_status or bucket(job.progress) != bucket(old_progress)
+                or job.error != old_error or job.message != old_message):
+            percent = "" if job.progress is None else f" · {job.progress:.1f}%"
+            diagnostic_event(job.engine, "%s [%s]: %s%s · %s%s", job.operation, job.job_id[:8],
+                             job.status, percent, job.message, f" · {job.error}" if job.error else "",
+                             level=40 if job.status == "failed" else 30 if job.status in {"cancelled", "unknown"} else 20)
         self.jobsChanged.emit()
         return job
 

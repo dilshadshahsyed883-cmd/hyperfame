@@ -14,6 +14,7 @@ from typing import Any
 from PySide6.QtCore import QLockFile
 
 from .settings import application_data_dir
+from .diagnostic_logs import RedactingFormatter
 
 
 class RuntimeManager:
@@ -44,7 +45,7 @@ class RuntimeManager:
             encoding="utf-8",
             delay=True,
         )
-        handler.setFormatter(logging.Formatter(
+        handler.setFormatter(RedactingFormatter(
             "%(asctime)s %(levelname)s %(name)s [pid=%(process)d] %(message)s"
         ))
         root = logging.getLogger()

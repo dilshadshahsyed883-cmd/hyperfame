@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from hyperfame.core.diagnostic_logs import event as diagnostic_event
 import threading
 import tempfile
 import json
@@ -446,6 +447,7 @@ class YouTubeDownloaderWorkspace(QWidget):
 
     def _on_item_finished(self, row, result):
         state = str(result.get("status", "failed")).title()
+        diagnostic_event("preprocess.youtube-downloader", "Source %s: %s %s", row + 1, state, result.get("error", ""), level=40 if state == "Failed" else 20)
         self._set_row(row, status=state, progress="100%" if state == "Completed" else self._cell(row, 2),
                       speed="—", eta="—", detail=result.get("error") or self._cell(row, 5))
         self._details.append(json.dumps(result, ensure_ascii=False, indent=2))
@@ -500,6 +502,7 @@ class YouTubeDownloaderWorkspace(QWidget):
         self._update_summary()
     
     def _on_failed(self, message):
+        diagnostic_event("preprocess.youtube-downloader", "%s", message, level=40)
         self.status.setText("Download failed.")
         self._details.append(message)
         if self.worker and not self.worker.metadata_only:
@@ -531,5 +534,3 @@ class YouTubeDownloaderWorkspace(QWidget):
             event.ignore()
             return
         super().closeEvent(event)
-
-

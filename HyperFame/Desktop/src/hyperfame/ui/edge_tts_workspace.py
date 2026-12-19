@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hyperfame.core.diagnostic_logs import event as diagnostic_event
 import asyncio
 import json
 import tempfile
@@ -853,6 +854,7 @@ class EdgeTTSWorkspace(QWidget):
     def _operation_finished(self, result):
         auto = result.get("auto_transcription", {})
         state = auto.get("status")
+        diagnostic_event("preprocess.edge-tts", "Narration result: %s", state or "completed", level=40 if state == "failed" else 20)
         if state not in {"cancelled", "failed"}:
             self.progress.setValue(100)
         if "transcription_summary" in result:
@@ -881,11 +883,13 @@ class EdgeTTSWorkspace(QWidget):
         self._refresh_controls()
 
     def _operation_failed(self, error):
+        diagnostic_event("preprocess.edge-tts", "%s", error, level=40)
         self.status.setText(("Cancelled · " if self._worker and self._worker.cancel_event.is_set() else "Failed · ") + str(error))
         QMessageBox.warning(self, "Edge TTS", str(error))
         self._refresh_controls()
 
     def _worker_error(self, error):
+        diagnostic_event("preprocess.edge-tts", "%s", error, level=40)
         self.status.setText("Unavailable · " + str(error))
         QMessageBox.warning(self, "Edge TTS", str(error))
 
@@ -894,4 +898,3 @@ class EdgeTTSWorkspace(QWidget):
             self._worker.cancel()
             self.status.setText("Cancellation requested…")
         self._refresh_controls()
-

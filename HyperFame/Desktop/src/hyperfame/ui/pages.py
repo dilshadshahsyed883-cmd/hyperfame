@@ -976,17 +976,8 @@ def build_settings_page(automation_panel=None, ai_settings_panel=None, project_c
     return page
 
 def build_logs_page() -> QWidget:
-    page, layout = _root()
-    layout.addWidget(page_header("Logs & Diagnostics", "Live application and engine diagnostics."))
-    panel = Panel()
-    panel.layout_box.addWidget(SectionHeading("Application events"))
-    panel.layout_box.addWidget(muted(
-        "No sample events are shown. Engine-specific output is available in the corresponding "
-        "production or export panel; persistent unified log collection remains a follow-up integration."
-    ))
-    layout.addWidget(panel)
-    layout.addStretch(1)
-    return page
+    from hyperfame.ui.logs_page import LogsPage
+    return LogsPage()
 
 def build_page(key: str, navigate) -> QWidget:
     builders = {

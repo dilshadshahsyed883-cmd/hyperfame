@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hyperfame.core.diagnostic_logs import event as diagnostic_event
 import copy
 import json
 import os
@@ -531,6 +532,7 @@ class BrowserPreviewPanel(QWidget):
             self.status.setText(f"{display_mode} · starting")
         except Exception as exc:
             self._active_mode = "unavailable"
+            diagnostic_event("studio.preview", "Preview failed: %s", exc, level=40)
             self.status.setText(f"Preview error: {exc}")
             self._view.setHtml(
                 "<html><body style='background:#f7f7f8;color:#202123;font:16px Segoe UI;padding:32px'>"
@@ -573,6 +575,7 @@ class BrowserPreviewPanel(QWidget):
                     return
                 self._on_hyperframes_preview_error("The embedded HyperFrames page failed to load.")
             else:
+                diagnostic_event("studio.preview", "Preview page failed to load", level=40)
                 self.status.setText("Preview failed to load. Check media paths and the application log.")
                 self._set_native_controls_enabled(False)
                 self._set_selected_clip(None)
@@ -662,6 +665,14 @@ class BrowserPreviewPanel(QWidget):
         if not isinstance(state, dict):
             return
         media_errors = state.get("mediaErrors", [])
+        observed = tuple(str(item) for item in media_errors) if isinstance(media_errors, list) else ()
+        previous = getattr(self, "_diagnostic_errors", ())
+        for issue in observed:
+            if issue not in previous:
+                diagnostic_event("studio.preview", "%s", issue, level=30)
+        if previous and not observed:
+            diagnostic_event("studio.preview", "Playback issues cleared")
+        self._diagnostic_errors = observed
         if isinstance(media_errors, list) and media_errors:
             self.status.setText("Playback issue · " + " · ".join(str(item) for item in media_errors[:3]))
         elif self._ready_status and self._active_mode == "native":

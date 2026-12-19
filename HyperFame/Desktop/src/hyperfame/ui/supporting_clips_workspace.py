@@ -1,6 +1,7 @@
 """Supporting Clips extraction workspace."""
 from __future__ import annotations
 from pathlib import Path
+from hyperfame.core.diagnostic_logs import event as diagnostic_event
 import threading
 from PySide6.QtCore import QThread, Signal
 from hyperfame.ui.preprocess_preview import review_video
@@ -132,9 +133,12 @@ class SupportingClipsWorkspace(QWidget):
  def _done(self,result):
   self.progress.setValue(100 if result.get("status")=="completed" else self.progress.value())
   self.status.setText(f"{result.get('status','finished').title()} · {result.get('completed',0)} clips created")
+  diagnostic_event("preprocess.supporting-clips", "Extraction output report: %s", result.get("report_path", ""))
   self.log.append(f"Output report: {result.get('report_path','')}")
   for clip in result.get("clips",[]):self.log.append(f"{clip['name']}: {clip['status']} {clip.get('error','')}")
- def _failed(self,message):self.status.setText("Extraction failed.");self.log.append(message)
+ def _failed(self,message):
+  diagnostic_event("preprocess.supporting-clips","%s",message,level=40)
+  self.status.setText("Extraction failed.");self.log.append(message)
  def _finished(self):
   self.start.setEnabled(bool(self.output_dir));self.cancel.setEnabled(False)
   if self.worker:self.worker.deleteLater()
@@ -144,4 +148,3 @@ class SupportingClipsWorkspace(QWidget):
  def closeEvent(self,event):
   if self.worker and self.worker.isRunning():self.worker.cancel();event.ignore();return
   super().closeEvent(event)
-

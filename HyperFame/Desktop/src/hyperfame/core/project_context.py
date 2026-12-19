@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hyperfame.core.diagnostic_logs import event as diagnostic_event
 import copy
 import weakref
 from pathlib import Path
@@ -83,6 +84,7 @@ class ProjectContext(QObject):
         self.root = root
         self.document = document
         self._remember(root)
+        diagnostic_event("project", "Opened project: %s", document.get("title", root.name))
         self.projectChanged.emit(root, document)
         return root, document
 
@@ -97,6 +99,7 @@ class ProjectContext(QObject):
     ) -> tuple[Path, dict[str, Any]]:
         self._check_switch()
         document = create_project(folder, title, width=width, height=height, fps=fps)
+        diagnostic_event("project", "Created project: %s", title)
         return self.open(folder)
 
     def replace_document(
@@ -121,6 +124,7 @@ class ProjectContext(QObject):
         if before == after:
             return
         self.undo_stack.push(_ProjectDocumentCommand(self, before, after, label))
+        diagnostic_event("project", "Project edit: %s", label)
 
     def _restore_document(
         self,
@@ -137,6 +141,7 @@ class ProjectContext(QObject):
         self.projectUpdated.emit(self.root, self.document)
         if persist:
             self.projectSaved.emit(self.root)
+            diagnostic_event("project", "Project saved: %s", self.root.name)
 
     def refresh(self) -> tuple[Path, dict[str, Any]]:
         if self.root is None:
@@ -148,6 +153,7 @@ class ProjectContext(QObject):
         self.undo_stack.clear()
         self.root = None
         self.document = None
+        diagnostic_event("project", "Closed project")
         self.projectChanged.emit(None, None)
 
     def recent_projects(self) -> list[str]:
@@ -162,4 +168,3 @@ class ProjectContext(QObject):
         recent.insert(0, value)
         self.settings.set("projects.last_project", value)
         self.settings.set("projects.recent", recent[:12])
-

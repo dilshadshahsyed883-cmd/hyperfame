@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hyperfame.core.diagnostic_logs import event as diagnostic_event
 import json
 import re
 import tempfile
@@ -197,6 +198,8 @@ class HyperFramesWorkspace(QWidget):
         close_buttons.rejected.connect(self.render_details_dialog.reject)
         dialog_layout.addWidget(close_buttons)
         self.project_context.projectChanged.connect(self._on_shared_project_changed)
+        self.previewError.connect(lambda message: diagnostic_event("hyperframes.preview", "%s", message, level=40))
+        self.previewReady.connect(lambda _url: diagnostic_event("hyperframes.preview", "Official Studio preview ready"))
         self.project_context.projectUpdated.connect(self._on_shared_project_updated)
         self._on_shared_project_changed(self.project_context.root, self.project_context.document)
         self._refresh_hyperframes_status()
@@ -299,6 +302,7 @@ class HyperFramesWorkspace(QWidget):
             try:
                 payload = json.loads(line)
             except ValueError:
+                diagnostic_event("hyperframes.preview", "%s", line)
                 self.hf_output.appendPlainText(line)
                 continue
             if self._preview_stopping or self._preview_project_root != self.current_project_root:
@@ -322,6 +326,7 @@ class HyperFramesWorkspace(QWidget):
     def _read_preview_stderr(self) -> None:
         text = bytes(self.preview_process.readAllStandardError()).decode("utf-8", errors="replace").strip()
         if text:
+            diagnostic_event("hyperframes.preview", "%s", text)
             self.hf_output.appendPlainText(text)
 
     def _preview_start_timeout(self) -> None:
@@ -633,6 +638,7 @@ class HyperFramesWorkspace(QWidget):
         data = bytes(self.process.readAllStandardOutput()).decode("utf-8", errors="replace")
         if data:
             self._remember_segment_cli_output(data)
+            diagnostic_event("hyperframes.cli", "%s", data.rstrip())
             self._update_render_progress(data, "stdout")
             self.hf_output.appendPlainText(data.rstrip())
 
@@ -640,6 +646,7 @@ class HyperFramesWorkspace(QWidget):
         data = bytes(self.process.readAllStandardError()).decode("utf-8", errors="replace")
         if data:
             self._remember_segment_cli_output(data)
+            diagnostic_event("hyperframes.cli", "%s", data.rstrip())
             self._update_render_progress(data, "stderr")
             self.hf_output.appendPlainText(data.rstrip())
 
@@ -647,6 +654,7 @@ class HyperFramesWorkspace(QWidget):
         # QProcess can still have buffered data when finished is emitted.
         self._read_stdout()
         self._read_stderr()
+        diagnostic_event("hyperframes.cli", "Process finished: exit code %s", exit_code, level=40 if exit_code else 20)
         self.hf_output.appendPlainText(f"[Process finished: exit code {exit_code}]")
         if self._segment_target is not None:
             ok = exit_code == 0 and _exit_status == QProcess.ExitStatus.NormalExit
@@ -655,6 +663,7 @@ class HyperFramesWorkspace(QWidget):
 
     def _process_error(self, _error: QProcess.ProcessError) -> None:
         message = self.process.errorString()
+        diagnostic_event("hyperframes.cli", "%s", message, level=40)
         self.hf_output.appendPlainText(f"[Process error: {message}]")
         if self._segment_target is not None and self.process.state() == QProcess.ProcessState.NotRunning:
             self._read_stdout()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hyperfame.core.diagnostic_logs import event as diagnostic_event
 import csv
 import hashlib
 import json
@@ -197,6 +198,7 @@ class MediaInventoryWorkspace(QWidget):
                 for col in range(self.table.columnCount()) if self.table.item(row, col)))
 
     def _scan_failed(self, message: str) -> None:
+        diagnostic_event("preprocess.media-inventory", "%s", message, level=40)
         self.status.setText("Scan failed")
         if message != "Scan cancelled.":
             QMessageBox.warning(self, "Media Inventory", message)
@@ -204,6 +206,7 @@ class MediaInventoryWorkspace(QWidget):
             self.status.setText(message)
 
     def _show_report(self, report: dict) -> None:
+        diagnostic_event("preprocess.media-inventory", "Inventory report ready")
         if (not self.project_context.root or str(Path(self.project_context.root).resolve()) != report["folder"] or
                 self._scan_document != self.project_context.document):
             self.status.setText("Project changed; scan again.")
@@ -272,4 +275,3 @@ class MediaInventoryWorkspace(QWidget):
             self.status.setText(f"Exported report · {path}")
         except OSError as exc:
             QMessageBox.warning(self, "Export Report", str(exc))
-

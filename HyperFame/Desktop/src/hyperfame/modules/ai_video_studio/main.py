@@ -1,3 +1,4 @@
+from hyperfame.core.diagnostic_logs import event as diagnostic_event
 import sys
 import threading
 import json
@@ -708,6 +709,7 @@ class MainWindow(QMainWindow):
         self.cancel_transcript_retry_button.setEnabled(False)
 
     def on_transcript_recovery_failed(self, error):
+        diagnostic_event("groq", "%s", error, level=40)
         cancelled = "cancel" in str(error).casefold()
         self.transcript_recovery_status.setText(
             "Transcript recovery cancelled." if cancelled else "Transcript recovery failed · " + str(error)
@@ -920,6 +922,7 @@ class MainWindow(QMainWindow):
         self.open_export_preview(render, preview_file, final_file, completed)
 
     def on_pipeline_failed(self, error):
+        diagnostic_event("ffmpeg.pipeline", "%s", error, level=40)
         self.pipeline_start_button.setEnabled(True)
         self.pipeline_cancel_button.setEnabled(False)
         failed_label = self.pipeline_stage_labels.get(getattr(self, "current_pipeline_stage", None))
@@ -1177,6 +1180,7 @@ class MainWindow(QMainWindow):
         dialog.exec()
 
     def on_render_failed(self, error):
+        diagnostic_event("ffmpeg", "%s", error, level=40)
         self.render_button.setEnabled(True)
         output_path = getattr(self, "render_output_path", None)
         if output_path:
@@ -1422,7 +1426,10 @@ class MainWindow(QMainWindow):
         self._append_mcp_log("Local MCP controls ready. No server is auto-started.")
         return page
 
-    def _append_mcp_log(self, message):
+    def _append_mcp_log(self, message, *, persist=True):
+        if persist:
+            severity = 40 if str(message).startswith("FAIL:") or "process error:" in str(message).lower() else 20
+            diagnostic_event("mcp", "%s", message, level=severity)
         if hasattr(self, "mcp_log"):
             self.mcp_log.append(str(message))
 
@@ -1464,7 +1471,8 @@ class MainWindow(QMainWindow):
         else:
             self.mcp_server_status_label.setText("Status: Test failed · check dependencies")
             self.mcp_server_status_label.setStyleSheet("color:#E6B566;")
-            self._append_mcp_log("FAIL: " + (output or "No diagnostic output."))
+            diagnostic_event("mcp", "Combined MCP self-test failed", level=40)
+            self._append_mcp_log("FAIL: " + (output or "No diagnostic output."), persist=False)
             QMessageBox.warning(self, "MCP server test failed", (output or "No diagnostic output.")[-4000:])
 
     def _register_mcp_server(self):
@@ -1567,7 +1575,7 @@ class MainWindow(QMainWindow):
     def _read_mcp_tunnel_output(self):
         data = bytes(self.mcp_tunnel_process.readAllStandardOutput()).decode("utf-8", errors="replace")
         for line in data.splitlines():
-            self._append_mcp_log(line)
+            self._append_mcp_log(line, persist=False)
 
     def _on_mcp_tunnel_finished(self, code, exit_status):
         self.mcp_tunnel_status_label.setText(f"Tunnel status: Stopped · exit {code}")
@@ -1625,7 +1633,7 @@ class MainWindow(QMainWindow):
     def _read_mcp_doctor_output(self):
         data = bytes(self.mcp_doctor_process.readAllStandardOutput()).decode("utf-8", errors="replace")
         for line in data.splitlines():
-            self._append_mcp_log("[doctor] " + line)
+            self._append_mcp_log("[doctor] " + line, persist=False)
 
     def _on_mcp_doctor_finished(self, code, exit_status):
         self.mcp_doctor_process.setProcessEnvironment(QProcessEnvironment.systemEnvironment())

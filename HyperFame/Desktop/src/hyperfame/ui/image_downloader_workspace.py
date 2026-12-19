@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from hyperfame.core.diagnostic_logs import event as diagnostic_event
 import sys
 import threading
 import time
@@ -235,6 +236,7 @@ class ImageDownloaderWorkspace(QWidget):
         self._result = None
         self.worker = _ImageDownloadWorker(jobs, self.output_dir, self.workers.value(), self)
         self.worker.log.connect(self.log.appendPlainText)
+        self.worker.log.connect(lambda message: diagnostic_event("preprocess.image-downloader", "%s", message))
         self.worker.row_changed.connect(self._row)
         self.worker.progress.connect(self.progress.setValue)
         self.worker.finished_result.connect(self._record)

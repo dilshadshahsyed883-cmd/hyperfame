@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QPushButton, QSizePolicy, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from hyperfame.core.diagnostic_logs import event as diagnostic_event
 from hyperfame.core.settings import SettingsStore, application_data_dir
 
 
@@ -473,6 +474,7 @@ class AIStudioHost(QWidget):
             self._refresh_chatgpt_tunnel_controls()
 
     def _on_chatgpt_tunnel_started(self) -> None:
+        diagnostic_event("mcp", "ChatGPT tunnel process started")
         # The child already inherited the launch environment; clear the key from
         # the QProcess object's retained environment after process creation.
         self.chatgpt_tunnel_process.setProcessEnvironment(QProcessEnvironment())
@@ -486,6 +488,7 @@ class AIStudioHost(QWidget):
         self.chatgpt_tunnel_process.readAllStandardOutput()
 
     def _on_chatgpt_tunnel_finished(self, exit_code: int, _exit_status) -> None:
+        diagnostic_event("mcp", "ChatGPT tunnel exited with code %s", exit_code, level=40 if exit_code else 20)
         if exit_code == 0:
             self.chatgpt_tunnel_status_label.setText("Disconnected")
         else:
@@ -497,6 +500,7 @@ class AIStudioHost(QWidget):
         self._refresh_chatgpt_tunnel_controls()
 
     def _on_chatgpt_tunnel_error(self, _error) -> None:
+        diagnostic_event("mcp", "ChatGPT tunnel could not start", level=40)
         self.chatgpt_tunnel_process.setProcessEnvironment(QProcessEnvironment())
         self.chatgpt_tunnel_status_label.setText(
             "Tunnel could not start: " + self.chatgpt_tunnel_process.errorString()

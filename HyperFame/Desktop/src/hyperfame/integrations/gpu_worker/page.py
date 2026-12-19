@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from hyperfame.core.diagnostic_logs import event as diagnostic_event
 from hyperfame.core.settings import SettingsStore
 from hyperfame.core.storage import safe_storage_name, unique_storage_path
 from .bundle import prepare_project_bundle
@@ -141,13 +142,20 @@ class GPUWorkerPage(QWidget):
         self._task.succeeded.connect(on_success)
         self._task.failed.connect(self._on_task_failed)
         self._task.finished.connect(self._on_task_finished)
+        diagnostic_event("gpu.zip", "ZIP preparation started")
+        self._diagnostic_progress = None
         self._task.start()
 
     def _on_progress(self, value: int, message: str) -> None:
         self.progress_bar.setValue(max(0, min(100, value)))
         self.progress_label.setText(message)
+        state = (value // 10, message)
+        if getattr(self, "_diagnostic_progress", None) != state:
+            self._diagnostic_progress = state
+            diagnostic_event("gpu.zip", "%s%% · %s", value, message)
 
     def _on_task_failed(self, message: str) -> None:
+        diagnostic_event("gpu.zip", "%s", message, level=40)
         self.progress_label.setText("ZIP preparation failed.")
         self.bundle_status.setText(message)
         QMessageBox.warning(self, "Prepare GPU ZIP", message)
@@ -173,6 +181,7 @@ class GPUWorkerPage(QWidget):
         self.bundle_status.setText("Preparing the original-format Concat ZIP…")
 
         def success(result):
+            diagnostic_event("gpu.zip", "ZIP prepared successfully")
             self.bundle_path = result["path"]
             self.bundle_path_edit.setText(self.bundle_path)
             self.settings.set("gpu_worker.last_bundle", self.bundle_path)

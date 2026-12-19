@@ -1,4 +1,5 @@
 """Shared Pre-Process job monitor for the six native workers."""
+from hyperfame.core.diagnostic_logs import event as diagnostic_event
 from PySide6.QtCore import QThread, QTimer
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
                                QProgressBar, QVBoxLayout, QWidget)
@@ -10,6 +11,7 @@ class PreProcessJobsPanel(QFrame):
     def __init__(self, pages, names, parent=None):
         super().__init__(parent)
         self.pages, self.names = pages, names
+        self._diagnostics = {}
         self.setObjectName("Panel")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 4, 8, 4)
@@ -70,7 +72,11 @@ class PreProcessJobsPanel(QFrame):
             threads = self.threads(i)
             running = bool(threads)
             line.setVisible(running)
+            previous = self._diagnostics.get(i)
             if not running:
+                if previous is not None:
+                    diagnostic_event(f"preprocess.{self.names[i].lower().replace(' ', '-')}", "Worker stopped")
+                    self._diagnostics.pop(i, None)
                 continue
             active += len(threads)
             bars = self.pages.widget(i).findChildren(QProgressBar)
@@ -79,6 +85,11 @@ class PreProcessJobsPanel(QFrame):
                 bar.setValue(bars[0].value())
             else:
                 bar.setRange(0, 0)
+            current = (len(threads), int(100 * bar.value() / bar.maximum()) // 10 if bar.maximum() else None)
+            if previous != current:
+                self._diagnostics[i] = current
+                progress = "" if current[1] is None else f" · {current[1] * 10}%"
+                diagnostic_event(f"preprocess.{self.names[i].lower().replace(' ', '-')}", "%s worker(s) active%s", current[0], progress)
             cancel.setEnabled(any(callable(getattr(t, "cancel", None)) or
                                   getattr(t.parent(), "_thread", None) is t for t in threads))
         self.status.setText(f"{active} active preprocessing job(s)" if active else "No active preprocessing jobs")

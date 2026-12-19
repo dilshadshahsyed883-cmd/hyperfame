@@ -1,6 +1,7 @@
 """B-roll batch extraction and local review inside the active project."""
 from __future__ import annotations
 
+from hyperfame.core.diagnostic_logs import event as diagnostic_event
 import json
 from pathlib import Path
 
@@ -480,6 +481,7 @@ class BRollExtractorWorkspace(QWidget):
         self.worker.batch_ready.connect(self._batch_ready)
         self.worker.done.connect(self._done)
         self.worker.failed.connect(self.status.setText)
+        self.worker.failed.connect(lambda message: diagnostic_event("preprocess.b-roll-extractor", "%s", message, level=40))
         self.worker.finished.connect(self._finished)
         self._update_controls()
         self.worker.start()
@@ -507,6 +509,7 @@ class BRollExtractorWorkspace(QWidget):
 
     def _done(self, payload):
         report, path = payload
+        diagnostic_event("preprocess.b-roll-extractor", "Extraction result: %s", report.get("status"))
         self.status.setText(f"{report['status'].title()} • {report['completed']}/{report['requested']} clips")
         self.log.append(f"Report: {path}")
 
@@ -536,5 +539,3 @@ class BRollExtractorWorkspace(QWidget):
                 self._scan()
             except Exception as exc:
                 self.status.setText(str(exc))
-
-
