@@ -18,6 +18,7 @@ from mutagen.mp3 import MP3
 
 from ..engines.tts_engine import duration_ms, list_voices, synthesize_with_retry
 from ..engines.groq_transcriber import DEFAULT_GROQ_MODEL, transcribe_audio_file, validate_timestamps
+from hyperfame.core.media_tools import hidden_subprocess_options
 
 MARKER_RE = re.compile(
     r"^\s*\[\[CLIP_INSERT:(?P<clip>[A-Za-z0-9_.-]+)(?:;GAP_MS=(?P<gap>\d+))?\]\]\s*$",
@@ -94,7 +95,7 @@ def _ffmpeg() -> str:
 
 def _run(command: list[str], cancel_event=None) -> None:
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               text=True, encoding="utf-8", errors="replace")
+                               text=True, encoding="utf-8", errors="replace", **hidden_subprocess_options())
     while True:
         if cancel_event is not None and cancel_event.is_set():
             process.terminate()
@@ -529,4 +530,3 @@ def transcribe_sectioned_narration(
     return {"transcript_file": str(transcript_json), "transcript_text_file": str(transcript_txt),
             "transcript": combined, "duration_seconds": total_ms / 1000,
             "transcription_summary": summary}
-

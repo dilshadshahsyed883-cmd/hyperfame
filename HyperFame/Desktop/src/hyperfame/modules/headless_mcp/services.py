@@ -28,6 +28,7 @@ from typing import Any, Iterable
 from hyperfame.core import project as project_store
 from hyperfame.core.media_library import MediaAsset, scan_media_folder
 from hyperfame.core.settings import application_data_dir
+from hyperfame.core.media_tools import hidden_subprocess_options
 
 
 MAX_ENTRIES = 100_000
@@ -1382,7 +1383,7 @@ class MediaService:
             return result
         command = [ffprobe, "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)]
         try:
-            completed = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
+            completed = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False, **hidden_subprocess_options())
             if completed.returncode != 0:
                 raise HeadlessMCPError("invalid_arguments", "ffprobe could not inspect this media file.")
             payload = json.loads(completed.stdout or "{}")

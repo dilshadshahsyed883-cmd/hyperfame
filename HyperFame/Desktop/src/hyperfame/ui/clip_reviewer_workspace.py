@@ -4,11 +4,15 @@ Uses the native B-roll backend and project output rather than a standalone windo
 """
 from pathlib import Path
 import threading
+import subprocess
+import tempfile
 
 from PySide6.QtCore import QSettings, QThread, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-from PySide6.QtMultimediaWidgets import QVideoWidget
+from hyperfame.ui.review_video_surface import ReviewVideoSurface
+from hyperfame.core.media_tools import hidden_subprocess_options
+from hyperfame.core.diagnostic_logs import event as diagnostic_event
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QLineEdit,
     QFileDialog, QSlider, QMessageBox, QTabWidget, QSpinBox, QProgressBar,
@@ -41,6 +45,48 @@ class _SegmentWorker(QThread):
             self.failed.emit(str(exc))
 
 
+class _PreviewProxyWorker(QThread):
+    """Build a compatible temporary preview; exports always use the source video."""
+    def __init__(self, ffmpeg, source, target, parent):
+        super().__init__(parent)
+        self.command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+                        "-i", str(source), "-map", "0:v:0", "-map", "0:a:0?",
+                        "-vf", "scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                        "-c:a", "aac", "-movflags", "+faststart", "-y", str(target)]
+        self.target = target
+        self.cancel_event = threading.Event()
+        self.error = None
+
+    def cancel(self):
+        self.cancel_event.set()
+
+    def run(self):
+        import time
+        process = None
+        try:
+            process = subprocess.Popen(self.command, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.PIPE, **hidden_subprocess_options())
+            deadline = time.monotonic() + 600
+            while True:
+                if self.cancel_event.is_set() or time.monotonic() > deadline:
+                    raise RuntimeError("Preview preparation cancelled or timed out.")
+                try:
+                    _, error = process.communicate(timeout=0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            if process.returncode or not self.target.is_file() or not self.target.stat().st_size:
+                raise RuntimeError((error or b"Preview conversion failed.").decode("utf-8", "replace")[-1000:])
+        except Exception as exc:
+            self.error = str(exc)
+        finally:
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.communicate()
+
+
+
 class ClipReviewerWorkspace(QWidget):
     exportActiveChanged = Signal(bool)
 
@@ -68,6 +114,15 @@ class ClipReviewerWorkspace(QWidget):
         self.segment_export_result = None
         self.segment_export_error_message = None
         self.cursor = None
+        self.preview_proxy = None
+        self.preview_temp = None
+        self.proxy_attempted = False
+        self.proxy_resume_ms = 0
+        self.segment_frame_received = False
+        self.frame_watchdog = QTimer(self)
+        self.frame_watchdog.setSingleShot(True)
+        self.frame_watchdog.setInterval(3000)
+        self.frame_watchdog.timeout.connect(self._segment_no_frame)
 
         self.tabs = QTabWidget()
         self.folder_page = self._build_folder_page()
@@ -97,7 +152,6 @@ class ClipReviewerWorkspace(QWidget):
         self.action_timer.setInterval(300)
         self.action_timer.timeout.connect(self.finish_decision)
         self.enable_actions(False)
-        self.update_ffmpeg_status()
 
     def _project_changed(self, *_args):
         root = self.project_context.root
@@ -108,6 +162,7 @@ class ClipReviewerWorkspace(QWidget):
         self.player.pause()
         self.segment_player.pause()
         self.segment_window_playing = False
+        self.frame_watchdog.stop()
         if self.tabs.currentWidget() == self.folder_page:
             self.scan()
 
@@ -115,6 +170,7 @@ class ClipReviewerWorkspace(QWidget):
         self.player.pause()
         self.segment_player.pause()
         self.segment_window_playing = False
+        self.frame_watchdog.stop()
         super().hideEvent(event)
 
     # ------------------------------------------------------------------
@@ -138,7 +194,7 @@ class ClipReviewerWorkspace(QWidget):
         self.title = QLabel('Choose a folder to begin')
         self.title.setStyleSheet('font-size:18px; font-weight:bold')
         layout.addWidget(self.title)
-        self.video = QVideoWidget()
+        self.video = ReviewVideoSurface()
         self.video.setMinimumHeight(180)
         layout.addWidget(self.video, 1)
         self.seek = QSlider(Qt.Orientation.Horizontal)
@@ -168,7 +224,7 @@ class ClipReviewerWorkspace(QWidget):
         self.audio.setVolume(0.8)
         self.player.setAudioOutput(self.audio)
         self.player.setLoops(QMediaPlayer.Loops.Infinite)
-        self.player.setVideoOutput(self.video)
+        self.player.setVideoSink(self.video.sink)
         self.player.errorOccurred.connect(self.playback_error)
         self.player.durationChanged.connect(lambda value: self.seek.setRange(0, value))
         self.player.positionChanged.connect(self.position_changed)
@@ -238,6 +294,7 @@ class ClipReviewerWorkspace(QWidget):
         self.title.setText(self.current.name)
         self.status.setText(f'{len(files)} ready | Keep -> Kept folder | Recycle -> Recycle Bin')
         self.enable_actions(True)
+        self.video.clear()
         self.player.setSource(QUrl.fromLocalFile(str(self.current)))
         self.player.play()
 
@@ -354,20 +411,7 @@ class ClipReviewerWorkspace(QWidget):
         options_row.addWidget(self.segment_duration)
         layout.addLayout(options_row)
 
-        ffmpeg_row = QHBoxLayout()
-        self.ffmpeg_edit = QLineEdit(str(self.settings.value('ffmpeg_path', '')))
-        self.ffmpeg_edit.setPlaceholderText('Auto-detect FFmpeg from PATH, or browse to ffmpeg.exe')
-        self.ffmpeg_browse = QPushButton('Locate FFmpeg...')
-        self.ffmpeg_status = QLabel('Checking FFmpeg...')
-        self.ffmpeg_browse.clicked.connect(self.choose_ffmpeg)
-        self.ffmpeg_edit.editingFinished.connect(self.update_ffmpeg_status)
-        ffmpeg_row.addWidget(QLabel('FFmpeg:'))
-        ffmpeg_row.addWidget(self.ffmpeg_edit, 1)
-        ffmpeg_row.addWidget(self.ffmpeg_browse)
-        ffmpeg_row.addWidget(self.ffmpeg_status)
-        layout.addLayout(ffmpeg_row)
-
-        self.segment_video = QVideoWidget()
+        self.segment_video = ReviewVideoSurface()
         self.segment_video.setMinimumHeight(180)
         layout.addWidget(self.segment_video, 1)
         self.segment_seek = QSlider(Qt.Orientation.Horizontal)
@@ -421,7 +465,8 @@ class ClipReviewerWorkspace(QWidget):
         self.segment_audio = QAudioOutput(self)
         self.segment_audio.setVolume(0.8)
         self.segment_player.setAudioOutput(self.segment_audio)
-        self.segment_player.setVideoOutput(self.segment_video)
+        self.segment_player.setVideoSink(self.segment_video.sink)
+        self.segment_video.frameReceived.connect(self._segment_frame)
         self.segment_player.positionChanged.connect(self.segment_position_changed)
         self.segment_player.durationChanged.connect(self.segment_duration_received)
         self.segment_player.mediaStatusChanged.connect(self.segment_media_status_changed)
@@ -437,33 +482,74 @@ class ClipReviewerWorkspace(QWidget):
             self.segment_input_edit.setText(selected)
             self.open_segment_video(selected)
 
-    def choose_ffmpeg(self):
-        selected, _ = QFileDialog.getOpenFileName(
-            self, 'Locate FFmpeg executable', self.ffmpeg_edit.text(),
-            'FFmpeg executable (ffmpeg.exe ffmpeg);;All files (*)'
-        )
-        if selected:
-            self.ffmpeg_edit.setText(selected)
-            self.settings.setValue('ffmpeg_path', selected)
-            self.update_ffmpeg_status()
+    def _ffmpeg(self):
+        return find_ffmpeg() or find_ffmpeg(self.settings.value('ffmpeg_path', ''))
 
-    def update_ffmpeg_status(self):
-        configured = self.ffmpeg_edit.text().strip()
-        executable = find_ffmpeg(configured)
-        if executable:
-            self.ffmpeg_status.setText('Ready')
-            self.ffmpeg_status.setStyleSheet('color:#287b4c;font-weight:bold')
-            if not configured:
-                self.ffmpeg_edit.setPlaceholderText(f'Auto-detected: {executable}')
-        else:
-            self.ffmpeg_status.setText('Not found')
-            self.ffmpeg_status.setStyleSheet('color:#b43d43;font-weight:bold')
-        if configured:
-            self.settings.setValue('ffmpeg_path', configured)
-        return executable
+    def _segment_frame(self):
+        self.segment_frame_received = True
+        self.frame_watchdog.stop()
+        if self.segment_ready and not self._segment_export_running():
+            self._set_segment_controls(True)
+
+    def _segment_no_frame(self):
+        if self.segment_frame_received or not self.segment_source or self._segment_export_running() or self.preview_proxy:
+            return
+        if not self.isVisible() or self.tabs.currentWidget() != self.segment_page:
+            return
+        self.segment_window_playing = False
+        self.segment_player.pause()
+        if self.proxy_attempted:
+            self.segment_status.setText('No video frames could be decoded. Try another video.')
+            self._set_segment_controls(False)
+            return
+        ffmpeg = self._ffmpeg()
+        if not ffmpeg:
+            self.segment_status.setText('Preview unavailable. Run HyperFame Setup to repair media tools.')
+            self._set_segment_controls(False)
+            return
+        self.proxy_attempted = True
+        self.proxy_resume_ms = self.segment_start_ms
+        self.segment_ready = False
+        self.preview_temp = tempfile.TemporaryDirectory(prefix="hyperfame-review-", ignore_cleanup_errors=True)
+        target = Path(self.preview_temp.name) / "preview.mp4"
+        self.segment_player.stop()
+        self.segment_player.setSource(QUrl())
+        worker = self.preview_proxy = _PreviewProxyWorker(ffmpeg, self.segment_source, target, self)
+        worker.finished.connect(self._proxy_finished)
+        self.segment_status.setText('Preparing a compatible video preview…')
+        self._set_segment_controls(False)
+        worker.start()
+
+    def _proxy_finished(self):
+        worker = self.preview_proxy
+        self.preview_proxy = None
+        if not worker:
+            return
+        worker.deleteLater()
+        if worker.error:
+            diagnostic_event("preprocess.b-roll-extractor", "Preview conversion failed: %s", worker.error, level=40)
+            self.segment_status.setText('Could not prepare video preview. See Logs for details.')
+            self._set_segment_controls(False)
+            return
+        self.segment_video.clear()
+        self.segment_player.setSource(QUrl.fromLocalFile(str(worker.target)))
+        self.frame_watchdog.start()
+        self._set_segment_controls(False)
+
+    def _clear_preview(self):
+        self.frame_watchdog.stop()
+        self.segment_player.stop()
+        self.segment_player.setSource(QUrl())
+        self.segment_video.clear()
+        if self.preview_temp:
+            self.preview_temp.cleanup()
+            self.preview_temp = None
+        self.proxy_attempted = False
+        self.proxy_resume_ms = 0
+        self.segment_frame_received = False
 
     def open_segment_video(self, filename):
-        if self._segment_export_running():
+        if self._segment_export_running() or self.preview_proxy:
             return
         path = Path(str(filename).strip()).expanduser()
         if not str(filename).strip() or not path.is_file():
@@ -472,8 +558,7 @@ class ClipReviewerWorkspace(QWidget):
         if path.is_symlink() or path.suffix.lower() not in SEGMENT_EXTENSIONS:
             QMessageBox.warning(self, 'Unsupported video', 'Please select a supported video file.')
             return
-        self.segment_player.stop()
-        self.segment_player.setSource(QUrl())
+        self._clear_preview()
         self.segment_source = path.resolve()
         self.cursor = None
         self.segment_total_ms = 0
@@ -491,6 +576,7 @@ class ClipReviewerWorkspace(QWidget):
         self.segment_status.setText(f'Loading: {self.segment_source.name}')
         self._set_segment_controls(False)
         self.segment_player.setSource(QUrl.fromLocalFile(str(self.segment_source)))
+        self.frame_watchdog.start()
 
     def segment_media_status_changed(self, status):
         if status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
@@ -499,32 +585,33 @@ class ClipReviewerWorkspace(QWidget):
                 self.segment_duration_received(duration)
                 if not self.segment_ready:
                     self.segment_ready = True
-                    self.start_segment(0)
+                    self.start_segment(self.proxy_resume_ms)
 
     def segment_duration_received(self, duration):
         if duration <= 0:
             return
-        self.segment_total_ms = duration
-        self.segment_seek.setRange(0, duration)
+        if not self.proxy_attempted or self.segment_total_ms <= 0:
+            self.segment_total_ms = duration
+        self.segment_seek.setRange(0, self.segment_total_ms)
         if self.segment_source and not self.segment_ready:
             status = self.segment_player.mediaStatus()
             if status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
                 self.segment_ready = True
-                self.start_segment(0)
+                self.start_segment(self.proxy_resume_ms)
 
     def _set_segment_controls(self, enabled):
-        busy = self._segment_export_running()
+        busy = self._segment_export_running() or self.preview_proxy is not None
         available = bool(enabled and self.segment_source and self.segment_total_ms > 0
                          and self.segment_start_ms < self.segment_total_ms and not busy)
         for button in (self.segment_keep, self.segment_skip, self.segment_skip_2,
                        self.segment_skip_3, self.segment_skip_5, self.segment_skip_10,
                        self.segment_replay, self.segment_pause):
             button.setEnabled(available)
-        self.segment_keep.setEnabled(available and bool(self.project_context.root))
+        self.segment_keep.setEnabled(available and self.segment_frame_received and bool(self.project_context.root))
         self.segment_seek.setEnabled(bool(self.segment_source and self.segment_total_ms > 0 and not busy))
         for widget in (self.segment_input_edit, self.segment_browse_video, self.segment_load,
                        self.keyword_edit,
-                       self.segment_duration, self.ffmpeg_edit, self.ffmpeg_browse):
+                       self.segment_duration):
             widget.setEnabled(not busy)
 
     def _segment_export_running(self):
@@ -541,8 +628,12 @@ class ClipReviewerWorkspace(QWidget):
         self.segment_time_label.setText(
             f'{self._format_time(self.segment_start_ms)} – {self._format_time(self.segment_end_ms)}'
         )
+        self.frame_watchdog.stop()
+        self.segment_frame_received = False
         self.segment_player.setPosition(self.segment_start_ms)
         if self.segment_window_playing:
+            if not self.segment_frame_received:
+                self.frame_watchdog.start()
             self.segment_player.play()
             self.segment_status.setText('Previewing current segment. It will pause at the segment end.')
         else:
@@ -556,11 +647,13 @@ class ClipReviewerWorkspace(QWidget):
         if self.segment_window_playing and position >= self.segment_end_ms:
             self.segment_window_playing = False
             self.segment_player.pause()
-            if position != self.segment_end_ms:
-                self.segment_player.setPosition(self.segment_end_ms)
-            self.segment_status.setText('Segment preview complete. Choose KEEP or SKIP.')
+            if self.segment_frame_received:
+                self.segment_status.setText('Segment preview complete. Choose KEEP or SKIP.')
+            else:
+                self.segment_status.setText('Waiting for decoded video frames…')
 
     def segment_seek_pressed(self):
+        self.frame_watchdog.stop()
         self.segment_player.pause()
         self.segment_window_playing = False
 
@@ -585,15 +678,15 @@ class ClipReviewerWorkspace(QWidget):
         self.start_segment(next_start)
 
     def keep_segment(self):
-        if not self.segment_source or self._segment_export_running() or not self.project_context.root:
+        if not self.segment_source or self._segment_export_running() or self.preview_proxy or not self.segment_frame_received or not self.project_context.root:
             return
         output_dir = Path(self.project_context.root).resolve()
         if not output_dir.is_dir():
             self.segment_status.setText('Open an existing project first.')
             return
-        ffmpeg = self.update_ffmpeg_status()
+        ffmpeg = self._ffmpeg()
         if not ffmpeg:
-            self.segment_status.setText('FFmpeg not found. Use Locate FFmpeg.')
+            self.segment_status.setText('Media tools unavailable. Run HyperFame Setup to repair them.')
             return
         duration_ms = self.segment_end_ms - self.segment_start_ms
         if duration_ms <= 0:
@@ -655,19 +748,26 @@ class ClipReviewerWorkspace(QWidget):
         if self.segment_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self.segment_player.pause()
             self.segment_window_playing = False
+            self.frame_watchdog.stop()
             self.segment_status.setText('Paused. Press Play to continue the current segment.')
         else:
             position = self.segment_player.position()
             if position >= self.segment_end_ms:
                 self.segment_player.setPosition(self.segment_start_ms)
             self.segment_window_playing = True
+            if not self.segment_frame_received:
+                self.frame_watchdog.start()
             self.segment_player.play()
             self.segment_status.setText('Previewing current segment.')
 
     def segment_playback_error(self, error, message):
         if self.segment_source and not self._segment_export_running():
             self.segment_window_playing = False
-            self.segment_status.setText(f'Playback error: {message}')
+            diagnostic_event('preprocess.b-roll-extractor', 'Playback error: %s', message, level=40)
+            self.segment_status.setText('Video decoding failed; attempting compatible preview…')
+            if not self.preview_proxy:
+                self.segment_frame_received = False
+                self.frame_watchdog.start()
 
     @staticmethod
     def _format_time(milliseconds):
@@ -692,7 +792,11 @@ class ClipReviewerWorkspace(QWidget):
         self.action_timer.stop()
         self.player.stop()
         self.player.setSource(QUrl())
-        self.segment_player.stop()
-        self.segment_player.setSource(QUrl())
+        if self.preview_proxy:
+            self.preview_proxy.cancel_event.set()
+            if not self.preview_proxy.wait(3000):
+                event.ignore()
+                return
+            self.preview_proxy = None
+        self._clear_preview()
         event.accept()
-

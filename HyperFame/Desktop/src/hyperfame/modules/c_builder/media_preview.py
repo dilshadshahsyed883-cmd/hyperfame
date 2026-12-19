@@ -18,6 +18,7 @@ from typing import Any
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor, QImage, QImageReader, QPainter, QPen
+from hyperfame.core.media_tools import hidden_subprocess_options
 
 
 def _cache_target(source: Path, cache_dir: str | Path) -> Path:
@@ -56,7 +57,7 @@ def _video_preview(source: Path, target: Path, width: int, height: int, duration
         "-y", str(target),
     ]
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=20, check=False)
+        result = subprocess.run(command, capture_output=True, text=True, timeout=20, check=False, **hidden_subprocess_options())
     except (OSError, subprocess.SubprocessError) as exc:
         return f"Video preview failed: {exc}"
     if result.returncode != 0 or not target.is_file() or target.stat().st_size < 1:
@@ -73,7 +74,7 @@ def _audio_waveform(source: Path, target: Path, width: int, height: int) -> str:
         "-t", "30", "-ac", "1", "-ar", "4000", "-f", "s16le", "pipe:1",
     ]
     try:
-        result = subprocess.run(command, capture_output=True, timeout=20, check=False)
+        result = subprocess.run(command, capture_output=True, timeout=20, check=False, **hidden_subprocess_options())
     except (OSError, subprocess.SubprocessError) as exc:
         return f"Audio preview failed: {exc}"
     if result.returncode != 0 or not result.stdout:

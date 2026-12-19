@@ -8,6 +8,7 @@ import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path
+from hyperfame.core.media_tools import hidden_subprocess_options
 
 DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "NFLClipExtractor"
 TOOLS = DATA / "tools" / "ffmpeg"
@@ -37,6 +38,7 @@ def ffmpeg_ready() -> bool:
                 check=True,
                 timeout=15,
                 env=env,
+                **hidden_subprocess_options(),
             )
         except (OSError, subprocess.SubprocessError):
             return False
@@ -75,6 +77,7 @@ def prepare_ffmpeg() -> None:
                     stderr=subprocess.DEVNULL,
                     check=True,
                     timeout=30,
+                    **hidden_subprocess_options(),
                 )
                 os.replace(staged, TOOLS / name)
     if not ffmpeg_ready():

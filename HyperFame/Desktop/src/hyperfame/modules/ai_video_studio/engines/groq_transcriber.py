@@ -13,6 +13,7 @@ import threading
 from datetime import datetime, timezone
 
 import requests
+from hyperfame.core.media_tools import hidden_subprocess_options
 
 GROQ_TRANSCRIPTION_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 DEFAULT_GROQ_MODEL = "whisper-large-v3-turbo"
@@ -105,6 +106,7 @@ def _probe_audio_duration(audio_path: Path) -> float:
         [ffprobe, "-v", "error", "-show_entries", "format=duration",
          "-of", "default=noprint_wrappers=1:nokey=1", str(audio_path)],
         capture_output=True, text=True, timeout=30, check=False,
+        **hidden_subprocess_options(),
     )
     if result.returncode:
         raise RuntimeError(f"FFprobe could not read the audio duration: {(result.stderr or result.stdout)[-2000:]}")
@@ -130,6 +132,7 @@ def _extract_audio_chunk(source: Path, destination: Path, start: float, duration
             "-f", "mp3", str(destination),
         ],
         capture_output=True, text=True, timeout=600, check=False,
+        **hidden_subprocess_options(),
     )
     if result.returncode or not destination.is_file() or not destination.stat().st_size:
         raise RuntimeError(f"FFmpeg could not prepare an audio chunk: {(result.stderr or result.stdout)[-3000:]}")

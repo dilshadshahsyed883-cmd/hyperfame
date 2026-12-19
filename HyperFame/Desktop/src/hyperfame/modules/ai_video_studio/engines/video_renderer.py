@@ -8,6 +8,7 @@ from pathlib import Path
 
 from hyperfame.core.storage import safe_storage_name, unique_storage_path
 from hyperfame.core.cache import temporary_project_dir
+from hyperfame.core.media_tools import hidden_subprocess_options
 
 IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tif', '.tiff'}
 
@@ -63,7 +64,7 @@ def _run(command, cancel_event=None, progress=None, stage='Rendering'):
     # communicate(timeout=...) drains both pipes while FFmpeg runs. Waiting on
     # poll()/wait() first can deadlock when either pipe buffer fills.
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               text=True, encoding='utf-8', errors='replace')
+                               text=True, encoding='utf-8', errors='replace', **hidden_subprocess_options())
     while True:
         if cancel_event is not None and cancel_event.is_set():
             process.terminate()
@@ -230,7 +231,7 @@ def render_project_video(project_folder, output_file=None, burn_subtitles=False,
                '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-shortest', '-movflags', '+faststart', str(output)]
         _run(mux, cancel_event, progress, 'Muxing narration and exporting final video')
         probe = subprocess.run([ffprobe, '-v', 'error', '-show_entries', 'format=duration,size', '-of', 'json', str(output)],
-                               capture_output=True, text=True, encoding='utf-8', errors='replace')
+                               capture_output=True, text=True, encoding='utf-8', errors='replace', **hidden_subprocess_options())
         if probe.returncode != 0:
             raise RuntimeError(f'FFprobe failed ({probe.returncode}): {(probe.stderr or probe.stdout)[-4000:]}')
         metadata = json.loads(probe.stdout) if probe.stdout.strip() else {}
@@ -244,4 +245,3 @@ def render_project_video(project_folder, output_file=None, burn_subtitles=False,
         if progress:
             progress({'stage': 'Export complete', 'status': 'completed', **result})
         return result
-

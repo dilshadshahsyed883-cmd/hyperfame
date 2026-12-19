@@ -4,6 +4,7 @@ import concurrent.futures as cf
 import hashlib, json, os, re, shutil, subprocess, time, uuid
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+from hyperfame.core.media_tools import find_media_tool
 
 MAX_DURATION_MS = 86_400_000
 MAX_RANGES = 1000
@@ -111,7 +112,7 @@ def build_manual_scan(duration_ms, source_sha256, ranges):
 def find_ffmpeg(configured=None):
     if configured and Path(configured).expanduser().is_file():
         return str(Path(configured).expanduser().resolve())
-    return shutil.which("ffmpeg") or ""
+    return find_media_tool("ffmpeg")
 
 
 def _run(args, cancel_event=None, timeout=600):
@@ -146,7 +147,7 @@ def find_ffprobe(configured_ffmpeg=None, configured_ffprobe=None):
         sibling = Path(configured_ffmpeg).expanduser().with_name("ffprobe.exe" if os.name == "nt" else "ffprobe")
         if sibling.is_file():
             return str(sibling.resolve())
-    return shutil.which("ffprobe") or ""
+    return find_media_tool("ffprobe")
 
 
 def probe_video(source, ffprobe_path=None, cancel_event=None):

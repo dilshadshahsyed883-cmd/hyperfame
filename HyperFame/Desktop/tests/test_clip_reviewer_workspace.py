@@ -55,6 +55,23 @@ class ClipReviewerTests(unittest.TestCase):
             finally:
                 reviewer.close()
 
+    def test_segment_preview_requires_decoded_frame(self):
+        with tempfile.TemporaryDirectory() as folder:
+            reviewer = ClipReviewerWorkspace(ProjectContext(folder))
+            try:
+                self.assertFalse(hasattr(reviewer, "ffmpeg_browse"))
+                reviewer.segment_source = Path(folder) / "video.mp4"
+                reviewer.segment_total_ms = 10000
+                reviewer.segment_ready = True
+                reviewer.start_segment(0, autoplay=False)
+                self.assertFalse(reviewer.segment_keep.isEnabled())
+                reviewer._segment_frame()
+                self.assertTrue(reviewer.segment_keep.isEnabled())
+                reviewer.start_segment(3000, autoplay=False)
+                self.assertFalse(reviewer.segment_keep.isEnabled())
+            finally:
+                reviewer.close()
+
     def test_folder_keep_and_recycle_use_native_backend(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

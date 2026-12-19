@@ -9,6 +9,7 @@ import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterator
+from hyperfame.core.media_tools import hidden_subprocess_options
 
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".wmv", ".ts", ".m2ts", ".mpeg", ".mpg"}
@@ -74,7 +75,8 @@ def _probe(path: Path, ffprobe: str | None) -> dict:
     ]
     try:
         result = subprocess.run(
-            command, capture_output=True, text=True, timeout=20, check=False
+            command, capture_output=True, text=True, timeout=20, check=False,
+            **hidden_subprocess_options(),
         )
         if result.returncode != 0:
             return {}

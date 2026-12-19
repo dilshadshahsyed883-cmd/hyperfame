@@ -19,6 +19,7 @@ from hyperfame.integrations.hyperframes.project_sync import (
     _nested_composition_duration, _ensure_gsap_loader, _nested_compositions_require_gsap,
     _normalize_nested_compositions,
 )
+from hyperfame.core.media_tools import hidden_subprocess_options
 
 
 @dataclass(frozen=True)
@@ -140,7 +141,7 @@ def validate_video(output: Path, document: dict, segment: Segment) -> bool:
     try:
         result = subprocess.run([ffprobe, "-v", "error", "-show_streams", "-show_format",
                                  "-of", "json", str(output)], capture_output=True,
-                                text=True, timeout=20, check=True)
+                                text=True, timeout=20, check=True, **hidden_subprocess_options())
         metadata = json.loads(result.stdout)
         streams = metadata["streams"]
         video = next(stream for stream in streams if stream["codec_type"] == "video")

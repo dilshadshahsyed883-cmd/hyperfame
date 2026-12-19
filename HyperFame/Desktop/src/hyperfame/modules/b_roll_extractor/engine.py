@@ -3,6 +3,7 @@ from __future__ import annotations
 import os, re, shutil, subprocess, threading, time, uuid
 from pathlib import Path
 from typing import Callable
+from hyperfame.core.media_tools import find_media_tool
 
 VIDEO_EXTENSIONS = frozenset({".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"})
 SEGMENT_EXTENSIONS = VIDEO_EXTENSIONS | frozenset({".mpg", ".mpeg", ".ts", ".mts", ".m2ts", ".flv"})
@@ -108,16 +109,7 @@ def next_numbered_output(output_dir, keyword, extension):
     return folder / f"{safe} {number}{suffix.lower()}"
 
 def find_ffmpeg(configured=None):
-    if configured:
-        candidate = Path(configured).expanduser()
-        if candidate.is_file():
-            return str(candidate.resolve())
-    found = shutil.which("ffmpeg")
-    if found:
-        return found
-    exe = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
-    candidate = Path(__file__).resolve().parent / exe
-    return str(candidate) if candidate.is_file() else ""
+    return find_media_tool("ffmpeg", configured)
 
 def build_ffmpeg_args(source, target, start_ms, duration_ms):
     source, target = Path(source), Path(target)
@@ -166,7 +158,7 @@ def extract_segment(source, output_dir, keyword="B-roll", start_ms=0, duration_m
         raise InterruptedError("B-roll extraction cancelled.")
     ffmpeg = find_ffmpeg(ffmpeg_path)
     if not ffmpeg:
-        raise FileNotFoundError("FFmpeg was not found. Install it or configure its executable path.")
+        raise FileNotFoundError("FFmpeg was not found. Run HyperFame Setup to repair the media tools.")
     output = Path(output_dir).expanduser().resolve()
     output.mkdir(parents=True, exist_ok=True)
     ext = source.suffix.lower()
@@ -240,4 +232,3 @@ class SegmentCursor:
 
     def replay(self):
         return self.start_ms, self.end_ms
-

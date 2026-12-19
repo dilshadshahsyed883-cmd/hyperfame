@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from hyperfame.core.transcript import TranscriptCue, parse_subtitles
+from hyperfame.core.media_tools import hidden_subprocess_options
 
 
 def _time_value(row: dict[str, Any], edge: str) -> float | None:
@@ -103,7 +104,7 @@ def probe_audio_duration(path: str | Path) -> float | None:
         "-of", "default=noprint_wrappers=1:nokey=1", str(Path(path).expanduser()),
     ]
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=20, check=False)
+        result = subprocess.run(command, capture_output=True, text=True, timeout=20, check=False, **hidden_subprocess_options())
         if result.returncode:
             return None
         value = float(result.stdout.strip())
