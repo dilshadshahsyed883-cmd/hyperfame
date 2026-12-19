@@ -48,6 +48,16 @@ def _workspace(root: Path, services: Any = None) -> Path:
 
 def _cli(adapter: HyperFramesAdapter, cwd: Path, arguments: list[str], timeout: int = 300) -> dict[str, Any]:
     command = adapter.command(arguments)
+    process_options: dict[str, Any] = {}
+    if os.name == "nt":
+        # The desktop app has no console of its own. Without CREATE_NO_WINDOW,
+        # launching node.exe from a GUI process can flash/open a standalone
+        # black console for every HyperFrames check, preview and status call.
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = subprocess.SW_HIDE
+        process_options["startupinfo"] = startupinfo
+        process_options["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     result = subprocess.run(
         command,
         cwd=str(cwd),
@@ -58,6 +68,7 @@ def _cli(adapter: HyperFramesAdapter, cwd: Path, arguments: list[str], timeout: 
         timeout=timeout,
         shell=False,
         env=adapter.process_environment(),
+        **process_options,
     )
     stdout, stderr = result.stdout or "", result.stderr or ""
     payload: Any = None
