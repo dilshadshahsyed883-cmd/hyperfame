@@ -131,13 +131,20 @@ class AIStudioHost(QWidget):
         else:
             saved_binary = str((saved_profile or {}).get("binary") or "")
             saved_id = str((saved_profile or {}).get("id") or "")
-            if not saved_binary:
-                try:
-                    from .services.powershell_mcp_control import detect_tunnel_client
-                    saved_binary = detect_tunnel_client()
-                except Exception:
-                    saved_binary = ""
+
+        # Fill only an empty path. An existing custom executable, ID, saved key
+        # and connection preference are never changed by installer discovery.
+        self._tunnel_path_autofilled = False
+        if not saved_binary:
+            try:
+                from .services.powershell_mcp_control import detect_tunnel_client
+                saved_binary = detect_tunnel_client()
+                self._tunnel_path_autofilled = bool(saved_binary)
+            except Exception:
+                saved_binary = ""
+        if self._tunnel_path_autofilled or not profile_initialized:
             self.settings.set("automation_control.tunnel_binary", saved_binary)
+        if not profile_initialized:
             self.settings.set("automation_control.tunnel_id", saved_id)
             self.settings.set("automation_control.profile_initialized", True)
 
@@ -331,6 +338,9 @@ class AIStudioHost(QWidget):
 
     def _auto_connect_chatgpt_tunnel(self) -> None:
         """Reconnect only when automation is enabled and a matching saved key exists."""
+        if getattr(self, "_tunnel_path_autofilled", False):
+            # Installing/discovering a binary is not a request to connect it.
+            return
         if not hasattr(self, "automation_enabled") or not self.automation_enabled.isChecked():
             return
         from .services.chatgpt_tunnel import (

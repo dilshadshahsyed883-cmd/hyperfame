@@ -95,9 +95,12 @@ def resolve_runtime_api_key(entered: str = "", remember: bool = True) -> str:
 
 
 def detect_tunnel_client() -> str:
+    managed = LOCALAPPDATA / "ConcatTunnel" / "v0.0.21" / "tunnel-client.exe"
+    if managed.is_file() and not managed.is_symlink():
+        return str(managed)
     candidates = list((LOCALAPPDATA / "ConcatTunnel").glob("*/tunnel-client.exe"))
     candidates.extend((LOCALAPPDATA / "ConcatTunnel").glob("tunnel-client.exe"))
-    candidates = [p for p in candidates if p.is_file()]
+    candidates = [p for p in candidates if p.is_file() and not p.is_symlink()]
     if candidates:
         candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
         return str(candidates[0])

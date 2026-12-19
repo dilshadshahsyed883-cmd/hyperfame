@@ -107,3 +107,7 @@ test project. Close Studio and run the updater, then verify that the project and
 settings remain intact. Test uninstall and reinstall using a disposable account.
 
 The Desktop installer checks GitHub workflow includes a disposable Windows runner smoke test (install, update, uninstall and reinstall), launched using the `install_smoke` workflow_dispatch input or an explicitly tagged `[installer smoke]` push. This does not substitute for testing on a bare Windows 10/11 device with WinGet prerequisites missing.
+
+## ChatGPT tunnel client (advanced profile)
+
+The installer downloads the official full OpenAI tunnel-client `v0.0.21` Windows release for AMD64 or ARM64, verifies its published SHA-256 archive checksum and executable version, and preserves the bundled companion and license notices. It installs to `%LOCALAPPDATA%\\ConcatTunnel\\v0.0.21\\tunnel-client.exe` and reuses a previously verified binary. Any existing, differing version-folder files are backed up before replacement. A Windows policy that blocks the executable or a network/download problem is reported in `data/readiness.json`; setup does not disable Windows security controls. Existing configured executable paths, tunnel IDs, credentials and connection preferences are preserved. On the first Studio launch, an empty tunnel-client path is automatically populated. The installer does not create a tunnel, register an endpoint, sign in, start the client service, or enable remote automation. The shared ConcatTunnel directory is retained on uninstall.

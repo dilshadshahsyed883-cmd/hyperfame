@@ -74,7 +74,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Initial setup failed' }
           if (-not (Test-Path $shortcut)) { throw 'Desktop shortcut missing' }
           $ready = Get-Content (Join-Path $root 'data\readiness.json') -Raw | ConvertFrom-Json
-          if (-not ($ready.ffmpeg_cpu -and $ready.hyperframes -and $ready.mcp -and $ready.image_browser)) { throw 'Advanced readiness checks failed' }
+          if (-not ($ready.ffmpeg_cpu -and $ready.hyperframes -and $ready.mcp -and $ready.image_browser -and $ready.tunnel_client)) { throw 'Advanced readiness checks failed' }
           if ($ready.creative_assets.counts.sounds -ne 56 -or $ready.creative_assets.counts.font_families -ne 37 -or $ready.creative_assets.counts.overlays -ne 56) { throw 'Creative Assets verification failed' }
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'update-desktop.ps1')
           if ($LASTEXITCODE -ne 0) { throw 'Update failed' }

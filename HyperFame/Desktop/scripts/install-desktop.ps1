@@ -115,7 +115,7 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $Staged 'src\hyperfame\assets\HyperFame.ico'))) {
         throw 'Downloaded Desktop is missing its bundled HyperFame icon.'
     }
-    foreach ($name in @('install-desktop.ps1','update-desktop.ps1','uninstall-desktop.ps1','launcher.pyw','setup-advanced.ps1','setup-readiness.ps1','cleanup-desktop.ps1')) {
+    foreach ($name in @('install-desktop.ps1','update-desktop.ps1','uninstall-desktop.ps1','launcher.pyw','setup-advanced.ps1','setup-readiness.ps1','setup-tunnel.ps1','cleanup-desktop.ps1')) {
         if (-not (Test-Path -LiteralPath (Join-Path $Scripts $name))) {
             throw "Downloaded Desktop is incomplete: $name"
         }
@@ -197,6 +197,19 @@ try {
     . (Join-Path $Scripts 'setup-readiness.ps1')
     $Readiness = Test-HyperFameReadiness -Root $Root -Stage $Stage -Python $Python -Profile $Profile
     $Readiness | Add-Member -NotePropertyName creative_assets -NotePropertyValue $assetInventory
+    $TunnelBinary = $null
+    if ($Profile -eq 'advanced') {
+        try {
+            . (Join-Path $Scripts 'setup-tunnel.ps1')
+            $TunnelBinary = Install-HyperFameTunnel -Root $Root -Stage $Stage
+        } catch {
+            $warning = "Tunnel-client readiness: $($_.Exception.Message)"
+            Write-Warning $warning
+            $Readiness.warnings += $warning
+        }
+    }
+    $Readiness | Add-Member -NotePropertyName tunnel_client -NotePropertyValue ([bool]$TunnelBinary)
+    $Readiness | Add-Member -NotePropertyName tunnel_client_path -NotePropertyValue $TunnelBinary
 
         # Keep the optional initialized vendor checkout, including its Git metadata.
         $OldVendor = Join-Path $Target 'vendor\HyperFrames'
