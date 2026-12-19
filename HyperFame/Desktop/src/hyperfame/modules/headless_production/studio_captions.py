@@ -1,6 +1,10 @@
 """Generate editable Studio captions from the selected audible timeline sources."""
 from copy import deepcopy
 from pathlib import Path
+import hashlib
+import json
+import math
+import re
 import tempfile
 from uuid import uuid4
 
@@ -79,13 +83,140 @@ def transcribe_audio_file(*args, **kwargs):
     return transcribe(*args, **kwargs)
 
 
+def _project_file(root, relative):
+    """Resolve only ordinary project-relative files, never an escaped cache path."""
+    if not isinstance(relative, str) or not relative:
+        return None
+    path = Path(relative)
+    if path.is_absolute() or ".." in path.parts:
+        return None
+    candidate = root / path
+    try:
+        if candidate.is_symlink() or not candidate.is_file():
+            return None
+        resolved = candidate.resolve()
+        return resolved if resolved.is_relative_to(root) else None
+    except OSError:
+        return None
+
+
+def _section_manifest(root):
+    path = _project_file(root, "Narration/narration_sections.json")
+    if path:
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8-sig"))
+            if isinstance(manifest, dict) and isinstance(manifest.get("sections"), list):
+                return manifest
+        except (OSError, ValueError):
+            pass
+    return {}
+
+
+def _cached_section_words(root, section):
+    """Accept only source-local, validated word timings for the exact section audio."""
+    sid = section.get("section_id")
+    if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", sid) or sid in {".", ".."}:
+        return None
+    audio = _project_file(root, section.get("audio_file"))
+    # Prefer the manifest's reference; recover an existing canonical JSON even
+    # if transcription was interrupted before the manifest was updated.
+    target = _project_file(root, section.get("transcript_file")) or _project_file(root, f"Analysis/Sections/{sid}.json")
+    if not audio or not target:
+        return None
+    try:
+        duration = float(section["duration_ms"]) / 1000
+        if not math.isfinite(duration) or duration <= 0:
+            return None
+        payload = json.loads(target.read_text(encoding="utf-8-sig"))
+        if (payload.get("section_id") != sid or payload.get("timestamp_origin") != "section_audio_start"
+                or payload.get("time_unit") != "seconds"
+                or _project_file(root, payload.get("audio_file")) != audio):
+            return None
+        with audio.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest != payload.get("audio_sha256") or digest != section.get("audio_sha256"):
+            return None
+        from hyperfame.modules.ai_video_studio.engines.groq_transcriber import validate_timestamps
+        _, words = validate_timestamps(payload, duration)
+        return words
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def _section_ranges(root, manifest, source, clip):
+    """Return (section, source offset, source start, source end) for this trim.
+
+    Section files have offset zero; assembled narration uses the exact measured
+    audio offsets from Edge TTS, including any inserted gaps.
+    """
+    start, end = clip.source_in, clip.source_in + clip.duration * clip.playback_rate
+    sections = [s for s in manifest.get("sections", []) if isinstance(s, dict)]
+    for section in sections:
+        if _project_file(root, section.get("audio_file")) == source:
+            return [(section, 0., start, end)]
+    if manifest.get("status") != "completed" or _project_file(root, manifest.get("assembled_audio")) != source:
+        return None
+    ranges = []
+    previous_end = 0.
+    try:
+        for section in sections:
+            offset, finish = float(section["timeline_start"]), float(section["timeline_end"])
+            if not (math.isfinite(offset) and math.isfinite(finish) and previous_end <= offset < finish):
+                return None
+            previous_end = finish
+            left, right = max(start, offset), min(end, finish)
+            if right > left:
+                ranges.append((section, offset, left, right))
+    except (KeyError, ValueError, TypeError):
+        return None
+    return ranges if sections else None
+
+
+def _trim_words(words, offset, start, end, clip_start):
+    """Transform section-local or extracted-chunk words into clip-trim-local seconds."""
+    result = []
+    for word in words:
+        left, right = max(start, offset + word["start"]), min(end, offset + word["end"])
+        if right > left:
+            result.append({**word, "start": left - clip_start, "end": right - clip_start})
+    return result
+
+
+def _caption_words(root, manifest, source, clip, role, options, key, audio, cache, cancel_event):
+    start, end = clip.source_in, clip.source_in + clip.duration * clip.playback_rate
+    ranges = _section_ranges(root, manifest, source, clip) if role == "narration" else None
+    if ranges is None:
+        ranges = [(None, start, start, end)]
+    words = []
+    for section, offset, left, right in ranges:
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Caption generation cancelled.")
+        cached = None
+        if section is not None:
+            sid = section.get("section_id")
+            if isinstance(sid, str):
+                if sid not in cache:
+                    cache[sid] = _cached_section_words(root, section)
+                cached = cache[sid]
+        if cached is not None:
+            words.extend(_trim_words(cached, offset, left, right, start))
+            continue
+        if not key or not key.strip():
+            raise ValueError("A transcript is missing or invalid. Save a Groq API key in Settings to transcribe the missing audio.")
+        # Only upload the missing part, not already transcribed sections.
+        _extract_audio_chunk(source, audio, left, right - left)
+        transcript = transcribe_audio_file(audio, key, model=options.get("model", "whisper-large-v3-turbo"),
+                                           language=options.get("language", "en"), cancel_event=cancel_event)
+        words.extend(_trim_words(transcript["words"], left, left, right, start))
+        audio.unlink(missing_ok=True)
+    return words
+
+
 def generate_captions(root, project, options, key, *, cancel_event=None, progress=lambda *_: None):
     """Prepare a new document; never save it until the caller checks the revision."""
     sources = caption_sources(project, options)
     if not sources:
         raise ValueError("No audible narration or supporting clips match the selection.")
-    if not key:
-        raise ValueError("Save a Groq API key in Settings first.")
     group_size = int(options.get("words", 5))
     size = int(options.get("size", 50))
     if not 3 <= group_size <= 6 or not 12 <= size <= 160:
@@ -93,6 +224,9 @@ def generate_captions(root, project, options, key, *, cancel_event=None, progres
     result = deepcopy(project)
     timeline = TimelineDocument.from_dict(result["timeline"])
     generated = []
+    root = Path(root).resolve()
+    manifest = _section_manifest(root)
+    cache = {}
     with tempfile.TemporaryDirectory(prefix="hyperfame-captions-") as tmp:
         for index, (clip, asset, role) in enumerate(sources, 1):
             if cancel_event is not None and cancel_event.is_set():
@@ -101,11 +235,9 @@ def generate_captions(root, project, options, key, *, cancel_event=None, progres
             if clip.properties.get("concat_native_clip", {}).get("speedCurve"):
                 raise ValueError("Variable-speed clips need a rendered audio source before captioning.")
             audio = Path(tmp) / f"{index}.mp3"
-            _extract_audio_chunk(_source_path(root, asset), audio, clip.source_in,
-                                 clip.duration * clip.playback_rate)
-            transcript = transcribe_audio_file(audio, key, model=options.get("model", "whisper-large-v3-turbo"),
-                                               language=options.get("language", "en"), cancel_event=cancel_event)
-            cues = list(word_cues(transcript["words"], clip, group_size, timeline.fps))
+            words = _caption_words(root, manifest, _source_path(root, asset).resolve(), clip, role,
+                                   options, key, audio, cache, cancel_event)
+            cues = list(word_cues(words, clip, group_size, timeline.fps))
             if not cues:
                 raise ValueError(f"No timed speech found in {clip.label or clip.clip_id}.")
             generated.extend((clip.clip_id, role, cue) for cue in cues)

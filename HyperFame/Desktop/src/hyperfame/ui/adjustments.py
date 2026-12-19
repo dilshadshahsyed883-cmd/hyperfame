@@ -508,13 +508,12 @@ class AdjustmentsPanel(QWidget):
         options = self.rows["Captions"]["options"]
         try:
             key = load_groq_key()
-            if not key:
-                raise ValueError("Save your Groq API key in Settings first.")
             sources = caption_sources(self.context.document, options)
             if not sources:
                 raise ValueError("No audible clips match the caption source selection.")
-            if QMessageBox.question(self, "Generate captions",
-                    f"Send audio from {len(sources)} selected timeline clip(s) to Groq for transcription?") != QMessageBox.StandardButton.Yes:
+            if key and QMessageBox.question(self, "Generate captions",
+                    f"Reuse available section transcripts for {len(sources)} selected timeline clip(s). "
+                    "Only audio without a valid transcript will be sent to Groq. Continue?") != QMessageBox.StandardButton.Yes:
                 return
             root = self.context.root
             revision = project_revision(self.context.document)

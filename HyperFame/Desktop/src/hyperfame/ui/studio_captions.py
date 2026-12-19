@@ -44,7 +44,7 @@ class CaptionDialog(QDialog):
         self.language.setCurrentIndex(max(0, self.language.findData(values["language"])))
         form.addRow("Language", self.language)
         layout.addLayout(form)
-        layout.addWidget(QLabel("Uses the Groq API key saved in Settings. Captions appear bottom-center as editable text.", wordWrap=True))
+        layout.addWidget(QLabel("Reuses existing narration section transcripts. Missing audio uses the Groq API key saved in Settings. Captions are editable.", wordWrap=True))
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
