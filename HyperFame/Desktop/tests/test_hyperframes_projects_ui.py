@@ -1,6 +1,6 @@
 """The HyperFrame picker shares Studio's project table layout and eligibility."""
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
 from hyperfame.core.project_context import ProjectContext
 from hyperfame.core.render_jobs import RenderJobStore
@@ -94,9 +94,14 @@ def test_segments_table_chrome_preview_uses_existing_workspace(tmp_path, monkeyp
         assert page.segments.columnCount() == 6
         assert engine.feature.enabled()
         assert page.segments.horizontalHeaderItem(5).text() == "ACTIONS"
+        header = page.segments.horizontalHeader()
+        assert [header.logicalIndex(i) for i in range(6)] == [0, 5, 1, 2, 3, 4]
+        assert not any(label.text() == "Render settings" for label in
+                       page.workspace_tabs.widget(1).findChildren(QLabel))
         page.select_all_button.click()
         assert len(page._selected_segments()) == 2
         page.refresh_segments()
+        app.processEvents()
         assert len(page._selected_segments()) == 2
         assert not any(button.text() in {"Enable engine", "Sync Active Project", "Settings & Logs"}
                        for button in page.workspace_tabs.widget(1).findChildren(QPushButton))
@@ -107,6 +112,8 @@ def test_segments_table_chrome_preview_uses_existing_workspace(tmp_path, monkeyp
             button = page.segments.cellWidget(row, 5).findChild(QPushButton)
             assert button.text() == "Open in Chrome"
             assert button.isEnabled()
+            assert button.height() >= 32
+            assert page.segments.cellWidget(row, 5).rect().contains(button.geometry())
             button.click()
             url, exe = calls[-1]
             assert exe == "chrome"
