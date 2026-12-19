@@ -11,6 +11,7 @@ import tempfile
 from PySide6.QtCore import QSettings, QThread, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimediaWidgets import QVideoWidget
 from hyperfame.ui.review_video_surface import ReviewVideoSurface
 from hyperfame.core.media_tools import hidden_subprocess_options
 from hyperfame.core.diagnostic_logs import event as diagnostic_event
@@ -125,7 +126,7 @@ class ClipReviewerWorkspace(QWidget):
         self.segment_frame_received = False
         self.frame_watchdog = QTimer(self)
         self.frame_watchdog.setSingleShot(True)
-        self.frame_watchdog.setInterval(3000)
+        self.frame_watchdog.setInterval(5000)
         self.frame_watchdog.timeout.connect(self._segment_no_frame)
 
         self.tabs = QTabWidget()
@@ -169,6 +170,21 @@ class ClipReviewerWorkspace(QWidget):
         self.frame_watchdog.stop()
         if self.tabs.currentWidget() == self.folder_page:
             self.scan()
+        else:
+            self._resume_waiting_preview()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._resume_waiting_preview()
+
+    def _resume_waiting_preview(self):
+        if (not self.isVisible() or self.tabs.currentWidget() != self.segment_page
+                or not self.segment_source or self.preview_proxy or self.segment_frame_received):
+            return
+        if self.segment_ready:
+            self.start_segment(self.segment_start_ms)
+        elif self.segment_player.source().isLocalFile():
+            self.frame_watchdog.start()
 
     def hideEvent(self, event):
         self.player.pause()
@@ -415,7 +431,10 @@ class ClipReviewerWorkspace(QWidget):
         options_row.addWidget(self.segment_duration)
         layout.addLayout(options_row)
 
-        self.segment_video = ReviewVideoSurface()
+        # Match the standalone reviewer: let Qt render video directly.
+        # Do not make playback depend on converting GPU frames to QImage.
+        self.segment_video = QVideoWidget()
+        self.segment_video.setStyleSheet("background: black;")
         self.segment_video.setMinimumHeight(180)
         layout.addWidget(self.segment_video, 1)
         self.segment_seek = QSlider(Qt.Orientation.Horizontal)
@@ -466,8 +485,8 @@ class ClipReviewerWorkspace(QWidget):
         self.segment_audio = QAudioOutput(self)
         self.segment_audio.setVolume(0.8)
         self.segment_player.setAudioOutput(self.segment_audio)
-        self.segment_player.setVideoSink(self.segment_video.sink)
-        self.segment_video.frameReceived.connect(self._segment_frame)
+        self.segment_player.setVideoOutput(self.segment_video)
+        self.segment_video.videoSink().videoFrameChanged.connect(self._segment_frame)
         self.segment_player.positionChanged.connect(self.segment_position_changed)
         self.segment_player.durationChanged.connect(self.segment_duration_received)
         self.segment_player.mediaStatusChanged.connect(self.segment_media_status_changed)
@@ -486,11 +505,18 @@ class ClipReviewerWorkspace(QWidget):
     def _ffmpeg(self):
         return find_ffmpeg() or find_ffmpeg(self.settings.value('ffmpeg_path', ''))
 
-    def _segment_frame(self):
+    def _segment_frame(self, frame=None):
+        # Native video frames can be valid even when CPU mapping/toImage fails.
+        if frame is not None and not frame.isValid():
+            return
+        if not self.segment_source or self.preview_proxy:
+            return
+        first = not self.segment_frame_received
         self.segment_frame_received = True
         self.frame_watchdog.stop()
-        if self.segment_ready:
+        if first and self.segment_ready:
             self._set_segment_controls(True)
+            self.segment_position_changed(self.segment_player.position())
 
     def _segment_no_frame(self):
         if self.segment_frame_received or not self.segment_source or self.preview_proxy:
@@ -500,11 +526,13 @@ class ClipReviewerWorkspace(QWidget):
         self.segment_window_playing = False
         self.segment_player.pause()
         if self.proxy_attempted:
+            self.segment_ready = False
             self.segment_status.setText('No video frames could be decoded. Try another video.')
             self._set_segment_controls(False)
             return
         ffmpeg = self._ffmpeg()
         if not ffmpeg:
+            self.segment_ready = False
             self.segment_status.setText('Preview unavailable. Run HyperFame Setup to repair media tools.')
             self._set_segment_controls(False)
             return
@@ -532,16 +560,18 @@ class ClipReviewerWorkspace(QWidget):
             self.segment_status.setText('Could not prepare video preview. See Logs for details.')
             self._set_segment_controls(False)
             return
-        self.segment_video.clear()
-        self.segment_player.setSource(QUrl.fromLocalFile(str(worker.target)))
-        self.frame_watchdog.start()
+        self.segment_frame_received = False
         self._set_segment_controls(False)
+        self.frame_watchdog.start()
+        self.segment_player.setSource(QUrl.fromLocalFile(str(worker.target)))
 
     def _clear_preview(self):
         self.frame_watchdog.stop()
+        self.segment_ready = False
+        self.segment_window_playing = False
+        self.segment_source = None
         self.segment_player.stop()
         self.segment_player.setSource(QUrl())
-        self.segment_video.clear()
         if self.preview_temp:
             self.preview_temp.cleanup()
             self.preview_temp = None
@@ -576,8 +606,8 @@ class ClipReviewerWorkspace(QWidget):
         self.segment_time_label.setText('Loading video...')
         self.segment_status.setText(f'Loading: {self.segment_source.name}')
         self._set_segment_controls(False)
-        self.segment_player.setSource(QUrl.fromLocalFile(str(self.segment_source)))
         self.frame_watchdog.start()
+        self.segment_player.setSource(QUrl.fromLocalFile(str(self.segment_source)))
 
     def segment_media_status_changed(self, status):
         if status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
@@ -647,12 +677,14 @@ class ClipReviewerWorkspace(QWidget):
         if not self.segment_seek.isSliderDown():
             self.segment_seek.setValue(position)
         if self.segment_window_playing and position >= self.segment_end_ms:
+            # Never pause an audio-only clock before the first decoded frame.
+            # The watchdog can recover a genuinely unsupported source.
+            if not self.segment_frame_received:
+                self.segment_status.setText('Waiting for decoded video frames…')
+                return
             self.segment_window_playing = False
             self.segment_player.pause()
-            if self.segment_frame_received:
-                self.segment_status.setText('Segment preview complete. Choose KEEP or SKIP.')
-            else:
-                self.segment_status.setText('Waiting for decoded video frames…')
+            self.segment_status.setText('Segment preview complete. Choose KEEP or SKIP.')
 
     def segment_seek_pressed(self):
         self.frame_watchdog.stop()
@@ -828,3 +860,4 @@ class ClipReviewerWorkspace(QWidget):
             self.preview_proxy = None
         self._clear_preview()
         event.accept()
+

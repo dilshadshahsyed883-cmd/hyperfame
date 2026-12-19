@@ -11,6 +11,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtCore import QObject, Signal
     from PySide6.QtWidgets import QApplication, QTabWidget
+    from PySide6.QtMultimedia import QVideoFrame
+    from PySide6.QtMultimediaWidgets import QVideoWidget
     from PySide6.QtTest import QTest
     from hyperfame.ui.preprocess_jobs import PreProcessJobsPanel
     from hyperfame.ui.clip_reviewer_workspace import ClipReviewerWorkspace
@@ -56,6 +58,28 @@ class ClipReviewerTests(unittest.TestCase):
                 context.projectChanged.emit()
                 reviewer.start_segment(0, autoplay=False)
                 self.assertFalse(reviewer.segment_keep.isEnabled())
+            finally:
+                reviewer.close()
+
+    def test_native_segment_video_output_and_delayed_frame(self):
+        with tempfile.TemporaryDirectory() as folder:
+            reviewer = ClipReviewerWorkspace(ProjectContext(folder))
+            try:
+                self.assertIsInstance(reviewer.segment_video, QVideoWidget)
+                self.assertEqual(reviewer.segment_player.videoOutput(), reviewer.segment_video)
+                reviewer.segment_source = Path(folder) / "video.mp4"
+                reviewer.segment_total_ms = 10000
+                reviewer.segment_ready = True
+                reviewer.start_segment(0, autoplay=False)
+                reviewer.segment_window_playing = True
+                reviewer._segment_frame(QVideoFrame())  # Invalid frames must not unlock KEEP.
+                reviewer.segment_position_changed(reviewer.segment_end_ms)
+                self.assertTrue(reviewer.segment_window_playing)
+                self.assertFalse(reviewer.segment_keep.isEnabled())
+                reviewer._segment_frame()
+                self.assertTrue(reviewer.segment_keep.isEnabled())
+                reviewer.segment_position_changed(reviewer.segment_end_ms)
+                self.assertFalse(reviewer.segment_window_playing)
             finally:
                 reviewer.close()
 
@@ -168,3 +192,4 @@ class ClipReviewerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
