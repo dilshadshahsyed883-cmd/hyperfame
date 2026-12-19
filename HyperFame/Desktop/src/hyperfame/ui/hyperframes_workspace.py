@@ -96,29 +96,33 @@ class HyperFramesPage(QWidget):
         self.selection_label = muted("0 selected")
         controls.addWidget(self.selection_label)
         panel.layout_box.addLayout(controls)
-        self.segments = _table(["SEGMENT", "START", "END", "DURATION", "STATUS", "ACTIONS"], [], 180)
+        self.segments = _table(["SEGMENT", "START", "END", "DURATION", "STATUS", "ACTIONS"], [], 116)
+        self.segments.setShowGrid(False)
+        self.segments.setWordWrap(False)
         self.segments.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         header = self.segments.horizontalHeader()
         header.setStretchLastSection(False)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
-        for column, width in ((1, 105), (2, 105), (3, 110), (4, 145), (5, 150)):
+        # Keep logical indexes stable for selection/status, but place preview next to the name.
+        header.moveSection(header.visualIndex(5), 1)
+        header.setSectionsMovable(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        for column, width in ((0, 260), (1, 105), (2, 105), (3, 110), (5, 176)):
             self.segments.setColumnWidth(column, width)
+        for column in (0, 4):
+            self.segments.horizontalHeaderItem(column).setTextAlignment(
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.segments.itemSelectionChanged.connect(self._update_selection)
         panel.layout_box.addWidget(self.segments)
         self.segments_empty = muted("No HyperFrames segments in the active project.")
         panel.layout_box.addWidget(self.segments_empty)
-        segment_layout.addWidget(panel)
-
-        render_panel = Panel()
-        render_panel.layout_box.addWidget(SectionHeading("Render settings"))
-        self.render_status = muted("")
-        render_panel.layout_box.addWidget(self.render_status)
+        # Render action belongs to the same panel; engine diagnostics remain in its tooltip.
         engine.render_button.setObjectName("PrimaryButton")
         engine.render_button.setStyleSheet("QPushButton:disabled { color: #9ca3af; background: #f9fafb; border: 1px solid #e5e7eb; }")
-        render_panel.layout_box.addWidget(engine)
+        panel.layout_box.addWidget(engine)
         engine.show()
-        segment_layout.addWidget(render_panel)
+        segment_layout.addWidget(panel)
         segment_layout.addStretch(1)
         engine.render_button.clicked.connect(self.render_selected)
         engine.previewReady.connect(self.preview_ready)
@@ -288,27 +292,31 @@ class HyperFramesPage(QWidget):
                     item.setToolTip(value)
                     if column == 0:
                         item.setData(Qt.ItemDataRole.UserRole, segment)
+                    if column in (1, 2, 3):
+                        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                     if column == 4 and value == "On timeline":
                         item.setForeground(QColor("#15803d"))
                     self.segments.setItem(row, column, item)
                 actions = QWidget(self.segments)
                 action_layout = QHBoxLayout(actions)
-                action_layout.setContentsMargins(4, 4, 4, 4)
+                action_layout.setContentsMargins(6, 6, 6, 6)
                 button = ActionButton("Open in Chrome", "ghost")
-                button.setMinimumWidth(142)
+                button.setStyleSheet("QPushButton { padding: 0px 10px; min-height: 32px; max-height: 32px; }")
+                button.setFixedSize(160, 34)
+                button.setToolTip(f"Preview {segment.composition_id} in Chrome")
                 button.clicked.connect(lambda _checked=False, target=segment: self.open_preview(target))
                 action_layout.addWidget(button, 0, Qt.AlignmentFlag.AlignCenter)
                 self.segments.setCellWidget(row, 5, actions)
                 self._preview_buttons[segment.composition_id] = button
-                self.segments.setRowHeight(row, 46)
+                self.segments.setRowHeight(row, 54)
                 if segment in selected:
                     self.segments.selectionModel().select(self.segments.model().index(row, 0),
                         QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
         self.segments.setVisible(bool(segments))
         self.segments_empty.setVisible(not segments)
-        self.segments.setMaximumHeight(max(180, min(460, 44 + len(segments) * 46)))
+        self.segments.setFixedHeight(max(116, min(460, 62 + len(segments) * 54)))
         status = self.engine.ensure_engine_enabled() if segments else self.engine.feature.status()
-        self.render_status.setText(status.message)
+        self.engine.render_button.setToolTip(status.message)
         self._update_preview_buttons()
         self._update_selection()
 
